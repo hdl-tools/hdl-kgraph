@@ -1980,8 +1980,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     are read the same way. A concurrent assignment of whole scalar signals (`clk2 <= clk;`) is
     not: as before, both are domains.
   - An SDC object or a `[cdc] same_clock` member that names one bit (`[get_ports {ck[0]}]`,
-    `"u_pll.ck[1]"`) means that bit; one that names the whole net means all of them. A
-    `[cdc] static` pattern and `set_case_analysis` tie the whole net.
+    `"u_pll.ck[1]"`) means that bit; one that names the whole net means all of them. So do a
+    `[cdc] static` pattern and `set_case_analysis` (#693).
   - Where the bit is not known, the net stays one clock, and a build warning and
     `undecided_clock_bits` in the payload (`count`, `pins`, the first 5) say where: a run-time
     index (`posedge ck[sel]`), a loop with unknown bounds or more than 64 iterations, and a gate all of whose terms may

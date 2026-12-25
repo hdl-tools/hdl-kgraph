@@ -42,8 +42,11 @@ _WHOLE_RE = re.compile(r"(?:\[\*\])*")
 #: What may be a select in a constraint.
 _SELECT_RE = re.compile(r"\[|_\d+_")
 _DC_BIT_RE = re.compile(r"_(\d+)_")
-#: The generate blocks in front of a name.
-_BLOCKS_RE = re.compile(r"^.*\.(?![^\[]*\])")
+#: What names a register's bits: the select, or Design Compiler's, behind ``_reg``. Any
+#: character that a name cannot have may be the separator behind it (#373).
+_REGISTER_BITS_RE = re.compile(
+    r"_[Rr][Ee][Gg](?:(?P<dc>(?:_\d+_)+)|(?P<select>(?:\[\s*(?:\d+|\*)\s*\])*))(?![\w$\[])"
+)
 _DC_NET_RE = re.compile(r"(?:_\d+_)+$")
 #: Objects whose select is one of a cell's pin, not of the net bound to it.
 _PIN_QUERIES = frozenset({clocks.BLACK_BOX_QUERY, clocks.BLACK_BOX_CELL_QUERY})
@@ -70,20 +73,20 @@ def named_select(query: str, pattern: str, name: str) -> str | None:
     """The select by which the SDC object *pattern* names bits of the net *name*:
     ``[3]``, ``[1][2]``, ``[*]``, also for Design Compiler's ``s_reg_3_``; ``""`` for
     the whole net, ``None`` when it is not known."""
-    parts = clocks.split_sdc_path(pattern)
-    leaf = parts[-1]
+    leaf = clocks.split_sdc_path(pattern)[-1]
     if query in clocks.REGISTER_QUERIES:
-        cells = [clocks.register_cell(_BLOCKS_RE.sub("", part)) for part in parts[:-3:-1]]
-        cell = next((cell for cell in cells if cell is not None), None)
-        if cell is None:
+        cells = list(_REGISTER_BITS_RE.finditer(pattern))
+        if not cells:
             return None
-        return _dc_select(cell["dc"]) if cell["dc"] else _select_behind(cell[0])
+        cell = cells[-1]
+        return _dc_select(cell["dc"]) if cell["dc"] else "".join(cell["select"].split())
     if leaf.lstrip("\\").strip() == name.lstrip("\\").strip():
         return ""  # ``\bus[3]`` is a name
     select = _select_behind(leaf)
     if not select and (bits := _DC_NET_RE.search(leaf)) and not name.endswith(bits[0]):
         select = _dc_select(bits[0])
-    return None if select and query in _PIN_QUERIES else select
+    some = _WHOLE_RE.fullmatch(select) is None
+    return None if some and query in _PIN_QUERIES else select
 
 
 def _select_behind(name: str) -> str:
