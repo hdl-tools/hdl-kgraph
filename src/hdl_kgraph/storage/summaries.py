@@ -3460,7 +3460,8 @@ def _process_edges(
     conn: sqlite3.Connection, kind: EdgeKind, whole: bool = False
 ) -> Iterator[tuple[str, str, float]]:
     """``(src, dst, confidence)`` for edges of *kind* whose src is a PROCESS node;
-    *whole*: not those to a part of a net only (``part``, #622).
+    *whole*: not those to a part of a net only (``part``, #622). SQL twin of
+    ``clocks.process_edges``, which leaves the same reads out (#750).
 
     Pushes the ``kind='process'`` filter into SQL (a join), so the oracle's
     ``if g.nodes[proc]["kind"] is not PROCESS: continue`` never needs every
@@ -3469,7 +3470,8 @@ def _process_edges(
     yield from conn.execute(
         "SELECT e.src, e.dst, e.confidence FROM edges e JOIN nodes n ON n.id = e.src "
         "WHERE e.kind = ? AND n.kind = ?"
-        + (" AND json_extract(e.attrs, '$.part') IS NULL" if whole else ""),
+        + (" AND json_extract(e.attrs, '$.part') IS NULL" if whole else "")
+        + (" AND json_extract(e.attrs, '$.role') IS NOT 'loop'" if kind is EdgeKind.READS else ""),
         (kind.value, NodeKind.PROCESS.value),
     )
 

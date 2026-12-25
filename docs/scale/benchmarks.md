@@ -4158,6 +4158,14 @@ Per task, median of 4 repetitions:
   nested, list the same crossings as the same design with ports or nets of one module in
   place of the variables, and call the same ones synchronized.
 
+  **Copies of vectors bit by bit (#664).** Base 5b593a4 (#723, #586 and the changes joined with them), on the
+  whole repository of the design: the clock summary is the same with and without `SYNTHESIS`, with its
+  uncapped rows and all counts. A build with the summary takes 53.1 and 43.5 s of CPU time (52.3 and 43.3 s
+  before; 1 run beside each other on a busy machine), with the same memory. 1,000 small random designs with
+  copies, concatenations and copies through ports have 3,810 real crossings, as a netlist of the same designs
+  shows them: none is missing, and the false ones are 859 (1,477 before; 122 with one `assign` per bit in
+  place of the copies).
+
   **Registers of another instance as drivers (#723).** Base 694e0ac (#735 and the changes joined with it),
   on the whole repository of the design: the clock summary is the same with and without `SYNTHESIS`. A build
   takes 55.6 to 61.1 and 49.7 to 52.0 s of CPU time (54.3 to 65.4 and 49.2 to 49.4 s before; 2 runs beside

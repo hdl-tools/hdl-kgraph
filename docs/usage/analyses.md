@@ -1602,6 +1602,17 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   has it, when the build lacks a package that may have it, or when two imported packages do. A constant that two
   `` `ifdef `` branches declare has no known value, so its crossing is wide.
 
+  <a id="cdc-shared-loop-variable"></a>**A loop variable that processes share (#750).** With
+  `integer i;` in the module and `for (i = 0; ...)` in processes on two clocks, `i` is no crossing:
+  each loop sets it before its process reads it, so it is read like the variable of
+  `for (int i = 0; ...)`. The same goes for the loops of functions and tasks, for combinational
+  processes, and for a read behind the loop in the same block. `i` stays listed when a process may
+  read what another left in it: with no such loop, in front of it, behind one that an `if` or an
+  `` `ifdef `` may skip, with `for (; i < 4; ...)`, or if the process may wait in between (`#1`,
+  `@(...)`, `wait`, `fork`, a task that is not known to do none of it), has a non-blocking write
+  or a `force` of `i`, or calls a function or task that uses `i`. What the bounds, the step or
+  another write give to `i` counts as a condition of all that the process loads.
+
   <a id="cdc-bit-synchronizers"></a>**A bus through one synchronizer per bit (#570).** In
   `for (genvar g = 0; g < 4; g++) sync1 u(.clk(cb), .d(q[g]), .q(r[g]));` the port of `sync1`
   has one bit, but its copies resolve in different cycles, so the crossing is judged like `q`
@@ -2166,8 +2177,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   - The verdict on a synchronizer follows the same bits. With `assign w = v;`, a flop that
     reads `w[1]` is no second stage of a synchronizer that ends in `v[0]`: the crossing is
     `no_synchronizer`, not `n_flop`. An enable `w[1]` is no `handshake` through that
-    synchronizer either. An enable behind an assignment that is not followed bit by bit counts
-    as a `handshake` only if every register behind it is synchronized.
+    synchronizer either. Behind an assignment that is not followed bit by bit, the enable counts
+    as a `handshake` only if every bit that the assignment reads of the synchronized net has a
+    synchronizer; the other nets it reads are not looked at, as with `en = ack & valid;`.
   - The members of a `typedef struct` are told apart behind a port, too, when both sides have
     this one type. Those of a `union` are not.
   - A process in a generate loop reads and writes the bits of each of its iterations (#664):
