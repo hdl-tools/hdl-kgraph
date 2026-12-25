@@ -4158,11 +4158,33 @@ Per task, median of 4 repetitions:
   nested, list the same crossings as the same design with ports or nets of one module in
   place of the variables, and call the same ones synchronized.
 
+  **`.*` beside connections by name (#720).** Base 2e1c2ba, on the whole repository of the design: the clock
+  summary is the same with and without `SYNTHESIS`. The design has no `.*`, so it shows only that other
+  designs are as before. A build takes 52.6 and 49.0 s of CPU time (54.3 and 51.0 s before). 700 small random
+  designs list the crossings of the connections that they were made from; before, 237 of 300 did not.
+
   **Package variables in subroutines (#704).** Base d39d0b0 (#573): the clock summary and the RDC
   entries are the same in the four runs, and there is no new warning, as the packages of the design have no
   variables. The build takes 40.7 to 46.5 s of CPU time (35.0 to 46.2 s before), the clock summary 22.8 to
   24.4 s from the graph (22.3 to 27.7 s before) and 21.7 to 23.6 s from the database (18.8 to 24.4 s before; 3
   alternating runs on a busy machine).
+
+  **A bus through one synchronizer per bit (#570).** Base: the changes for interface ports (#572) and for
+  register globs (#705). Five crossings go from `n_flop` to `multi_bit_n_flop`: `uart_rx_i`, `spi_miso_i`,
+  `i2c_scl_i`, `i2c_sda_i` and `tdi_i`, all from the shift register of an FPGA timing harness, which stands in
+  for 99 unrelated input pins. They are independent bits, so false alarms that the rule accepts. Unsynchronized,
+  before and now: 337 and 350 without the SDC (8 of the 13 are the simulation branches of the first four), 219 and
+  224 with `SYNTHESIS`, 313 and 318 with the SDC, 203 and 204 with both. With the SDC the
+  list has one crossing more, `tdi_i`, which counted as synchronized between asynchronous clocks. No row goes, and the
+  RDC counts are the same. The build with `SYNTHESIS` takes 25.0 to 30.0 s of CPU time (26.9 to 34.9 s before; 3 alternating runs on a busy
+  machine). 1500 loops of eight one-bit synchronizers take 12.0 s (18.2 s before).
+
+  **Calls into an interface or a module (#721).** Base: the change for bound instances. The rows of the
+  clock summary are the same with and without `SYNTHESIS`, and there is no new warning; the SoC has
+  no interface. 1,081 small random designs whose modules use an interface by its tasks, functions and
+  clocking block, half of them with the interface in a file of its own, list the 1,749 crossings
+  that an elaboration of their own expects, none missing. One row is too many: the data nets of two
+  instances of a module are one net there, as in the base.
 
   **Bound instances (#578).** Base: the change for like-named declarations. The SoC has no `bind`; the
   clock summary and the RDC entries are the same in the four runs, and there is no new warning. 2,744
@@ -4174,6 +4196,12 @@ Per task, median of 4 repetitions:
   clock summary and the RDC entries are the same in the four runs, and there is no new warning.
   Small random designs that use the names of instances and interface ports again (as members,
   arguments, locals, genvars, parameters) list the same crossings as without that.
+
+  **Waived registers of other bits (#722).** Base 5ccec14, on the whole repository of the design: the clock
+  summary is the same with and without `SYNTHESIS`. A build takes 50.4 and 47.0 s of CPU time (50.2 and
+  44.7 s before). Of 450 small random designs, whose false paths waive some of the flops behind a vector,
+  102 list fewer crossings, all of them false; none loses one that its own bits give, and without
+  the false paths all are as before.
 
   **Interface ports (#572).** Base: the change for the external names of VHDL (#571). The clock summary and
   the RDC entries are the same in the four runs, and there is no new warning. The design has no
@@ -4210,6 +4238,16 @@ Per task, median of 4 repetitions:
   verdicts rest on, once in each pass. Without that file nothing is split, and it takes 7.1 s
   instead of 6.7 s. One cell used 2000 times takes 1.4 s instead of 0.4 s, 4000 times 3 to 4 s
   instead of 0.6 s.
+
+  **Clock nets that `` `ifdef `` branches drive (#687, #689).** Base 2e1c2ba (with #705), the
+  whole clone with its SDC files and library stubs: all summaries are byte-identical without and
+  with `SYNTHESIS` (417 and 303 crossings, 10 and 11 reset crossings), and in a copy without any
+  SDC file (1 469 and 963, 15 each). The clock gate and the clock mux of the SoC are written once
+  per library, and give the same clock in each branch, so no further compile is analysed. The
+  build takes 58.7 and 50.6 s of processor time, before 58.5 and 52.4 s, and 38.8 and 28.4 s
+  without SDC, before 36.1 and 29.8 s. The library cells have an empty stub in one file and a
+  model in another. If each stub counted as a clock of its own, there would be five further
+  compiles, 74 rows more, which are false, and 217 s.
 
   **The clock bits of a register (#688).** Base 5cdb34c (with #685): the clock summary and all
   rows are byte-identical in the four runs. No clock pin of the design is on a bit of a vector.

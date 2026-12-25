@@ -62,6 +62,17 @@ class _End(NamedTuple):
     steps: Steps
 
 
+class Launched(NamedTuple):
+    """Bits of a register that a process reads."""
+
+    net: str
+    #: The process that writes them.
+    writer: str
+    part: Part
+    #: The select of the one bit that they are where it stands on a connection.
+    element: str
+
+
 class PortOnPart(NamedTuple):
     """An input port connected to a part of a net: for each of its bits, by the index,
     the parts of that net it takes, one per connection."""
@@ -81,6 +92,8 @@ class BitReach(Shapes):
         self._read = design
         self._facts = facts
         self._rows: dict[str, list[PortRow]] | None = None
+        #: The same by port, net and direction.
+        self._by_net: dict[tuple[str, str, bool], list[PortRow]] | None = None
         self._copies: dict[str, frozenset[str]] = {}
         self._insts: dict[str, dict[str, Any]] = {}
         self._known: dict[tuple[str, str, tuple[tuple[str, int], ...]], Steps] = {}
@@ -100,6 +113,7 @@ class BitReach(Shapes):
         self._clocked = frozenset(view.bits.parts if view.bits is not None else ())
         self._nets = {lid: (src, dst) for lid, src, dst, _conf in view.links}
         self._ends: dict[str, list[_End]] = {}
+        self._selects: dict[str, tuple[str, bool]] = {}
         self._members: dict[str, list[str]] | None = None
         self._loops: dict[str, list[dict[str, int]] | None] = {}
         self._even: dict[str, bool] = {}
@@ -109,6 +123,7 @@ class BitReach(Shapes):
         self._met: dict[tuple[str, str, str], bool] = {}
         self._found: dict[tuple[frozenset[Demand], bool], Reached | None] = {}
         self._clocks: dict[Demand, bool] = {}
+        self._launched: dict[tuple[str, str, str], frozenset[Launched]] = {}
 
     # -- parts of nets --------------------------------------------------------- #
     def _steps(self, sig: str, text: str, env: Env | None) -> Steps:
@@ -266,34 +281,50 @@ class BitReach(Shapes):
                     self._rows[row.formal].append(row)
         return self._rows.get(formal, ())
 
+    def _rows_to(self, formal: str, net: str, outward: bool) -> Sequence[PortRow]:
+        """The connections of the port *formal* to the net *net*, one way."""
+        if self._by_net is None:
+            self._by_net = defaultdict(list)
+            self._formals(formal)
+            for row in (row for rows in (self._rows or {}).values() for row in rows):
+                self._by_net[row.formal, row.net, row.outward].append(row)
+        return self._by_net.get((formal, net, outward), ())
+
     def _ends_of(self, formal: str, actual: str, outward: bool) -> Iterable[_End]:
         path = clocks.ctx_path(formal)
         inst, _sep, rest = (path[-1] if path else "").partition(clocks.ELEM_SEP)
         key = rest.partition(clocks.ELEM_SEP)[0]
-        for row in self._formals(clocks.base_id(formal)):
-            if (row.net, row.outward) != (clocks.base_id(actual), outward):
-                continue
+        for row in self._rows_to(clocks.base_id(formal), clocks.base_id(actual), outward):
             if not inst or row.inst == inst:
                 for steps in self._connected(row, key):
                     yield _End(actual, steps)
 
+    @staticmethod
+    def _select(row: PortRow) -> str | None:
+        """The select that *row* connects its net with, ``""`` for all of it; ``None``
+        for more than a net. A net of another unit has a hierarchical name (#571)."""
+        expr = read_net_expr(row.expr)
+        text = expr[1] + expr[2] if expr[0] == "net" else ""
+        rest = text.removeprefix(row.name)
+        return rest if text != rest and rest[:1] in ("", "[", ".") else None
+
     def _connected(self, row: PortRow, key: str) -> set[Steps]:
         """The parts of its net that the instance of *row* connects, those of the
         element *key* where it is split (``clocks.element_step``)."""
-        expr = read_net_expr(row.expr)
-        if expr[0] != "net" or expr[1] != row.name:
+        select = self._select(row)
+        if select is None:
             return {()}
         if row.inst not in self._insts:
             self._insts[row.inst] = self._read.attrs([row.inst]).get(row.inst, {})
         attrs = self._insts[row.inst]
         array = bool(attrs.get("array"))
-        if not expr[2] and not array and (sizes := self._sizes(row.net)) and len(sizes) == 1:
+        if not select and not array and (sizes := self._sizes(row.net)) and len(sizes) == 1:
             return {(("", min(sizes[0]), max(sizes[0])),)}
         if not array and not attrs.get("loop_vars"):
-            return {self._steps(row.net, expr[2], {})}
+            return {self._steps(row.net, select, {})}
         envs = self._elements(attrs, row.net)
         if envs is None:
-            return {()} if array else {self._steps(row.net, expr[2], None)}
+            return {()} if array else {self._steps(row.net, select, None)}
         indexes = [i[1:-1] for i in split_select(key) or ()] if key else []
         held = [
             env
@@ -304,8 +335,8 @@ class BitReach(Shapes):
         out: set[Steps] = set()
         for env in held or envs:
             loops = {name: value for name, value in env.items() if name[0] != "#"}
-            steps = self._steps(row.net, expr[2], loops)
-            out.add(self._element_part(row, attrs, env, bool(expr[2]), steps) if array else steps)
+            steps = self._steps(row.net, select, loops)
+            out.add(self._element_part(row, attrs, env, bool(select), steps) if array else steps)
         return out
 
     def _element_part(
@@ -567,6 +598,111 @@ class BitReach(Shapes):
         if (demand, data) not in self._found:
             self._found[demand, data] = self._walk(demand, data)
         return self._found[demand, data]
+
+    # -- the bits that a register hands on (#570) ------------------------------- #
+    def launched(self, proc: str, root: str, launch: str) -> frozenset[Launched]:
+        """The registers of the clock *launch* that the bits of the net *root* are made of
+        which *proc* reads."""
+        key = proc, root, launch
+        if key not in self._launched:
+            found: set[Launched] = set()
+            todo = [(root, part, "") for part in self.demands(proc, root)]
+            seen = set(todo)
+            while todo:
+                net, want, link = todo.pop()
+                for writer in self._writers(net):
+                    if not self._writes(writer, net, want):
+                        continue
+                    held = self._index.proc_domain.get(writer)
+                    if held is not None:
+                        if held[0] == launch:
+                            element = self._one_element(link, want) if link else ""
+                            found.add(Launched(net, writer, want, element))
+                    elif writer not in self._index.ambiguous:
+                        by = writer if writer in self._index.links else ""
+                        behind = self._copied(writer, net, want) or self._before(writer, net, want)
+                        before = {(*each, by) for each in behind} - seen
+                        seen |= before
+                        todo += sorted(before)
+            self._launched[key] = frozenset(found)
+        return self._launched[key]
+
+    def _copied(self, proc: str, root: str, want: Part) -> set[Demand]:
+        """The bits that *proc* copies to the bits *want* of the net *root*, when it only
+        copies (or inverts) all of another net of the same size to it (``assign w = q;``)."""
+        facts, sizes = self._facts.proc(clocks.base_id(proc)), self._sizes(want[0])
+        place = self._offsets(*want) if want[1] else None
+        onto = {sig for held, _conf, sig in self._index.drives.get(proc, ()) if held == root}
+        if facts is None or not sizes or not place or len(place) != len(sizes):
+            return set()
+        if onto != {want[0]} and not self._is_even(root):
+            return set()
+        names = {self._net_name(sig) for sig in onto}
+        sources = {source for net, source, _inverted in facts.moves if net in names}
+        out: set[Demand] = set()
+        for held, _conf, sig in self._index.reads.get(proc, ()):
+            if self._net_name(sig) in sources:
+                dims = self._sizes(sig) or []
+                if [abs(a - b) for a, b in dims] != [abs(a - b) for a, b in sizes]:
+                    return set()
+                steps = [self._indexes(dim, *at)[0] for dim, at in zip(dims, place, strict=True)]
+                out.add((held, (sig, tuple(steps))))
+        return out if len(sources) == 1 else set()
+
+    def is_shared_out(self, root: str) -> bool:
+        """Whether an instance array has a port of one bit that is a name of the net
+        *root*, and another name of it has more bits or a type that is not known: its
+        elements take a bit each, although no select says so (``t q; sync u [3:0] (.d(q));``
+        with a type ``t``)."""
+        names = set(self._names_of(root))
+        nets = {clocks.base_id(name) for name in names}
+        if all(self._sizes(name) == [] for name in names):
+            return False
+        for formal in sorted(nets):
+            held = self._facts.net(formal)
+            if held is None or not held.port or held.wide:
+                continue
+            rows = [row for net in nets for row in self._rows_to(formal, net, False)]
+            attrs = self._read.attrs([r.inst for r in rows]) if rows else {}
+            if any(attrs.get(r.inst, {}).get("array") for r in rows):
+                return True
+        return False
+
+    def link_element(self, link: str) -> tuple[str, ...] | None:
+        """The indexes of the one element that the select link *link* takes of its net, or
+        ``None``."""
+        parts = self.demands(link, self._index.links[link][0])
+        steps = next(iter(parts))[1] if len(parts) == 1 else ()
+        known = bool(steps) and all(not member and low == high for member, low, high in steps)
+        return tuple(str(low) for _member, low, _high in steps) if known else None
+
+    def _one_element(self, link: str, part: Part) -> str:
+        """The text on the connection *link* when it is one bit, *part* of its net:
+        ``q[1]``, also where the net has no known size. An index without a known value
+        (``q[ID]``) counts on a signal of the same unit only, since each instance of the
+        unit hands one bit of its own signal on; else ``""``."""
+        if link not in self._selects:
+            self._selects[link] = self._one_select(link)
+        select, own = self._selects[link]
+        return select if own or len(split_select(select) or ()) == len(part[1]) else ""
+
+    def _one_select(self, link: str) -> tuple[str, bool]:
+        """The select on the connection *link* to a port of one bit, and whether it is of
+        a signal of the same unit; ``""`` in a loop, on an array or without a select."""
+        src, dst = self._nets[link]
+        formal, decl = clocks.base_id(dst), self._declared(clocks.base_id(src))
+        rows = self._rows_to(formal, clocks.base_id(src), False)
+        path = clocks.ctx_path(dst)
+        if path:
+            rows = [r for r in rows if r.inst == clocks.step_id(path[-1])]
+        held = self._facts.net(formal)
+        if len(rows) != 1 or decl is None or held is None or held.wide:
+            return "", True
+        attrs = self._read.attrs([rows[0].inst]).get(rows[0].inst, {})
+        select = self._select(rows[0]) or ""
+        if not split_select(select) or attrs.get("array") or attrs.get("loop_vars"):
+            return "", True
+        return select, decl.kind is NodeKind.SIGNAL and not decl.attrs.get("hier")
 
     # -- clocks read as data (#688) ----------------------------------------------- #
     def reads_data(self, proc: str, root: str) -> bool:

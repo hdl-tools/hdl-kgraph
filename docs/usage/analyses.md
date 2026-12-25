@@ -444,7 +444,11 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   every register is waived, by one command or several, the crossing is. The
   registers are those that the crossing report itself follows: not one that
   reaches the net only past a reset, a tied net or a process of another
-  clock, nor one that the assignments rule out. Before #517 the named
+  clock, nor one that the assignments rule out, nor one that writes only bits
+  of the net that the reader does not take: with `assign w[0] = a0; assign
+  w[1] = a1;`, a false path from `a1_reg` waives the crossing into a reader of
+  `w[1]` (#722). An assignment of the whole vector (`assign w = {a1, a0};`) is
+  not split into its bits: there `a0` stays listed. Before #517 the named
   register decided for all of them. `rdc_crossings` has always kept the
   launchers apart.
   When the graph cannot tell whether a crossing matches (its capturing
@@ -1534,7 +1538,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   | `gray` | a multi-bit crossing into an n-flop synchronizer whose launching register is loaded from `b ^ (b >> 1)` (directly or through its combinational next-state), e.g. async-FIFO pointers | synchronized |
   | `handshake` | a crossing the reader only *copies*, in a process whose condition — the capture enable — is derived from a control that another crossing from the same domain synchronized: the req/ack (mux-recirculation) scheme. The enable is the synchronized net itself, or reaches it through one combinational net (`d_start = armed_q && req_m`, an edge detect `req_m & ~req_d`) and at most one register of the capture domain loaded straight from a single-bit (`n_flop`) one (#235: a registered edge detect, `start_q <= req_m & ~req_d`, or a register loading constants under it); a register loaded from logic of it (a decode) or from a gray pointer (a registered FIFO `empty`) does not count. `via` names the request's synchronizer: the process of its first stage, by declaration (`cdc_sync.always@114`). That the data is held stable meanwhile is not checked | synchronized |
   | `async_fifo` | data read out of a gray-pointer async FIFO's memory (#218), recognized from the memory, not from the reader: the launching process is the only writer of a net it writes only at an index computed from write-domain registers (`mem[wr_ptr] <= d`); the crossing is that net, or combinational logic of it at any depth with no other write-domain register in the cone, and every read of it is at an index computed from read-domain registers (`mem[rd_ptr]`); the write-index register is the pointer (binary, next to the gray one, or the gray one) that a `gray` crossing carries into the read domain, and the read-index register one carried back. Logic after the read belongs to the read domain, so a registered `empty` or a reader that uses the data in logic does not change it. That the reader only reads while the FIFO is not empty is **not** checked, as with `handshake`. `stages: null`; confidence is the weakest of the crossing and the two pointer synchronizers | synchronized |
-  | `multi_bit_n_flop` | a multi-bit crossing (packed range, unpacked dimensions of more than one element (`reg q [7:0]`, `logic q [8]`; #509), parametric width, non-scalar type, any named type (`byte_t q;`; #514: the typedef is not looked up, so a one-bit type counts too, a false alarm on the safe side); the second port of `output reg [7:0] y, q` has the range of the first, #482) into an n-flop with no gray evidence: each bit resolves on its own cycle. The width is that of the declared net, unless a single constant bit of it crosses (`assign w = q[1];`, then `w` through two flops, #548): that is an `n_flop` if every read of the net that can reach the capture clock takes that same bit, see below | **unsynchronized** |
+  | `multi_bit_n_flop` | a multi-bit crossing (packed range, unpacked dimensions of more than one element (`reg q [7:0]`, `logic q [8]`; #509), parametric width, non-scalar type, any named type (`byte_t q;`; #514: the typedef is not looked up, so a one-bit type counts too, a false alarm on the safe side); the second port of `output reg [7:0] y, q` has the range of the first, #482) into an n-flop with no gray evidence: each bit resolves on its own cycle. The width is that of the declared net, unless a single constant bit of it crosses (`assign w = q[1];`, then `w` through two flops, #548): that is an `n_flop` if every read of the net that can reach the capture clock takes that same bit, see below. A bus through one synchronizer module per bit is a bus, too ([#570](#cdc-bit-synchronizers)) | **unsynchronized** |
 
   `null` when the crossing net, or a register before the second stage, feeds
   logic or a condition ("combinational logic between the flops", "first stage
@@ -1586,6 +1590,32 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `force`, a `let`, a clocking block, a modport expression or a checker instance
   that reads the register keeps it wide, too; an assertion or a covergroup is no
   reader.
+  A select on a port (`.d(q[1])`) reads the bit that it names.
+
+  <a id="cdc-bit-synchronizers"></a>**A bus through one synchronizer per bit (#570).** In
+  `for (genvar g = 0; g < 4; g++) sync1 u(.clk(cb), .d(q[g]), .q(r[g]));` the port of `sync1`
+  has one bit, but its copies resolve in different cycles, so the crossing is judged like `q`
+  through flops in place: `multi_bit_n_flop`, or `gray` when `q` holds a gray code. The same goes
+  for an instance array (`sync1 u [3:0] (.d(q), ...)`), for instances written one by one (`q[0]`,
+  `q[1]`), and where the synchronizer is some levels further down. The memory of a FIFO whose gray
+  pointers cross this way is `async_fifo`. All bits of a register that get into one clock count
+  together, also those read in place. One bit stays an `n_flop`, however many synchronizers
+  take it, and so do registers of one bit and two bits that go to two clocks. Bits that are not known, as in a loop
+  whose bounds have no value, count as a bus; one bit whose index has no value (`q[K]`) is one bit.
+
+  **A register that bundles unrelated bits** (two status bits, or the input pins that a test
+  harness shifts through one register) reads as a bus, too: nothing in the design says that no one
+  reads the bits together. Give such bits registers of their own, or waive each one that is
+  independent, by its flop or by its synchronizer:
+
+  ```tcl
+  set_false_path -from [get_cells {pins_q_reg[0]}]
+  set_false_path -to [get_cells u_rx_sync]
+  ```
+
+  A waived bit still counts for the verdict on the others, so these stay listed until they are
+  waived, too.
+
   <a id="cdc-element-gates"></a>**A read that enables a clock gate (#625)** reaches the
   clock that is gated, not every clock. When `q[1]` enables a gate of the launching
   clock or of a third one (a latch and an AND in a cell, also one level down, or `assign
@@ -2224,13 +2254,14 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   name that no file of the build declares drives nothing: add the package's
   file to the build.
 - **A clock or reset that depends on an `` `ifdef `` (#639).** Without defines, an
-  instance whose branches connect different clocks, resets or signals (#640) is
-  analysed once per choice. A crossing that the compile without defines does not have carries
+  instance whose branches connect different clocks, resets or signals (#640), or a clock
+  or reset net that branches drive differently (#689), is analysed once per choice. A crossing that the compile without defines does not have carries
   `only_with`, the defines it needs (`"X"`, `"X, !Y"`), last in its entry, in
   `cdc_suspects` and in `rdc_crossings`; its confidence is 0.6 at most, and it counts
   in every count. `ifdef_compiles` lists the choices that were analysed, and
   `ifdef_compiles_left_out` (`count`, `with`, `instances`, `instance_count`) those past
-  the limit; both are present only when there are some. See
+  the limit; both are present only when there are some. `instances` names a net that
+  branches drive by its own name. See
   [build inputs](build-inputs.md#ifdef-clocks).
 - **User-defined primitives are gates, flops and latches (#629).** The table of a
   `primitive` is read for what it does at each change of an input, not for how it is
@@ -2336,6 +2367,12 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     which can give a row too many; the build warns (`` u is taken to be in every instance of core ``).
   - A target that the build does not have gives a warning (`` bind x: the build has no such module or
     instance; what u connects to is not followed ``).
+- <a id="wildcard-connections"></a>**`.*` connects what the instance does not connect by
+  name (#720).** In `dst u (.c(ca), .d(), .*);`, in either order, `c` is on `ca` and `d` is
+  open, also where the parent has a net `c` or `d`. If the connection by name is in an
+  `` `ifdef `` branch, the `.*` connects the port in the compiles that do not read it (see
+  [build inputs](build-inputs.md#ifdef-clocks)). Of a module that is not in the sources only the
+  ports connected by name are known.
 - <a id="hierarchical-names"></a>**Hierarchical names (#571).** A name that
   leads to a net of another unit is read as a port that the unit does not declare:
   downwards (`u.q`, `u.v.q`, `g[0].u.q`), upwards (`top.a_q`, or `p.q` of an instance `p`
@@ -2380,9 +2417,19 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     where a unit hands `b` on to one below. `.x(q)` of a modport makes `b.x` the net `q`, and
     `.y(w[2])` a part of `w`, whose synchronizer reads `multi_bit_n_flop`. Two instances of an interface have nets of
     their own; the elements of an array of them are not told apart, so `bus[0]` and `bus[1]` on
-    different clocks can give a row too many. Not followed: a clocking block of the interface
-    (`b.cb.q`), and what its tasks read and write (`b.send(d)`). If the build does not hold the
-    interface, nothing is known of its nets, and there is no warning.
+    different clocks can give a row too many. If the build does not hold the
+    interface, nothing is known of its nets, and the build warns (`` `nob` (of `b.d` in `rx`) is not
+    in the build: a crossing through it is not listed ``).
+  - <a id="interface-calls"></a>**A task or function of an interface or a module (#721)**, called as
+    `b.put(x)` or `b.get()` through a port, or as `i.put(x)` or `u.f()` through an instance, moves the nets
+    that its body names: the caller reads or drives `b.d`. This holds in any file, also where the
+    subroutine calls others, and with or without `import` in the modport. What a function reads is
+    logic, as anywhere; a task that only copies is walked as if its body stood in the process.
+    `b.cb.q` of a clocking block is the net `q`, and `x` of `input x = q;` too. The event of the block is no
+    clock of the process that only uses it, so a crossing counts between the writer and that
+    process. A process that waits for the block itself (`always @(b.cb)`, `@(i.cb)`, `@(cb)`) is on the
+    clock of the block's event. Not followed, with a warning: a call or such a wait through
+    several instances (`x.u.f()`), upwards (`top.f()` in a unit below) or through a port of type `interface`.
   - Not followed: a name through a class or a `virtual interface`. An SDC object names the net of the instance
     (`u/q`), not the name in the code. One bit of a wide register that is read by name
     (`u.w[3]`) counts as the whole register, so its synchronizer reads `multi_bit_n_flop`.

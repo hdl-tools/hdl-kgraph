@@ -1437,6 +1437,13 @@ only where a condition is; `loop_conds` stays as it was. The clock summary has
 of them and keeps its results until `update`, which rebuilds a database another
 version of the tool wrote (#526). No table, column, metadata key or IR encoding changes.
 
+### The branches of a process and an instance need no bump (#689)
+
+A PROCESS or INSTANCE that is in an `` `ifdef `` branch of its unit has the attr
+`in_branches` also outside a generate block. A database without it lists what the
+compile without defines has, as before; `update` rebuilds a database another version of
+the tool wrote (#526). The `instances` of `ifdef_compiles_left_out` can be nets.
+
 ### The branches of a connection need no bump (#639)
 
 The derived READS and DRIVES edges of a connection in an `` `ifdef `` branch have a
@@ -1486,6 +1493,12 @@ database another version of the tool wrote (#526); until then such a register ha
 #651 changes which modules the clock and reset-domain views analyse per instance: no node, edge,
 attr, table or metadata key changes. `clock_domains` can list more modules in
 `instance_contexts`. `update` rebuilds a database another version of the tool wrote (#526).
+
+### A bus through one synchronizer per bit needs no bump (#570)
+
+#570 changes the verdict on crossings, `n_flop` to `multi_bit_n_flop` or `gray`, from facts that
+the graph has. No attr, table, column or IR encoding changes; `update` rebuilds a database another
+version of the tool wrote (#526).
 
 ### Globs in the bits and the `_reg` of a register name need no bump (#705)
 
@@ -1753,6 +1766,29 @@ the target has several declarations, each has the instance, the second and later
 `@<unit id>` behind the id, all at 0.6. No `BINDS` edge is written for it. `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put: the first `update` after an upgrade is a full build (#526). Later ones
 link a design with a `bind` as a whole.
+
+### A `.*` beside connections by name needs no bump (#720)
+
+An instance no longer has the CONNECTS, READS and DRIVES edges of its `.*` for a port that
+it also connects by name. Where only some compiles connect it by name, the READS and DRIVES
+edges of the `.*` have the attr `branches` (#639) of the others. Beside a `.*` the parser
+gives every connection of an `` `ifdef `` branch its `branches`, also if no other branch has one.
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put, and the first `update` after an upgrade is
+a full build anyway (#526).
+
+### Calls into an interface or a module need no bump (#721)
+
+A `TASK` or `FUNCTION` of a design unit that uses nets of the unit gets `of_unit: true` and the attrs
+that one of a package has: `arguments`, `inline_source` and `shared_use`, in which a net of the unit is
+`.d`. In `task_calls` such a subroutine is `@bif.put`; in the `calls` of a `shared_use` the
+path to it stands in front (`u|@leaf.f`). A design unit gets `outer_calls`, the calls through a path
+and the clocking blocks waited for, whose unit its file does not have: the text of each, with the names of the units it may be in, an empty list if
+it is not followed. A `CLOCKING_BLOCK` gets `ports`, as a `MODPORT` has, and `event` with `of_unit`: the
+edges (`[["posedge", "ck"]]`) that `@(b.cb)` in another file waits for. That process has
+`@bif.cb` in its `task_calls`. All of this is added,
+so `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put, and the first `update` after an
+upgrade is a full build anyway (#526). An `update` parses the callers again when
+the subroutine or the block's event changes.
 
 ### Hierarchical names need no bump (#571)
 

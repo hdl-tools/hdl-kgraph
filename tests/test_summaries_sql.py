@@ -318,6 +318,8 @@ _FIXTURE_SETS = [
     ["cdc_shared_synchronizer/top.sv"],
     ["cdc_shared_synchronizer/top.vhd"],
     ["cdc_shared_synchronizer/blocks.sv"],
+    ["cdc_bit_synchronizers/cells.sv", "cdc_bit_synchronizers/top.sv"],
+    ["cdc_bit_synchronizers/cells.sv", "cdc_bit_synchronizers/fifo.sv"],
     # Variables of a package and of $unit (#573).
     ["package_nets/pkg.sv", "package_nets/units.sv"],
     ["package_nets/unit.sv", "package_nets/unit.svh"],
@@ -327,6 +329,8 @@ _FIXTURE_SETS = [
     ["external_names/design.vhd"],
     ["interface_ports/design.sv"],
     ["bind/design.sv"],
+    # #721: subroutines and clocking blocks of an interface and a module.
+    [f"interface_calls/{n}" for n in ("bif.sv", "design.sv")],
     # #658: one buffer module on a clock and on data, without a plain net there.
     ["cdc_shared_clock_buffer/top.sv"],
     ["cdc_shared_clock_buffer/top.vhd"],
@@ -345,7 +349,10 @@ _FIXTURE_SETS = [
     ["primitives/cells.v", "primitives/top.v"],
     # #639: `ifdef branches that connect another clock or reset to an instance.
     ["branch_clocks/top.sv"],
+    ["branch_clock_nets/top.sv"],
     ["branch_signals/top.sv"],
+    # #720: `.*` beside connections by name.
+    ["wildcard_named/top.sv"],
     # #577: attributes in positional connection lists.
     ["connection_attribute/top.sv"],
     # #569: an instance whose first positional connection is a bit select.
@@ -824,6 +831,9 @@ _FIXTURE_SETS = [
     ["sdc_waive_launchers/reset.sv", "sdc_waive_launchers/reset.sdc"],
     ["sdc_waive_launchers/depths.sv", "sdc_waive_launchers/depths.sdc"],
     ["sdc_waive_launchers/many.sv", "sdc_waive_launchers/many.sdc"],
+    # #722: the registers behind the bits of one vector.
+    ["sdc_waived_bits/assigns.sv", "sdc_waived_bits/assigns.sdc"],
+    ["sdc_waived_bits/ports.sv", "sdc_waived_bits/ports.sdc"],
     # #516: two instances analysed once, one named by a false path: by net, by
     # instance, by pin, by register, on a reset, by a black-box pin, in two tops.
     ["sdc_merged_instances/base.sv", "sdc_merged_instances/net.sdc"],

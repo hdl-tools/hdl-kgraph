@@ -26,9 +26,10 @@ import pytest
 
 from hdl_kgraph import pipeline
 from hdl_kgraph.config import BuildOptions
-from hdl_kgraph.graph import bounded_link, builder
+from hdl_kgraph.graph import bounded_link, builder, power
+from hdl_kgraph.graph.summary import power_summary
 from hdl_kgraph.incremental import ChangeSet
-from hdl_kgraph.parser import systemverilog
+from hdl_kgraph.parser import systemverilog, tcl
 from hdl_kgraph.parser.preprocessor import PreprocessedFile, Preprocessor
 from hdl_kgraph.parser.systemverilog import SystemVerilogParser
 from hdl_kgraph.pipeline import (
@@ -588,6 +589,31 @@ _FLOW_EDITS: list[tuple[str, Callable[[Path], None]]] = [
 ]
 
 
+def test_the_strategies_of_a_power_domain_read_the_same(flow_project: Path) -> None:
+    """#592: the text of the report is the same after a build, an update and a reload."""
+    options = "-applies_to outputs -isolation_signal en -clamp_value 0 -location parent"
+    with (flow_project / "power.upf").open("a") as upf:
+        upf.write(f"set_isolation iso -domain PD_C {options}\n")
+        upf.write("set_retention ret -domain PD_C -retention_supply_set ss\n")
+    run_build(flow_project)
+    _flow_touch_counter(flow_project)
+    _assert_incremental_matches_full(flow_project, "UPF strategies")
+    store = SqliteStore(default_db_path(flow_project))
+    stored = store.load_summary("power_domains")
+    assert stored is not None
+    assert json.dumps(power_summary(_graph(flow_project))) == stored
+    isolation, retention = json.loads(stored)["domains"][0]["strategies"]
+    assert list(isolation) == [
+        "kind", "name", "applies_to", "isolation_signal", "clamp_value", "location",
+    ]  # fmt: skip
+    assert list(retention) == ["kind", "name", "retention_supply_set"]
+
+
+def test_every_option_of_a_strategy_has_a_place() -> None:
+    options = {option.lstrip("-") for option in tcl._UPF_STRATEGY_OPTIONS}
+    assert set(power.STRATEGY_KEYS) == {"kind", "name"} | options
+
+
 def _update_report(root: Path):
     return run_update(root, options=BuildOptions(bounded_link=_BOUNDED_LINK))
 
@@ -684,6 +710,45 @@ def test_flow_design_with_vhdl_still_falls_back(flow_project: Path) -> None:
     inc = _signature(_graph(flow_project))
     run_build(flow_project)
     assert inc == _signature(_graph(flow_project))
+
+
+@pytest.mark.parametrize(
+    ("mapped", "gone", "left"),
+    [
+        (False, ["e.vhd"], []),
+        (True, ["lib/f.vhd"], ["work"]),
+        (True, ["e.vhd"], ["lib_f"]),
+        (True, ["e.vhd", "lib/f.vhd"], []),
+    ],
+    ids=["work", "mapped", "work-beside-mapped", "both"],
+)
+@pytest.mark.parametrize("edited", [False, True], ids=["", "sv-edit"])
+def test_a_library_goes_with_its_last_file(
+    tmp_path: Path, mapped: bool, gone: list[str], left: list[str], edited: bool
+) -> None:
+    """#595: the node of a VHDL library has no file, so none that is removed took it."""
+    unit = "entity {0} is end entity;\narchitecture a of {0} is begin end architecture;\n"
+    (tmp_path / "t.sv").write_text("module t; endmodule\n")
+    (tmp_path / "e.vhd").write_text(unit.format("e"))
+    libraries = {}
+    if mapped:
+        (tmp_path / "lib").mkdir()
+        (tmp_path / "lib" / "f.vhd").write_text(unit.format("f"))
+        libraries["lib_f"] = tmp_path / "lib"
+    options = BuildOptions(bounded_link=_BOUNDED_LINK, vhdl_libraries=libraries)
+    run_build(tmp_path, options=options)
+    for name in gone:
+        (tmp_path / name).unlink()
+    if edited:
+        (tmp_path / "t.sv").write_text("module t; wire w; endmodule\n")
+    report = run_update(tmp_path, options=options)
+    assert report.full_rebuild_reason is None and report.build is not None
+    assert not report.build.warnings
+    updated = _graph(tmp_path)
+    nodes = updated.nodes.values()
+    assert [node["name"] for node in nodes if node["kind"] is NodeKind.LIBRARY] == left
+    run_build(tmp_path, options=options)
+    assert _signature(updated) == _signature(_graph(tmp_path))
 
 
 # -- #180: the per-instance clock analysis survives incremental update --------
@@ -1213,7 +1278,8 @@ def _edit_gate_two_clocks(p: Path) -> None:
 
 
 def _edit_icg_body_mux(p: Path) -> None:
-    # The ICG module's gate becomes a mux: gclk_a / gclk_b are their own domains.
+    # The ICG module's gate becomes a mux: gclk_a / gclk_b are their own domains, and
+    # g_ifdef is with GT_USE_CELL (#689).
     _replace(p, "gated.sv", "assign gclk = clk & en_latch;", "assign gclk = en_latch ? clk : 1'b0;")
 
 
@@ -1226,7 +1292,7 @@ def _edit_alt_agree(p: Path) -> None:
     ("edit", "suspects"),
     [
         (_edit_gate_two_clocks, 9),
-        (_edit_icg_body_mux, 8),
+        (_edit_icg_body_mux, 9),
         (_edit_alt_agree, 6),
         (_edit_unrelated, 7),
     ],
@@ -1289,6 +1355,38 @@ def test_incremental_matches_full_async_fifo(
     data = [e for e in entries if e["signal_name"] in ("fwd_data", "rev_data")]
     assert data
     assert {(e.get("synchronizer") or {}).get("kind") for e in data} - {None} == kinds
+
+
+# -- #570: a bus through one synchronizer module per bit, on update -------------
+
+_SECOND_BIT = "sync1 u1 (.clk(cb), .d(q[1]), .q(r[1]));"
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "kind"),
+    [
+        ("", _SECOND_BIT, "multi_bit_n_flop"),
+        (_SECOND_BIT, "", "n_flop"),
+        (_SECOND_BIT, _SECOND_BIT.replace("q[1]", "q[0]"), "n_flop"),
+        ("", _SECOND_BIT.replace("cb", "ca"), "n_flop"),
+    ],
+    ids=["added", "removed", "same-bit", "other-clock"],
+)
+def test_incremental_matches_full_bit_synchronizers(
+    tmp_path: Path, fixtures_dir: Path, before: str, after: str, kind: str
+) -> None:
+    shutil.copy(fixtures_dir / "cdc_bit_synchronizers" / "cells.sv", tmp_path)
+    top = (
+        "module top (input logic ca, cb, input logic [3:0] d, output logic [3:0] r);\n"
+        "  logic [3:0] q;\n  always_ff @(posedge ca) q <= d;\n"
+        "  sync1 u0 (.clk(cb), .d(q[0]), .q(r[0]));\n  {}\nendmodule\n"
+    )
+    (tmp_path / "top.sv").write_text(top.format(before))
+    run_build(tmp_path)
+    (tmp_path / "top.sv").write_text(top.format(after))
+    _assert_incremental_matches_full(tmp_path, "bit synchronizers")
+    entries = json.loads(_clock_summary(tmp_path) or "{}")["cdc_suspects"]
+    assert {(e["synchronizer"] or {}).get("kind") for e in entries} == {kind}
 
 
 # -- #224: bit/part-select actuals as directed links, on update ----------------
@@ -7286,6 +7384,27 @@ def test_incremental_matches_full_waived_launchers(tmp_path: Path, fixtures_dir:
         assert incremental == _clock_summary(tmp_path)
         listed = json.loads(incremental or "{}")["cdc_suspects"]
         assert [e["waived_launchers"] for e in listed] == ([[waived]] if waived else [])
+
+
+def test_incremental_matches_full_waived_bits(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#722: update == build as another flop reaches the bit whose own is waived."""
+    src = fixtures_dir / "sdc_waived_bits"
+    shutil.copy(src / "assigns.sv", tmp_path / "t.sv")
+    shutil.copy(src / "assigns.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    own, both = "assign w[1] = a1;", "assign w[1] = a1 ^ a0;"
+    for file, old, new, count in (
+        ("t.sv", own, both, 2),
+        ("t.sv", both, own, 1),
+        ("c.sdc", "a1_reg", "a0_reg", 2),
+        ("c.sdc", "a0_reg", "a1_reg", 1),
+    ):
+        _replace(tmp_path, file, old, new)
+        _update(tmp_path)
+        incremental = _clock_summary(tmp_path)
+        run_build(tmp_path)
+        assert incremental == _clock_summary(tmp_path)
+        assert json.loads(incremental or "{}")["cdc_suspect_count"] == count
 
 
 # -- #516: instances a shared module merges --------------------------------
@@ -14274,6 +14393,34 @@ def test_incremental_matches_full_branch_clocks(
     assert updated == _tables(tmp_path)
 
 
+@pytest.mark.parametrize("back", [False, True], ids=["added", "removed"])
+@pytest.mark.parametrize("what", ["assign", "instance", "other instance"])
+def test_incremental_matches_full_branch_clock_nets(tmp_path: Path, what: str, back: bool) -> None:
+    """An edit lets another clock drive a net in a branch (#689), or connects it there to an
+    instance of a module whose crossing another instance has (#687)."""
+    text = (Path(__file__).parent / "fixtures/branch_clock_nets/top.sv").read_text()
+    clock = {
+        "assign": "assign k = ca;",
+        "instance": "bufm u_x (.i(ca), .o(j));",
+        "other instance": "`ifdef X\n    .ca(ca),",
+    }[what]
+    assert text.count(clock) == 1
+    edited = text.replace(clock, clock.replace("(ca)", "(cb)").replace("= ca", "= cb"))
+    counts = []
+    for version in (text, edited) if back else (edited, text):
+        (tmp_path / "top.sv").write_text(version)
+        if not counts:
+            run_build(tmp_path)
+        else:
+            _update(tmp_path)
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        counts.append(sum("only_with" in row for row in payload["cdc_suspects"]))
+    assert counts == ([3, 2] if back else [2, 3])
+    updated = _tables(tmp_path)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
 @pytest.mark.parametrize("counts", [(0, 1, 9, 3, 0), (9, 0, 9)], ids=["more", "past-the-limit"])
 def test_incremental_matches_full_branches_that_come_and_go(
     tmp_path: Path, counts: tuple[int, ...]
@@ -14310,6 +14457,51 @@ def test_incremental_matches_full_branches_that_come_and_go(
         labels = payload.get("ifdef_compiles", [])
         assert len(labels) == {0: 0, 1: 1, 3: 7, 9: 9}[count]
         assert any("a choice of" in label for label in labels) == (count == 9)
+
+
+# -- #720: a `.*` leaves out the ports connected by name --
+
+_WILDCARD_TOP = """module top (input logic c, ca, i, output logic q);
+  logic d;
+  always_ff @(posedge c) d <= i;
+  cap u (LIST);
+endmodule
+"""
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["there", "back"])
+@pytest.mark.parametrize(
+    ("ports", "lists"),
+    [
+        (("c, d", "c, d"), (".q, .*", ".q, .c(ca), .*")),  # another connection
+        (("c, d", "c, d"), (".*", ".*,\n`ifdef X\n .c(ca),\n`endif\n .q(q)")),
+        (("ck, d", "c, ck, d"), (".ck(ca), .c(ca), .*",) * 2),  # another port
+        (("c", "c, d"), (".c(ca), .*",) * 2),
+    ],
+    ids=["named", "branch", "the-port-by-name", "a-port-of-the-wildcard"],
+)
+def test_incremental_matches_full_wildcard_and_names(
+    tmp_path: Path, ports: tuple[str, str], lists: tuple[str, str], back: bool
+) -> None:
+    """An edit of the instance or of its module changes what a `.*` connects."""
+    for at, step in enumerate((1, 0) if back else (0, 1)):
+        names = ports[step]
+        clock = "ck" if "ck" in names else "c"
+        data = "d" if "d" in names else "1'b0"
+        (tmp_path / "cap.sv").write_text(
+            f"module cap (input logic {names}, output logic q);\n"
+            f"  always_ff @(posedge {clock}) q <= {data};\nendmodule\n"
+        )
+        (tmp_path / "top.sv").write_text(_WILDCARD_TOP.replace("LIST", lists[step]))
+        if at:
+            _update(tmp_path)
+        else:
+            run_build(tmp_path)
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        assert payload["cdc_suspect_count"] == (step or clock == "ck")
+    updated = _tables(tmp_path)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
 
 
 # -- #526: another version of the tool wrote the database ----------------------
@@ -15343,3 +15535,70 @@ def test_incremental_matches_full_bind(
     assert [n for n, _why in listed] == (["a_q"] if back else rows)
     run_build(tmp_path)
     assert updated == _tables(tmp_path)
+
+
+# -- #721: calls and clocking blocks of an interface --------------------------------------
+
+_CALL_FILES = {
+    "bif.sv": "interface bif(input logic ck); logic d, e;\n"
+    "task put(input logic a); d <= a; endtask\n"
+    "function logic get(); return d; endfunction\n"
+    "clocking cb0 @(posedge ck); input d; endclocking endinterface\n",
+    "leaf.sv": "module leaf(input logic c, d); logic a_q, n_q;\n"
+    "always_ff @(posedge c) a_q <= d;\nfunction logic f(); return a_q; endfunction endmodule\n",
+    "tx.sv": "module tx(bif b, input logic ca, d); always_ff @(posedge ca) b.put(d); endmodule\n",
+    "rx.sv": "module rx(bif b, input logic cb, output logic q, p);\n"
+    "always_ff @(posedge cb) q <= b.get(); always_ff @(posedge cb) p <= b.cb0.d; endmodule\n",
+    "ev.sv": "module ev(bif b, output logic r); always @(b.cb0) r <= b.d; endmodule\n",
+    "top.sv": "module top(input logic ca, cb, d, output logic q, p, r, s); bif i(.ck(cb));\n"
+    "tx t(.b(i), .*); rx y(.b(i), .*); ev z(.b(i), .r); leaf u(.c(ca), .d);\n"
+    "always_ff @(posedge cb) s <= u.f(); endmodule\n",
+}
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["there", "back"])
+@pytest.mark.parametrize(
+    ("file", "old", "new", "rows"),
+    [
+        ("bif.sv", "d <= a", "e <= a", ["a_q"]),
+        ("bif.sv", "return d", "return e", ["a_q", "d", "d"]),
+        ("bif.sv", "input d;", "input d = e;", ["a_q", "d", "d"]),
+        ("bif.sv", "task put(input", "task put(output", ["a_q", "d", "d", "d"]),
+        ("bif.sv", "interface bif", "// moved\n\ninterface bif", ["a_q", "d", "d", "d"]),
+        ("bif.sv", "task put", "task put2", ["a_q"]),
+        ("bif.sv", "clocking cb0", "clocking cb1", ["a_q", "d"]),
+        ("bif.sv", "@(posedge ck)", "@(ck)", ["a_q", "d", "d"]),
+        ("bif.sv", None, None, ["a_q"]),
+        ("ev.sv", "@(b.cb0)", "@(b.d)", ["a_q", "d", "d"]),
+        ("leaf.sv", "return a_q", "return n_q", ["d", "d", "d"]),
+        ("leaf.sv", "return a_q", "return 0", ["d", "d", "d"]),
+        ("leaf.sv", None, None, ["d", "d", "d"]),
+        ("tx.sv", "b.put(d)", "b.d <= d", ["a_q", "d", "d", "d"]),
+        ("rx.sv", "b.get()", "b.d", ["a_q", "d", "d", "d"]),
+        ("rx.sv", "b.cb0.d", "0", ["a_q", "d", "d"]),
+        ("top.sv", "leaf u(.c(ca)", "leaf u(.c(cb)", ["d", "d", "d"]),
+        ("top.sv", "u.f()", "u.v.f()", ["d", "d", "d"]),
+    ],
+)
+def test_incremental_matches_full_interface_calls(
+    tmp_path: Path, file: str, old: str | None, new: str | None, rows: list[str], back: bool
+) -> None:
+    """A call follows an edit of the interface or module that declares the subroutine."""
+    for name, text in _CALL_FILES.items():
+        (tmp_path / name).write_text(text)
+    path, text = tmp_path / file, _CALL_FILES[file]
+    run_build(tmp_path)
+    assert [n for n, _why in _package_crossings(tmp_path)] == ["a_q", "d", "d", "d"]
+    if old is None or new is None:
+        path.unlink()
+    else:
+        assert text.count(old) == 1
+        path.write_text(text.replace(old, new))
+    if back:
+        _update(tmp_path)
+        path.write_text(text)
+    _update(tmp_path)
+    updated, listed = _tables(tmp_path), _package_crossings(tmp_path)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+    assert [n for n, _why in listed] == (["a_q", "d", "d", "d"] if back else rows)

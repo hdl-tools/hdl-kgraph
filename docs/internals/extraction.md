@@ -42,6 +42,10 @@
   whether it leads into it (`down`) or out of it. `b.q` of an interface port `b` is one, tied
   to `bus.q` for each instance with `.b(bus)` (#572). An external name of VHDL is one, too: before the
   file is parsed, `<<signal .tb.u.q : t>>` becomes the extended identifier `\<<.tb.u.q>>\`
+- **Calls through a path (#721):** in `b.put(x)` and `u.f()` the caller gets edges to `b.d`, the net of the
+  body behind the path, as if it had named it. What a `TASK` or `FUNCTION` of a module or an
+  interface uses of its unit is on its node (`of_unit`, `shared_use`) for callers in other files. A
+  `CLOCKING_BLOCK` has `ports`, as a `MODPORT` has
 - **`bind` (#578):** the instance of the directive is an `INSTANCE` like others, `DECLARE`d by the unit
   it is bound to. Pass 1 stores it without a parent, with a `BINDS` ref (`role: bind`) that has the
   target; `graph/bound_instances.py` finds the unit before the link
@@ -240,6 +244,9 @@ that it is not; two conditions are the same if they are written the same. What a
 says is looked up from the block that declares it. All nets of the name count where no
 declaration is around the reference, and in a unit with a syntax error (attribute
 `blocks_unsure`), as code behind the error may be in another block than it seems.
+
+A PROCESS or INSTANCE has `in_branches` outside a generate block, too (#689). There it says
+in which compiles the net has that driver, not what a name means.
 
 An SDC object names a SIGNAL in a block by its blocks (`gg.a_q`, `u/gg/a_q`), which
 `graph/block_paths.py` reads before the other readers look for nets outside any block. A glob

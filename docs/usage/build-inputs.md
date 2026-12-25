@@ -524,9 +524,18 @@ cap u_cap(
   .d(b_q), .q(q));
 ```
 
+A net that branches drive differently is such a choice, too, if a clock or a reset comes
+over it (#689): `assign k = ca;` in one branch and `assign k = cb;` in the other, also with
+clock gates, dividers, declarations (`wire k = ca;`), gate primitives and instances, on
+bits of a vector, and with copies, gates or buffers behind the net. Branches that all give
+it the same clock are none: a clock gate that is written once for each library, as an
+`assign` or as an instance, costs no further analysis.
+
 `query cdc` and `query rdc` list what the compile without defines has, and what only
 the others have, marked `[ifdef: with X]` (`only_with` in JSON) and at 0.6 at most.
-A crossing that several of them have is listed once, with the fewest defines. The
+A crossing that several of them have is listed once, with the fewest defines. If only some
+instances of a module have it without defines, the entry of the other compile names those
+that have it there only (#687). The
 clock domains are those of the compile without defines. An SDC false path or clock
 group is read in each choice, so it waives there what it waives in that compile. The
 notes about SDC objects, the crossings and processes that are not analysed
@@ -534,7 +543,7 @@ notes about SDC objects, the crossings and processes that are not analysed
 
 Each other compile costs about as much time as the clock summary of the design. At
 most 8 are analysed. With more, or with more than 6 conditions,
-the build warns, and names the instances and the defines that are left out:
+the build warns, and names the instances or nets and the defines that are left out:
 
 ```text
 `ifdef branches change the clock or reset of top.u_cap: the crossings with M8; M9 are
@@ -554,20 +563,32 @@ nothing of the others: such a row can stay listed although its own path is decla
 safe. What is listed without a mark is of the compile without defines only, however
 many branches there are.
 
+A `.*` counts as a branch, too, where a port is connected by name in some compiles only: with
+`` `ifdef X .c(ca), `endif .* ``, `c` is on `ca` with X, and on the `c` of the parent without (#720).
+
 A name in a connection can mean another net in each compile, too: with
 `` `ifdef X wire ck; ... `endif `` in a generate block, `.c(ck)` in that block is the inner
 `ck` with X, and the outer one without. That is one more choice of nets, as if the branches
 connected two nets (#476).
 
-This is for the connections of an instance, by position or by name. Branches around an
-`assign` need no other analysis: both drive the net, the skipped one at 0.6. A clock that
-branches change in another way is **not** followed, and there is no warning: an
-`` `ifdef `` around `assign clk = ca;`, around two instances of a clock buffer, in
-`always @(posedge ...)`, or around the `` `define `` of the clock's name. Pass the
-define for the crossings of those.
-A branch inside the parentheses of a connection
-(`` .c(`ifdef X ca `else cb `endif) ``) does not parse; the build warns and reads the
-selected branch only.
+**What is not seen, without a warning.** A branch counts if it holds whole items or
+statements: processes, `assign`s, instances, connections of an instance, or statements
+between `begin` and `end`. A branch inside one of them is dropped, and only the code that
+the compile without defines has is read, for clocks as for data:
+
+- in an expression: `` q <= `ifdef X a `else d `endif ; ``, the same in an `assign`, or
+  `` if (`ifdef X a `else en `endif) ``;
+- in the event of a process: `` always_ff @(posedge `ifdef X ca `else cb `endif) ``;
+- inside the parentheses of a connection: `` .c(`ifdef X ca `else cb `endif) ``;
+- around the only statement of a process without `begin` and `end`: `always_comb`, then
+  `` `ifdef X b = a; `else b = d; `endif ``.
+
+Nor does the analysis follow a clock that branches change through the `` `define `` of its
+name or through two declarations of one module. Nothing says what a cell without contents
+does with its clocks (a stub with ports only, or a cell that is not declared). Between it and
+the other branches there is a choice only if none of their clocks goes into it. If another
+file declares the cell with contents, these tell which clocks come through. Pass the define
+(`-D`) for the crossings of all these.
 
 Four cases need more than that:
 

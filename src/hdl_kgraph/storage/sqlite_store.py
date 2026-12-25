@@ -65,7 +65,13 @@ from hdl_kgraph.graph.builder import _SCOPED_REF_KINDS, RefRecord
 from hdl_kgraph.graph.clocks import SDC_CLOCK_EVIDENCE
 from hdl_kgraph.graph.summary import BUILDERS
 from hdl_kgraph.ids import file_node_id, is_placeholder, stub_node_id
-from hdl_kgraph.parser.package_tasks import CALLER_KINDS, PackageTask
+from hdl_kgraph.parser.package_tasks import (
+    CALLED_KINDS,
+    CALLER_KINDS,
+    PackageTask,
+    has_facts,
+    task_key,
+)
 from hdl_kgraph.schema import (
     CONFIDENCE_AMBIGUOUS,
     CONFIDENCE_RESOLVED,
@@ -964,9 +970,9 @@ class SqliteStore:
     ) -> tuple[list[tuple[str, str, str, PackageTask]], list[tuple[str, str, list[str]]]]:
         """The stored facts of package calls (#284, #576): ``(tasks, callers)``.
 
-        *tasks* are ``(id, file, qualified name, declaration)`` of the TASK
-        and FUNCTION nodes of packages; *callers* ``(id, file, task_calls)`` of
-        the processes and design units that looked up another file's package
+        *tasks* are ``(id, file, key, declaration)`` of the TASK and FUNCTION nodes
+        that calls in other files may reach (:func:`task_key`); *callers* ``(id, file,
+        task_calls)`` of the processes and design units that looked up another file's
         subroutine."""
         tasks: list[tuple[str, str, str, PackageTask]] = []
         callers: list[tuple[str, str, list[str]]] = []
@@ -974,12 +980,13 @@ class SqliteStore:
             self._check_version(conn)
             for node_id, file, qualified, attrs in conn.execute(
                 "SELECT id, file, qualified_name, attrs FROM nodes "
-                "WHERE kind IN (?, ?) AND attrs LIKE '%\"arguments\"%'",
-                (NodeKind.TASK.value, NodeKind.FUNCTION.value),
+                "WHERE kind IN (?, ?, ?) "
+                "AND (attrs LIKE '%\"arguments\"%' OR attrs LIKE '%\"event\"%')",
+                [kind.value for kind in CALLED_KINDS],
             ):
                 held = json.loads(attrs)
-                if "arguments" in held:
-                    tasks.append((node_id, file, qualified, PackageTask.of(held)))
+                if has_facts(held):
+                    tasks.append((node_id, file, task_key(qualified, held), PackageTask.of(held)))
             for node_id, file, attrs in conn.execute(
                 "SELECT id, file, attrs FROM nodes "
                 f"WHERE kind IN ({', '.join('?' * len(CALLER_KINDS))}) "
@@ -2118,12 +2125,15 @@ def _apply_delta_scoped(
     _check_endpoints(conn, {node_id for (node_id,) in node_deletes}, changed_srcs)
 
     # -- files / file_irs (PK path): scope = the touched/removed paths ---------
+    # And every file that is left out (`exclude`, too large): nothing depends on its
+    # content, so no change scan names it, but its row holds its size (#593).
+    left_out = {f.path for f in files if f.skipped_reason is not None}
     _upsert_by_path_scoped(
         conn,
         "files",
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        {f.path: _file_row(f) for f in files if f.path in touched_files},
-        touched_files,
+        {f.path: _file_row(f) for f in files if f.path in touched_files or f.path in left_out},
+        touched_files | left_out,
     )
     _upsert_by_path_scoped(
         conn,
