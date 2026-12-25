@@ -321,6 +321,9 @@ _FIXTURE_SETS = [
     # #658: one buffer module on a clock and on data, without a plain net there.
     ["cdc_shared_clock_buffer/top.sv"],
     ["cdc_shared_clock_buffer/top.vhd"],
+    # #657: a tied net on one instance of a module, and a tied pin.
+    ["cdc_tie_instances/top.sv", "cdc_tie_instances/top.sdc"],
+    ["cdc_tie_instances/top.vhd", "cdc_tie_instances/top.sdc"],
     # #579: connections of `ifdef branches that stand for each other.
     ["positional_branches/top.sv"],
     ["positional_branches/commas.sv"],
@@ -933,6 +936,8 @@ _FIXTURE_SETS = [
     ["sdc_pin_globs/base.sv", "sdc_pin_globs/globs.sdc"],
     # #589: Design Compiler's bits of arrays, of named types and of nets.
     ["sdc_net_bits/top.sv", "sdc_net_bits/bits.sdc"],
+    # #428: selects that are copies and inversions of a tied net.
+    ["tie_copies/top.sv", "tie_copies/ties.sdc"],
     # #531: a clock name in braces, in quotes, with an index and escaped; a
     # set_clock_groups object that names no clock, or is a glob.
     ["sdc_braced_clock_name/base.sv", "sdc_braced_clock_name/groups.sdc"],

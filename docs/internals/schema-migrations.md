@@ -1564,6 +1564,14 @@ rebuilds a database another version of the tool wrote (#526).
 entry stands for several uses of such a module. No node, edge, attr, table or metadata key
 changes. `update` rebuilds a database another version of the tool wrote (#526).
 
+### Ties per instance need no bump (#657)
+
+#657 changes which crossings a `set_case_analysis` or `[cdc] static` tie hides, and which
+modules are analysed per instance for it. `static_nets` leaves out a net whose tie does not
+hold, and an `unmatched_names` entry of `clock_domains` can have `not_apart: true`. No node,
+edge, attr, table or metadata key changes. `update` rebuilds a database another version of
+the tool wrote (#526).
+
 ### A module on a clock and on data needs no bump (#658)
 
 #658 changes which modules the clock and reset-domain views analyse per instance, as #651 does.
@@ -1776,6 +1784,15 @@ since the tool changed
 and `IR_CODEC_VERSION` stay put. The meta key `header_scope` ([#497](#the-module-of-a-shared-header-needs-no-bump-497))
 is still written; it matters for the headers that like-named packages share, whose
 nodes stay stored once.
+
+### Ties behind copies and inversions need no bump (#428)
+
+#428 adds the attr `moves` to a PROCESS that inverts a whole net, or copies one in a
+combinational `always`, and the keys `static_derived_count` and `static_derived`,
+last in the `clock_domains` payload and only when there is such a net. A database from
+before has no such attrs; the first `update` since the tool changed rebuilds it
+([#526](#the-tool-that-wrote-the-database-needs-no-bump-526)). `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put.
 
 ### The order of a filelist needs no bump (#581)
 
