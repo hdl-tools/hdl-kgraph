@@ -2890,7 +2890,14 @@ def _cdc_suspects(
         clocks.port_direction_applied_notes(constraints, safe.paths.misdirected_applied),
         readings,
         clocks.pin_direction_notes(  # #391
-            constraints, safe.paths.hier_pins, index, names.name, raw, view, resets
+            constraints,
+            safe.paths.hier_pins,
+            index,
+            names.name,
+            raw,
+            view,
+            resets,
+            safe.paths.mixed_pins,
         ),
         _sql_clock_group_misses(conn, inactive),
         clock_notes,
