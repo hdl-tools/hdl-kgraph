@@ -438,14 +438,34 @@ def test_a_macro_of_a_dropped_branch(tmp_path: Path) -> None:
     ],
 )
 def test_a_concatenation_on_a_port_in_a_dropped_branch(tmp_path: Path, connections: str) -> None:
-    """Two starts of one instance do not parse together, so the other conditionals lose a
-    branch, too (#440). The nets that are left count with all bits, on a port as in an
-    ``assign``."""
-    other = (
-        f"logic e; assign e = 0; {_if('low k (.c(cb),', 'high k (.c(cb),')} .v({{e, e}}), .q());"
-    )
+    """Two starts of one instance in a loop without ``begin`` do not parse together, so the
+    other conditionals lose a branch, too (#440). The nets that are left count with all bits,
+    on a port as in an ``assign``."""
+    start = _if("low k (.c(cb),", "high k (.c(cb),")
+    other = f"logic e; assign e = 0; for (genvar i = 0; i < 1; i++) {start} .v({{e, e}}), .q());"
     text = f"{_UNITS}{_VECTORS}copy u ({connections});{_READS}{other}\nendmodule\n"
     found = {(clock, line[-1]) for clock, line in _build(tmp_path, text)}
     assert found == {(clock, reader) for clock in ("ca", "cc") for reader in "qr"}
     run_update(tmp_path)
     assert {(clock, line[-1]) for clock, line in _rows(tmp_path, text)} == found
+
+
+@pytest.mark.parametrize(
+    ("connections", "q", "r"),
+    [
+        (f".d({{x[{_if('0', '1')}], x[1]}}), .q(w)", {1}, {0, 1}),
+        (f".d({{x{_if('[0:0]', '[1:1]')}, x[1]}}), .q(w)", {1}, {0, 1}),
+        (f".d({{x[1], x[{_if('0', '1')}]}}), .q(w)", {0, 1}, {1}),
+    ],
+)
+def test_a_concatenation_on_a_port_with_both_branches(
+    tmp_path: Path, connections: str, q: set[int], r: set[int]
+) -> None:
+    """The instance ``k`` is written once per branch (#763), so no branch is dropped, and
+    each bit of the port has the bits of ``x`` that some compile connects."""
+    start = _if("low k (.c(cb),", "high k (.c(cb),")
+    other = f"logic e; assign e = 0; {start} .v({{e, e}}), .q());"
+    text = f"{_UNITS}{_VECTORS}copy u ({connections});{_READS}{other}\nendmodule\n"
+    found = {(driver, line[-1]) for driver, line in _build(tmp_path, text)}
+    clock = {0: "cc", 1: "ca"}  # of the flop behind each bit of ``x``
+    assert found == {(clock[bit], name) for name, bits in (("q", q), ("r", r)) for bit in bits}
