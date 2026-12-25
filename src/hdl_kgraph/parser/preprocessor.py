@@ -68,7 +68,7 @@ from hdl_kgraph.schema import (
 
 #: Directives that are part of the language proper: passed through to the
 #: parser untouched and never treated as macro uses.
-_STANDARD_DIRECTIVES = frozenset(
+STANDARD_DIRECTIVES = frozenset(
     {
         "timescale",
         "default_nettype",
@@ -1403,7 +1403,7 @@ class Preprocessor:
                 out.append(str(origin.line))
                 moved(match.start(), pos)
                 continue
-            if name in _STANDARD_DIRECTIVES or name in _PREPROC_DIRECTIVES or name in stack:
+            if name in STANDARD_DIRECTIVES or name in _PREPROC_DIRECTIVES or name in stack:
                 out.append(match.group(0))  # passthrough / recursion guard
                 continue
             macro = self._macro(name)
@@ -1460,7 +1460,7 @@ class Preprocessor:
 
     def _expandable(self, name: str, stack: tuple[str, ...]) -> MacroDef | None:
         """The macro a use of *name* expands, inside the macros of *stack*."""
-        if name in _STANDARD_DIRECTIVES or name in _PREPROC_DIRECTIVES or name in stack:
+        if name in STANDARD_DIRECTIVES or name in _PREPROC_DIRECTIVES or name in stack:
             return None
         return self._macro(name)
 

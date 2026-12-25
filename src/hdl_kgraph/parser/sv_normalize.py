@@ -37,7 +37,7 @@ _ATTRIBUTE_RE = re.compile(_ATTRIBUTE, re.DOTALL)
 _OPEN_ATTRIBUTE_HINT_RE = re.compile(rf"\*\){_BLANKS}[,)]", re.DOTALL)
 #: One token as :func:`blank_open_attributes` needs them: blanks and comments, the
 #: attributes, or anything else; a string and an escaped name are one token.
-_TOKEN_RE = re.compile(
+TOKEN_RE = re.compile(
     rf"(?P<blank>\s+|//[^\n]*|/\*.*?(?:\*/|\Z))|(?P<attribute>{_ATTRIBUTE})"
     rf"|{_STRING}|\\\S+|[\w$]+|.",
     re.DOTALL,
@@ -87,7 +87,7 @@ def blank_open_attributes(text: str) -> str:
     kept = 0  # *text* is copied up to here
     held: list[re.Match[str]] = []  # the attributes since *opened* was set
     opened = False  # the last token is a `(` or `,`
-    for token in _TOKEN_RE.finditer(text):
+    for token in TOKEN_RE.finditer(text):
         if token["blank"]:
             continue
         if token["attribute"]:
@@ -199,7 +199,7 @@ def separate_branches(
     begun: list[str] = []  # the tokens of the statement outside of any bracket
     stack: list[str] = []
     last: tuple[str, int, tuple[int, int]] | None = None  # token, its end, its place
-    for token in _TOKEN_RE.finditer(text):
+    for token in TOKEN_RE.finditer(text):
         word, place = token[0], (line, token.start() - line_start)
         breaks = word.count("\n")
         if breaks:
@@ -210,7 +210,7 @@ def separate_branches(
         if (
             last is not None
             and stack == ["("]
-            and _lists_connections(begun)
+            and lists_connections(begun)
             and _ends_operand(last[0])
             and _starts_operand(text, token, last[0])
             and exclusive(last[2], place)
@@ -244,7 +244,7 @@ def separate_branches(
     return "".join(out) + text[kept:]
 
 
-def _lists_connections(begun: Sequence[str]) -> bool:
+def lists_connections(begun: Sequence[str]) -> bool:
     """Whether the bracket open behind the tokens *begun* of a statement holds
     the connections of an instance, or its parameter overrides."""
     words = [w for w in begun if _WORD_RE.fullmatch(w)]
