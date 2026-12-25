@@ -98,6 +98,7 @@ from hdl_kgraph.graph.header_copies import (
     stored_ids,
     stored_modules,
 )
+from hdl_kgraph.graph.hier_names import NamesElsewhere
 from hdl_kgraph.graph.param_arrays import reparameterized_arrays
 from hdl_kgraph.graph.summary import build_summaries
 from hdl_kgraph.graph.synchronizers import many_elements, multi_bit
@@ -111,6 +112,7 @@ from hdl_kgraph.incremental import (
     diff_hashes,
     dirty_closure,
     incremental_link_safe,
+    named_units_edited,
     newly_resolvable_includes,
     package_nets_edited,
     shared_ref_srcs,
@@ -1250,12 +1252,54 @@ def _link_pass2(
     reordered: bool = False,
     check_only: bool = False,
 ) -> tuple[nx.MultiDiGraph, list[RefRecord]]:
+    """:func:`_link_changed`, and a full link where that turns out to have a
+    hierarchical name to resolve (#571)."""
+    held = len(report.warnings)
+    try:
+        return _link_changed(
+            irs,
+            db_path,
+            options,
+            discovered,
+            incremental,
+            dirty_files,
+            report,
+            root,
+            reordered,
+            check_only,
+        )
+    except NamesElsewhere:
+        del report.warnings[held:]
+        report.incremental_link = report.bounded_link = False
+        report.affected_srcs = set()
+        report.incremental_link_skipped = "a changed file has a hierarchical name"
+        return link_graph(
+            irs,
+            warnings=report.warnings,
+            root=root,
+            tops=options.top,
+            hierarchy_separator=options.hierarchy_separator,
+        )
+
+
+def _link_changed(
+    irs: list[FileIR],
+    db_path: Path,
+    options: BuildOptions,
+    discovered: list[DiscoveredFile] | None,
+    incremental: bool,
+    dirty_files: set[str] | None,
+    report: BuildReport,
+    root: Path | None = None,
+    reordered: bool = False,
+    check_only: bool = False,
+) -> tuple[nx.MultiDiGraph, list[RefRecord]]:
     """Pass-2 link, incrementally when safe (#64).
 
     An incremental ``update`` re-resolves only the dirty closure plus its
     resolution neighborhood and reuses the prior graph's edges for the rest;
     anything the SV MVP doesn't model (VHDL, binds/config, enrichment, an edit of a
-    package with variables, #573) falls
+    package with variables, #573, a hierarchical name to resolve, #571) falls
     back to a full ``link_graph`` over the same (parse-incremental) IRs. So does a
     filelist that compiles the files in another order (*reordered*, #581), as the
     first or the last of several like-named things counts in many places. *root*
@@ -1285,6 +1329,8 @@ def _link_pass2(
             with store._connect() as conn:
                 if package_nets_edited(conn, irs, dirty_files):
                     reason = "a changed file declares variables of a package"
+                elif named_units_edited(conn, irs, dirty_files, prior_ref_index):
+                    reason = "a hierarchical name leads through a unit of a changed file"
     if reason is None:
         if options.bounded_link:
             with store._connect() as conn:
@@ -1481,8 +1527,8 @@ def _selective_link(
     """Bounded re-link for the selective-decode path: decode only the *affected*
     clean units' IRs (the rest were macro-replayed only), then re-resolve the
     dirty closure straight from SQLite. Raises :class:`_SelectiveLinkUnavailable`
-    when bind/configuration directives, or an edit of a package with variables
-    (#573), force a full re-link (which would need
+    when bind/configuration directives, an edit of a package with variables (#573)
+    or a hierarchical name to resolve (#571) force a full re-link (which would need
     every unit's IR). *included* lists the headers each clean unit splices,
     for the #446 provenance plan, and *udps* the design's primitives (#629)."""
     store = SqliteStore(db_path)
@@ -1492,7 +1538,9 @@ def _selective_link(
     ):
         raise _SelectiveLinkUnavailable
     with store._connect() as conn:
-        if package_nets_edited(conn, irs, dirty_files):
+        if package_nets_edited(conn, irs, dirty_files) or named_units_edited(
+            conn, irs, dirty_files, prior_ref_index
+        ):
             raise _SelectiveLinkUnavailable
 
     @functools.cache
@@ -1570,17 +1618,20 @@ def _selective_link(
     report.incremental_link = True
     report.bounded_link = True
     report.affected_srcs = affected
-    graph, ref_records = link_incremental_bounded(
-        db_path,
-        irs,
-        dirty_files,
-        affected,
-        warnings=report.warnings,
-        root=root,
-        hierarchy_separator=hierarchy_separator,
-        plan=plan,
-        removed=removed,
-    )
+    try:
+        graph, ref_records = link_incremental_bounded(
+            db_path,
+            irs,
+            dirty_files,
+            affected,
+            warnings=report.warnings,
+            root=root,
+            hierarchy_separator=hierarchy_separator,
+            plan=plan,
+            removed=removed,
+        )
+    except NamesElsewhere as exc:
+        raise _SelectiveLinkUnavailable from exc
     # Telemetry (the #64 scoping invariant). `ref_records` only covers the decoded
     # subset (dirty + affected), so the whole-design total comes from the prior
     # ref index (clean refs survive the scoped write) plus the fresh dirty refs.

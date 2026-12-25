@@ -144,6 +144,7 @@ from tree_sitter import Tree as TSTree
 from hdl_kgraph.graph import protocols
 from hdl_kgraph.graph.selects import SOME_BIT, is_part_copy, without_comments
 from hdl_kgraph.ids import decl_node_id, file_node_id, unique_node_id
+from hdl_kgraph.names import hier_name, hier_steps, is_hier_name
 from hdl_kgraph.parser.base import (
     RESET_NAME_RE,
     SCOPED_KINDS,
@@ -212,6 +213,49 @@ _HEADER_TYPES = frozenset(
 _IDENTIFIER_TYPES = ("simple_identifier", "escaped_identifier")
 #: What stands before a name of a package: ``pk::`` of ``pk::v`` (#573).
 _SCOPE_TYPES = ("package_scope", "class_qualifier")
+#: What a name is declared in, for :meth:`_Walker._declared_around`: a hierarchical
+#: name does not start at it, whatever the block or subroutine (#571).
+_NAMING_TYPES = frozenset(
+    {
+        "ansi_port_declaration",
+        "class_declaration",
+        "clocking_declaration",
+        "covergroup_declaration",
+        "enum_name_declaration",
+        "for_variable_declaration",
+        "function_body_declaration",
+        "genvar_initialization",
+        "let_declaration",
+        "list_of_genvar_identifiers",
+        "list_of_port_identifiers",
+        "list_of_tf_variable_identifiers",
+        "list_of_variable_identifiers",
+        "list_of_variable_port_identifiers",
+        "loop_variables",
+        "net_decl_assignment",
+        "package_import_item",
+        "param_assignment",
+        "property_declaration",
+        "sequence_declaration",
+        "task_body_declaration",
+        "tf_port_item",
+        "type_assignment",
+        "type_declaration",
+        "variable_decl_assignment",
+    }
+)
+#: Those of them in which the names of types stand as well: the last one counts.
+_LAST_NAME_TYPES = frozenset({"ansi_port_declaration", "package_import_item", "tf_port_item"})
+#: What :data:`_NAMING_TYPES` are looked for in.
+_HOLDER_TYPES = frozenset(
+    {
+        "module_declaration",
+        "interface_declaration",
+        "program_declaration",
+        "package_declaration",
+        "source_file",
+    }
+)
 #: The children that hold the names of a non-ANSI port declaration (LRM
 #: A.2.1.2/A.2.3): net-typed or implicit ``list_of_port_identifiers``, an
 #: ``input`` variable's ``list_of_variable_identifiers``, and an ``output``
@@ -877,6 +921,9 @@ class _Walker(_WalkerBase[_Scope]):
         self._file_subs: dict[str, list[_Subroutine]] | None = None
         #: Port and net/variable names the current design unit declares (#239).
         self._unit_names: frozenset[str] = frozenset()
+        #: Its name, and :meth:`_declared_around` by the text it is of (#571).
+        self._unit_name = ""
+        self._declared_in: dict[int, tuple[TSNode, frozenset[str]]] = {}
         #: Those of them that a generate block declares (#476).
         self._block_nets: frozenset[str] = frozenset()
         #: Name -> where the process walked last reads it: ``None`` for its own
@@ -925,7 +972,7 @@ class _Walker(_WalkerBase[_Scope]):
         #: at a byte, by its extent (:meth:`_add_scope`, #476).
         self._block_numbers: dict[int, dict[tuple[int, int], int]] = defaultdict(dict)
         #: :meth:`_as_expression` by text (#569).
-        self._expressions: dict[str, TSNode | None] = {}
+        self._expressions: dict[tuple[int, str], TSNode | None] = {}
 
     def _text(self, node: TSNode) -> str:
         # A node may come from a package task parsed from another file's
@@ -1106,7 +1153,8 @@ class _Walker(_WalkerBase[_Scope]):
             attrs["is_macromodule"] = True
         unit = self._new_node(kind, name, node, **attrs)
         saved = self._unit_subs, self._unit_names, self._imports, self._copies
-        block_nets = self._block_nets
+        block_nets, unit_name = self._block_nets, self._unit_name
+        self._unit_name = name
         self._unit_subs = self._unit_subroutines(node)
         self._unit_names, self._block_nets = self._unit_signal_names(node)
         self._imports = self._unit_imports(node)
@@ -1131,7 +1179,7 @@ class _Walker(_WalkerBase[_Scope]):
             self._file_nets, self._unit_wanted = file_nets, unit_wanted
             self._unit_constants = constants
             self._unit_subs, self._unit_names, self._imports, self._copies = saved
-            self._block_nets = block_nets
+            self._block_nets, self._unit_name = block_nets, unit_name
 
     @staticmethod
     def _declared_ranges(nodes: Sequence[Node]) -> Declared:
@@ -2379,9 +2427,9 @@ class _Walker(_WalkerBase[_Scope]):
     def _sub_effects(self, sub: _Subroutine) -> _Effects:
         """The unit signals *sub*'s body reads and writes, through the calls it
         makes too (#239): free names the unit declares as a port, net or
-        variable, those that may be a variable it imports or one of ``$unit``
-        (#704), which the link tells from constants, and ``pk::v`` (#573). Its
-        arguments, locals and own name are excluded, as are parameters; a recursive
+        variable, ``p.q`` (#571), those that may be a variable it imports or one of
+        ``$unit`` (#704), which the link tells from constants, and ``pk::v`` (#573).
+        Its arguments, locals and own name are excluded, as are parameters; a recursive
         call contributes nothing more. For one of a package, see
         :meth:`_shared_effects`."""
         if sub.effects is not None:
@@ -2417,7 +2465,10 @@ class _Walker(_WalkerBase[_Scope]):
                     frozenset(
                         n
                         for n in names
-                        if n in signals or "::" in n or (n not in own and self._may_be_shared(n))
+                        if n in signals
+                        or "::" in n
+                        or is_hier_name(n)
+                        or (n not in own and self._may_be_shared(n))
                     )
                     for names in (all_reads, all_writes, reads, writes)
                 )
@@ -2491,7 +2542,8 @@ class _Walker(_WalkerBase[_Scope]):
 
     def _shared_effects(self, sub: _Subroutine) -> _Effects:
         """What *sub*, of a package or ``$unit``, reads and writes of the variables of
-        packages, itself and in what it calls, as ``pk::v`` or ``$unit::v``."""
+        packages, itself and in what it calls, as ``pk::v`` or ``$unit::v``; one of
+        ``$unit`` may say a hierarchical name, too (#571)."""
         wanted: set[str] = set()
         use = [set[str](), set[str](), set[str](), set[str]()]
         seen: dict[int, bool] = {}
@@ -2534,7 +2586,7 @@ class _Walker(_WalkerBase[_Scope]):
             seen[id(each)] = sure
             held = self._own_use(each)
             for into, names in zip(use if sure else use[:2], held[:4], strict=False):
-                into.update(n for n in names if not n.startswith("$unit::"))
+                into.update(n for n in names if not (n.startswith("$unit::") or is_hier_name(n)))
             for key, always in held.calls:
                 calls[key] = calls.get(key, False) or (sure and always)
             todo += [(callee, sure and always) for callee, always in each.local_calls]
@@ -2586,9 +2638,9 @@ class _Walker(_WalkerBase[_Scope]):
         def meant(names: Iterable[str]) -> set[str]:
             out: set[str] = set()
             for name in names:
-                if "::" in name:
+                if "::" in name or (is_hier_name(name) and not in_package):
                     out.add(name)
-                elif not name or name in own:
+                elif not name or name in own or is_hier_name(name):  # none in a package
                     continue
                 elif name in variables:
                     out.add(f"{sub.home}::{name}")
@@ -2892,8 +2944,19 @@ class _Walker(_WalkerBase[_Scope]):
         return _InlineBody(body, task_locals, writes, reads, free, skipped)
 
     def _root_name(self, node: TSNode) -> str:
-        """:meth:`_hier_root` of a written name, which may be a bare identifier."""
+        """:meth:`_hier_root` of a written name, which may be a bare identifier. Of
+        ``u.x`` as an ``assign`` target the grammar takes ``.x`` for a select."""
         if node.type in _IDENTIFIER_TYPES:
+            behind, whole = node.next_sibling, node.parent
+            if (
+                whole is not None
+                and whole.type == "net_lvalue"
+                and behind is not None
+                and behind.type == "constant_select"
+                and self._child(behind, ".") is not None
+                and (path := self._path(whole))
+            ):
+                return path
             return self._in_package(node, self._text(node))
         return self._hier_root(node)
 
@@ -3631,11 +3694,16 @@ class _Walker(_WalkerBase[_Scope]):
 
     def _as_expression(self, node: TSNode) -> TSNode | None:
         """The text of the lvalue *node* parsed as an expression (#569)."""
-        text = self._text(node)
-        if text not in self._expressions:
+        text, unit = self._text(node), self._holder(node)
+        key = unit.start_byte, text
+        if key not in self._expressions:
             tree = _extern_parser().parse(f"module m; assign x = {text}\n; endmodule".encode())
-            self._expressions[text] = self._find_first(tree.root_node, "expression", max_depth=8)
-        return self._expressions[text]
+            expr = self._find_first(tree.root_node, "expression", max_depth=8)
+            self._expressions[key] = expr
+            if expr is not None:
+                holder = self._holder(expr)
+                self._declared_in[holder.id] = holder, self._declared_around(unit)
+        return self._expressions[key]
 
     def _connection_ref(
         self,
@@ -3735,11 +3803,70 @@ class _Walker(_WalkerBase[_Scope]):
 
     def _hier_root(self, node: TSNode) -> str:
         """The net the reference *node* names: the first name of a (possibly
-        dotted) hierarchical_identifier, or ``pk::v`` (#573)."""
+        dotted) hierarchical_identifier where the unit declares it (``s`` of
+        ``s.a``), else all of the hierarchical name (``p.q``, #571), or ``pk::v``
+        (#573)."""
         if node.type == "method_call":
-            return self._package_item(node)
+            return self._package_item(node) or self._called_path(node)
         ident = self._child(node, *_IDENTIFIER_TYPES)
-        return self._in_package(node, self._text(ident)) if ident is not None else ""
+        if ident is None:
+            return ""
+        root = self._in_package(node, self._text(ident))
+        if root != self._text(ident) or self._child(node, ".") is None:
+            return root
+        return self._path(node) or root
+
+    def _path(self, node: TSNode) -> str:
+        """The hierarchical name that *node* writes, as pass 1 stores it, without
+        ``$root`` and the name of the unit it is in: ``top.a`` in ``top`` is ``a``.
+        ``""`` if it starts at something that is no scope: a variable, a parameter,
+        an argument, a clocking block."""
+        steps = hier_steps(without_comments(self._text(node)).strip().removeprefix("$root."))
+        declared = self._declared_around(node)
+        while len(steps) > 1 and steps[0].name == self._unit_name and not steps[0].selects:
+            if steps[0].name in declared:
+                break
+            steps = steps[1:]
+        if not steps or (len(steps) > 1 and steps[0].name in declared):
+            return steps[0].name if steps else ""
+        return hier_name(steps)
+
+    def _called_path(self, node: TSNode) -> str:
+        """The hierarchical name that the grammar reads as the call of a method:
+        ``(p.q)``, ``v[p.q]``. ``""`` for the call of one, and for a member of a
+        variable of the unit."""
+        if self._child(node, ".") is None or not self._bare_method(node):
+            return ""
+        path = self._path(node)
+        return path if is_hier_name(path) else ""
+
+    def _declared_around(self, node: TSNode) -> frozenset[str]:
+        """The names declared in the design unit or package of *node*, or in the file
+        outside of these, that no hierarchical name of a net starts at."""
+        holder = self._holder(node)
+        if holder.id not in self._declared_in:
+            names: set[str] = set()
+            todo = list(holder.children)
+            while todo:
+                at = todo.pop()
+                if at.type in _HOLDER_TYPES:
+                    continue
+                todo += at.children
+                if at.type in _NAMING_TYPES:
+                    idents = self._children(at, *_IDENTIFIER_TYPES)
+                    if at.type in _LAST_NAME_TYPES:  # behind the name of its type
+                        idents = idents[-1:]
+                    names.update(map(self._text, idents))
+            # With the node, whose id another one may get when it goes.
+            self._declared_in[holder.id] = holder, frozenset(names)
+        return self._declared_in[holder.id][1]
+
+    @staticmethod
+    def _holder(node: TSNode) -> TSNode:
+        """The design unit or package around *node*, else the root."""
+        while node.parent is not None and node.type not in _HOLDER_TYPES:
+            node = node.parent
+        return node
 
     def _collect_signal_idents(
         self, node: TSNode, out: list[TSNode], skip: frozenset[str] = frozenset()
@@ -3785,6 +3912,9 @@ class _Walker(_WalkerBase[_Scope]):
             if self._package_item(node):
                 out.append(node)
                 node = node.children[-1]  # the arguments of ``pk::s.f(x)``
+            elif self._called_path(node):
+                out.append(node)
+                return
             on_object = self._child(node, ".") is not None  # else ``pkg::``
             for child in node.children:
                 if child.type == "method_call_body" or (on_object and child.type == "primary"):
@@ -4577,13 +4707,13 @@ class _Walker(_WalkerBase[_Scope]):
             return True
         if node.type in _SCOPE_TYPES:
             return True
+        item = self._sole_call(node)
+        if self._bare_method(item) and self._hier_root(item):
+            data.add(self._hier_root(item))
+            return True
         held = self._member_object(node)
         if held is not None:
             return self._copy_rhs(held, data, index)
-        item = self._sole_call(node)
-        if self._package_item(item) and self._bare_method(item):
-            data.add(self._package_item(item))
-            return True
         if node.type not in _COPY_RHS_TYPES:
             return False
         ok = True
@@ -4654,10 +4784,14 @@ class _Walker(_WalkerBase[_Scope]):
         node = self._strip_parens(node)
         if node.type == "primary" and node.child_count == 1:
             node = node.children[0]
-        if node.type == "hierarchical_identifier" and node.child_count == 1:
+        if node.type == "hierarchical_identifier" and (
+            node.child_count == 1 or is_hier_name(self._hier_root(node))
+        ):
             return self._hier_root(node)
         node = self._sole_call(node)
-        return self._package_item(node) if self._child(node, "::") is not None else ""
+        if self._child(node, "::") is not None:
+            return self._package_item(node)
+        return self._called_path(node) if node.type == "method_call" else ""
 
     def _shared_scope(self, node: TSNode) -> str | None:
         """Of which scope the net or variable the declaration *node* makes is, if it

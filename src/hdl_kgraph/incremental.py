@@ -23,7 +23,7 @@ import json
 import sqlite3
 import subprocess
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -32,6 +32,7 @@ import networkx as nx
 
 from hdl_kgraph.config import CONFIG_FILENAME
 from hdl_kgraph.graph.builder import DEFINITION_KINDS, RefRecord, ref_target_kinds
+from hdl_kgraph.graph.header_copies import MODULE_KINDS
 from hdl_kgraph.ids import file_node_id
 from hdl_kgraph.parser.base import FileIR
 from hdl_kgraph.schema import EdgeKind, Language, NodeKind
@@ -164,6 +165,52 @@ def package_nets_edited(
             ):
                 return True
     return False
+
+
+def named_units_edited(
+    conn: sqlite3.Connection,
+    file_irs: Iterable[FileIR],
+    dirty_files: set[str],
+    ref_records: Iterable[RefRecord],
+) -> bool:
+    """Whether a file in *dirty_files* declares or instantiates a unit that a
+    hierarchical name led through, or did when the database behind *conn*, with the
+    ref index *ref_records*, was written (#571): the name may mean another net now."""
+    through: set[str] = set()
+    for (attrs,) in conn.execute(
+        "SELECT attrs FROM nodes WHERE kind = ? AND attrs LIKE '%\"through\"%'",
+        (NodeKind.SIGNAL.value,),
+    ):
+        through.update(json.loads(attrs).get("through", ()))
+    if not through:
+        return False
+    if any(
+        ref.file in dirty_files
+        and ref.edge_kind is EdgeKind.INSTANTIATES
+        and ref.target_name in through
+        for ref in ref_records
+    ):
+        return True
+    for ir in file_irs:
+        if ir.path in dirty_files and (
+            any(node.kind in MODULE_KINDS and node.name in through for node in ir.nodes)
+            or any(
+                ref.edge_kind is EdgeKind.INSTANTIATES and ref.target_name in through
+                for ref in ir.unresolved_refs
+            )
+        ):
+            return True
+    return any(
+        name in through and (unit in dirty_files or file in dirty_files)
+        for name, unit, file in conn.execute(
+            f"SELECT name, unit, file FROM nodes WHERE kind IN ({_marks(MODULE_KINDS)})",
+            sorted(kind.value for kind in MODULE_KINDS),
+        )
+    )
+
+
+def _marks(values: Collection[object]) -> str:
+    return ", ".join("?" for _ in values)
 
 
 def incremental_link_safe(enrich: bool, has_vhdl: bool, has_binds: bool) -> str | None:

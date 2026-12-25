@@ -73,7 +73,7 @@ Every edge carries: `src`, `dst`, `kind`, `confidence`, and `attrs`.
 | `REFERENCES_FILE` | Perl/Tcl script → HDL file it reads/compiles/generates (M10) |
 | `INVOKES` | SLN/PSS action → sub-action it does, same-file (M10) |
 | `SPEAKS_PROTOCOL` | module/entity/interface → `PROTOCOL` port group it speaks (#170; confidence 0.4 partial / 0.6 complete / 0.8 modport-confirmed) |
-| `REFERS_TO` | name of a package or `$unit` variable in a unit (`pk::v`) → the variable (#573) |
+| `REFERS_TO` | name of a package or `$unit` variable in a unit (`pk::v`) → the variable (#573); hierarchical name (`u.q`) → the net it means (#571) |
 
 ### Confidence convention
 

@@ -1717,6 +1717,27 @@ names what only a function in it says. All of this is added, so `SCHEMA_VERSION`
 (#526). An `update` parses the callers of a subroutine again when what it uses changes, itself
 or in one that it calls.
 
+### Hierarchical names need no bump (#571)
+
+For `u.q` in a unit the link adds a `SIGNAL` without a file, as for `pk::v` (#573): its id is
+`~net:<unit id>.u.q`, its name `u.q`. Its attrs:
+
+- `hier`: `true`, and `refers_to`, the qualified name.
+- `through`: the names of the units on the way, by which an `update` knows whether an edit
+  concerns the name.
+- `peek`: `true` where the name leaves the unit for another module, and `outside`: the name of the
+  unit, if nothing instantiates it. A clock and a synchronizer are judged with these two.
+
+The `refers_to` edge goes to the net of the instance's unit, or to the like net of the next
+unit on the way, with `inst` (the instance) and `down` (`true` into the instance; absent
+out of it) in its attrs; a net of a generate block or an interface of the unit has no `peek`.
+Entries of `clock_domains` may have `read_by_name` and `read_by_name_count`, last. All of this is
+added, so `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put, and the first `update` after an
+upgrade is a full build anyway (#526).
+
+An `update` links the design as a whole when a changed file has a hierarchical name, or
+declares or instantiates a unit that one leads through.
+
 ### The branches of ports and connections need no bump (#579)
 
 #579 binds a positional connection of a skipped `` `ifdef `` branch to its port in
