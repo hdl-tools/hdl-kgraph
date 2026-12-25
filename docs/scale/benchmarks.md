@@ -4158,9 +4158,11 @@ Per task, median of 4 repetitions:
   nested, list the same crossings as the same design with ports or nets of one module in
   place of the variables, and call the same ones synchronized.
 
-  **Branches inside a statement (#737).** Base 694e0ac, on the whole repository of the design: every
+  **Branches inside a statement (#737).** Base e1ef76e, on the whole repository of the design: every
   summary is the same with and without `SYNTHESIS`, as no statement of the design has a branch inside. A
-  build takes 56.9 and 55.1 s of CPU time (60.6 and 55.7 s before, side by side on a busy machine).
+  build takes 56.6 and 52.1 s of CPU time (56.8 and 49.8 s before, side by side on a busy machine). Of the
+  1587 crossings that the real compiles of 700 random designs have, 10 are not listed; before, 307 were not.
+  The 10 need a macro that a source defines only without another one.
 
   **Branches of a list without a comma between them (#735).** Base 7b3a41d, on the whole repository of the
   design: the clock summary is the same with and without `SYNTHESIS`. Without it, one file less is read
