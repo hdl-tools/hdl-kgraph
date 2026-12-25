@@ -871,14 +871,17 @@ def shape_alias_collapses(
     return rows[:MAX_ALIAS_COLLAPSES]
 
 
-def _node_label(graph: nx.MultiDiGraph, node_id: str) -> str:
+def _node_label(
+    graph: nx.MultiDiGraph, node_id: str, labels: Mapping[str, str] | None = None
+) -> str:
     """Qualified name of *node_id*, falling back to its bare name then its id.
 
-    A per-instance copy (#180) reads ``async_axi_fifo.u_fwd.wr_clk_i``.
+    A per-instance copy (#180) reads ``async_axi_fifo.u_fwd.wr_clk_i``, with *labels*
+    (:func:`~hdl_kgraph.graph.clocks.path_labels`) also its generate blocks.
     """
     if clocks.base_id(node_id) != node_id:
         return clocks.qualified_label(
-            node_id, lambda n: _node_label(graph, n), lambda n: _node_name(graph, n)
+            node_id, lambda n: _node_label(graph, n), lambda n: _node_name(graph, n), labels
         )
     data = graph.nodes.get(node_id)
     if not data:
@@ -927,6 +930,7 @@ def clock_summary(
         return _node_label(graph, node_id)
 
     copies = clocks.copy_members(view)
+    labels = clocks.path_labels(view)
     rows = (
         (
             {
@@ -939,14 +943,14 @@ def clock_summary(
                 "collapsed": d.collapsed,
                 "gated": shape_gated(d, name_of, qual_of),
             },
-            _instance_of(d.root_id or d.clock_id, qual_of, name_of, clocks.path_labels(view)),
+            _instance_of(d.root_id or d.clock_id, qual_of, name_of, labels),
             domain_evidence(d, copies),
         )
         for d in domain_objs
     )
     domains = group_domains(rows, clocks.elaboration_tops(clocks.GraphHierarchy(graph)))
     label = {
-        node_id: _node_label(graph, node_id)
+        node_id: _node_label(graph, node_id, labels)
         for d in domain_objs
         for site in d.collapse_sites
         for node_id in (site.formal_id, *site.net_ids)
@@ -1035,23 +1039,23 @@ def clock_summary(
         # clean (#176). Collapses resolved per instance (#180) do not degrade.
         analysis_status(collapsed, ambiguous[0]),
         domains,
-        added_rows(suspects, view.sources(flow), other_rows, name_of),
+        added_rows(suspects, view.sources(flow), other_rows, name_of, labels),
         shape_alias_collapses(domain_objs, label),
         # Modules analysed per instance path because they are instantiated on
         # more than one clock (#180).
         clocks.shape_instance_contexts(view, qual_of, name_of),
         ambiguous,
         clocks.capped_count(index),
-        clocks.shape_static(index, qual_of, name_of),
+        clocks.shape_static(index, qual_of, name_of, labels),
         rdc_keys,
         clocks.shape_same_clock(
-            index, groups, name_of, rdc_keys.pop("rdc_same_clock_suppressed_count", 0)
+            index, groups, name_of, rdc_keys.pop("rdc_same_clock_suppressed_count", 0), labels
         ),
         clocks.shape_unmatched(index),
         {
             **shape_compiles(compiles, qual_of),
             **shape_undecided(analyses, qual_of),
-            **shape_derived(index, qual_of, name_of),
+            **shape_derived(index, qual_of, name_of, labels),
         },
     )
 

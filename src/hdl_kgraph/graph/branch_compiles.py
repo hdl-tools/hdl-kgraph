@@ -708,6 +708,7 @@ def added_rows(
     default: Sources,
     others: Sequence[OtherRows],
     name_of: Callable[[str], str],
+    labels: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """*rows*, the crossings of the compile without defines, and those that only
     the *others* have: each with the label as ``only_with``, a confidence
@@ -772,7 +773,7 @@ def added_rows(
                     "same": nets,
                     "clocks": ends,
                     **{
-                        end: display_name(root, name_of)
+                        end: display_name(root, name_of, labels)
                         for end, clock in zip(
                             ("driver_domain", "reader_domain"), nets, strict=False
                         )

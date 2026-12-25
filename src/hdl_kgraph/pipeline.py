@@ -129,7 +129,7 @@ from hdl_kgraph.parser.filelist import (
     flattened_warnings,
     parse_filelist,
 )
-from hdl_kgraph.parser.package_tasks import PackageTask
+from hdl_kgraph.parser.package_tasks import CALLER_KINDS, PackageTask
 from hdl_kgraph.parser.perl import PerlParser
 from hdl_kgraph.parser.preprocessor import (
     Conditional,
@@ -1093,13 +1093,31 @@ def _ir_tasks(ir: FileIR) -> list[tuple[str, str, PackageTask]]:
 
 
 def _ir_task_calls(ir: FileIR) -> set[str]:
-    """The other files' package tasks and functions *ir*'s processes looked up."""
+    """The other files' package tasks and functions *ir*'s code looked up."""
     return {
         str(key)
         for n in ir.nodes
-        if n.kind is NodeKind.PROCESS
+        if n.kind in CALLER_KINDS
         for key in n.attrs.get("task_calls") or ()
     }
+
+
+def _with_callees(keys: Iterable[str], *indexes: _TaskIndex) -> set[str]:
+    """*keys* and the subroutines that those call, by the declarations in *indexes*: they
+    may use a variable of a package (#704)."""
+    found: set[str] = set()
+    todo = list(keys)
+    while todo:
+        key = todo.pop()
+        if key not in found:
+            found.add(key)
+            todo += [
+                callee
+                for index in indexes
+                for task in index.get(key, ())
+                for callee, _always in task.shared.calls
+            ]
+    return found
 
 
 class _CheckedOnly(Exception):
@@ -1150,9 +1168,12 @@ def _resolve_package_tasks(
         index = _task_index(entries)
         changed = {key for key in old.keys() | index.keys() if old.get(key) != index.get(key)}
         stale = {
-            file: f"calls package task {sorted(changed & set(keys))[0]}"
+            file: f"calls package task {sorted(hit)[0]}"
             for node_id, file, keys in stored_callers
-            if changed & set(keys) and file not in dirty and node_id not in fresh_ids
+            if changed
+            and file not in dirty
+            and node_id not in fresh_ids
+            and (hit := changed & _with_callees(keys, old, index))
         }
         if stale:
             raise _CalleesChanged(stale)
@@ -1163,7 +1184,8 @@ def _resolve_package_tasks(
     parser: SystemVerilogParser | None = None
     for position, relpath, pp in callers:
         ir = irs[position]
-        extern = {key: sorted(index[key]) for key in sorted(_ir_task_calls(ir)) if key in index}
+        called = _with_callees(_ir_task_calls(ir), index)
+        extern = {key: sorted(index[key]) for key in sorted(called) if key in index}
         if not any(task.moves for tasks in extern.values() for task in tasks):
             continue
         parser = parser or SystemVerilogParser()

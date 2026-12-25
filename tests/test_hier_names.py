@@ -225,6 +225,13 @@ def test_a_name_upwards(tmp_path: Path, text: str, row: str | None) -> None:
     assert not lost
 
 
+def test_a_name_in_a_function_of_the_file(tmp_path: Path) -> None:
+    text = "function logic f(); return top.p.q; endfunction\n" + _PR + _top(_P + _ONE % "f()")
+    _graph, payload, lost = _payload(tmp_path, text)
+    assert _rows(payload) == [("q", _CHAIN)]
+    assert not lost
+
+
 def test_a_child_in_two_parents_reads_the_net_of_each(tmp_path: Path) -> None:
     """``p.q`` is that of the module around, which is another for each instance."""
     text = (
