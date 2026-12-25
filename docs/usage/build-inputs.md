@@ -292,8 +292,8 @@ Only the first side is kept where every compile has the macro:
 
 - behind its default (`` `ifndef W `define W 8 `endif ``), and behind a conditional whose
   branches all define it, up to an `` `else ``;
-- behind an include guard, for all macros of the header. A guard macro given on the command
-  line does not count, nor does what an `` `else `` of the guard does;
+- behind an include guard without an `` `else ``, for all macros of the header. A guard macro
+  given on the command line does not count;
 - in the branch that defines it, and later in a branch of the same condition
   (`` `ifndef SYNTHESIS `` again), unless a source changed that condition's macro;
 - if it was defined before, and the branch only gives it another text.

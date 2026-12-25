@@ -56,6 +56,10 @@ _BEFORE = {
         "`ifndef G\n`define G\n`ifndef H\n`define H\n`define Y\n`endif\n`endif\n",
         "yes",
     ),
+    "a guard with another branch": (
+        "`ifndef W\n`define W 8\n`define Y\n`else\n`define Z\n`endif\n",
+        "yes [no]",
+    ),
     "open in a guard": (f"`ifndef H\n`define H\n{_OPEN}`endif\n", "yes [no]"),
     # A default, also behind an open one.
     "default in else": ("`ifdef Y\n`else\n`define Y 8\n`endif\n", "yes"),

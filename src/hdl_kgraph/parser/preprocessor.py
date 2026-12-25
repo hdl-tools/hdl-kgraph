@@ -267,16 +267,17 @@ class MacroEvent:
     the graph's MACRO nodes) without re-preprocessing the unit.
     """
 
-    op: Literal["define", "undef", "undefineall", "settle", "open"]
+    op: Literal["define", "undef", "undefineall", "settle", "open", "loosen"]
     # "" for op="undefineall", which acts on the table it meets (#538), and for
-    # "settle" / "open"
+    # those with *names*
     name: str
     macro: MacroDef | None = None  # the definition, for op="define"
     skipped: bool = False  # in a branch a compile without defines skips (#493)
     # In a branch it reads, but another compile may not: what is known there (#755)
     under: Under | None = None
     # The macros that every compile has defined behind a conditional ("settle"),
-    # or that one of its branches undefines ("open") (#755)
+    # that one of its branches undefines ("open"), or that an include guard with
+    # another branch defines in its own ("loosen") (#755)
     names: tuple[str, ...] = ()
 
 
@@ -473,6 +474,10 @@ class MacroTable:
             if name in self.plain:
                 self.optional[name] = ()
 
+    def loosen(self, names: Iterable[str]) -> None:
+        """No condition tells any more that *names* are defined (#755)."""
+        self.optional.update({name: () for name in names if name in self.optional})
+
     def undefined(self, changes: Mapping[str, MacroDef | None]) -> None:
         """An `` `undefineall `` made *changes*: some compile has none of these."""
         self.reopen(name for name, macro in changes.items() if macro is None)
@@ -511,6 +516,8 @@ class MacroTable:
             self.settle(event.names)
         elif event.op == "open":
             self.reopen(event.names)
+        elif event.op == "loosen":
+            self.loosen(event.names)
         else:
             self.set(event.name, event.macro, skipped=event.skipped, under=event.under)
 
@@ -1400,6 +1407,11 @@ class Preprocessor:
         if name != "endif":
             if frame.is_read():
                 frame.before.append(_with_tested(frame))
+            if frame.guards():  # but no include guard: the branch is a condition
+                names = tuple(n for n in frame.sets if frame.directive != f"`ifndef {n}")
+                if names:
+                    self.macros.loosen(names)
+                    self._pp.macro_events.append(MacroEvent("loosen", "", names=names))
             frame.sets = {}
         frame.macros, frame.cleared = {}, False  # an `elsif is not tested in the branch before it
         if name != "endif":  # the test of the branch that ends here fails

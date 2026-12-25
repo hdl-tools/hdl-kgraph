@@ -2048,9 +2048,9 @@ gain optional values:
 
 - a `macro_events` entry of a `` `define ``, `` `undef `` or `` `undefineall `` that a compile
   without defines reads, but another may not, has `under`: what the branches around it test
-  (`[["X", false]]`). Two new ops with `names` stand behind a conditional: `settle`, if every
-  compile has these macros there, and `open`, if one may have them undefined. A replay gives the
-  table a build has;
+  (`[["X", false]]`). Three new ops have `names`. Behind a conditional, `settle` stands if every
+  compile has these macros there, and `open` if one may have them undefined; `loosen` stands at an
+  `` `else `` of what looked like an include guard. A replay gives the table a build has;
 - a name in the `tested` part of `macro_deps` can be a string, the conditions under which the
   macro is defined, as a unit that tests it under the same ones reads one side only.
 
