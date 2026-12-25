@@ -3216,7 +3216,10 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     one-flop cell that needs a second flop behind it; two instances of a cell
     behind one first flop are two second flops), an enable that qualifies
     data (`handshake`), a FIFO's pointers. So is a buffer that carries data of
-    two clocks, or its readers would each get a crossing from both. No other
+    two clocks, or its readers would each get a crossing from both. More generally,
+    so is any module whose instances share a net with a register that reaches the crossing
+    in none of them (#723): it would go in by a port of one instance and out by that of another,
+    or stand for the register that a hierarchical name (`u0.rb`) means in another instance. No other
     module is: a cell stays one whose uses differ only where no verdict looks,
     or where none has a second flop, so that each is unsafe whatever drives it
     (`why` is then the reason of any of them). The report has

@@ -353,6 +353,9 @@ _FIXTURE_SETS = [
     ["branch_signals/top.sv"],
     # #720: `.*` beside connections by name.
     ["wildcard_named/top.sv"],
+    # #723: registers of one instance on the nets of another.
+    ["joined_instance_drivers/extra.sv"],
+    ["joined_instance_drivers/names.sv"],
     # #577: attributes in positional connection lists.
     ["connection_attribute/top.sv"],
     # #569: an instance whose first positional connection is a bit select.
