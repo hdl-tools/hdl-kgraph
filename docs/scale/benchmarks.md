@@ -4164,6 +4164,12 @@ Per task, median of 4 repetitions:
   24.4 s from the graph (22.3 to 27.7 s before) and 21.7 to 23.6 s from the database (18.8 to 24.4 s before; 3
   alternating runs on a busy machine).
 
+  **Bound instances (#578).** Base: the change for like-named declarations. The SoC has no `bind`; the
+  clock summary and the RDC entries are the same in the four runs, and there is no new warning. 2,744
+  small random designs with 9,253 instances moved out of their modules into `bind` directives (by
+  module, by path, by list, from other files) list the 4,467 crossings that an elaboration of their
+  own expects, none missing and none too many.
+
   **Like-named declarations (follow-up to #571 and #572).** Base: the change for interface ports. The
   clock summary and the RDC entries are the same in the four runs, and there is no new warning.
   Small random designs that use the names of instances and interface ports again (as members,

@@ -1743,6 +1743,17 @@ names what only a function in it says. All of this is added, so `SCHEMA_VERSION`
 (#526). An `update` parses the callers of a subroutine again when what it uses changes, itself
 or in one that it calls.
 
+### Bound instances need no bump (#578)
+
+The stored IR of a file with a `bind` has the instance without a `DECLARES` edge, and a `BINDS` ref
+with `role: "bind"`, `target`, `instances` (the list behind `:`), `scope` and `scope_path` (where the
+directive stands). The link rewrites it in memory: the `DECLARES` edge starts at the target, and
+`qualified_name` is that of an instance of the target. Its id is still the one of the directive. If
+the target has several declarations, each has the instance, the second and later ones with
+`@<unit id>` behind the id, all at 0.6. No `BINDS` edge is written for it. `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put: the first `update` after an upgrade is a full build (#526). Later ones
+link a design with a `bind` as a whole.
+
 ### Hierarchical names need no bump (#571)
 
 For `u.q` in a unit the link adds a `SIGNAL` without a file, as for `pk::v` (#573): its id is

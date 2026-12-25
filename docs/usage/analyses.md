@@ -1575,7 +1575,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   variable index, an element that is itself a vector, a type name that does not
   lead to one plain packed vector or one-bit type, a parameter that instances
   give different values, that is overridden by position or anywhere by
-  `defparam`, a VHDL process as a reader, a black box or `bind` on the net.
+  `defparam`, a VHDL process as a reader, or a black box on the net.
   A hierarchical reference (`u.q[2]`, `bus.q[2]`, `$root.top.q[2]`, a VHDL
   external name) [can be a crossing of its own](#hierarchical-names), and it
   counts here, too: every net it can mean by its name, wherever the reference stands
@@ -2327,6 +2327,15 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   hierarchy). `lint` says nothing of such a variable, as classes use them, too. If two
   testbenches that are never run together use one variable, a crossing between them is
   listed.
+- <a id="bind"></a>**`bind` (#578).** The instance of a `bind` directive is one of the module it is bound
+  to, as if it were written at the end of its body: its connections name the nets of that module, and
+  what crosses there is listed. The directive may stand in any file or module, and its target may be a
+  module, an interface, a VHDL entity or an instance (`bind top.i1 mon u (…);`,
+  `bind core : top.i1 mon u (…);`). A bound assertion module adds no crossing.
+  - A module has one body in the graph. A directive for some of its instances counts for all of them,
+    which can give a row too many; the build warns (`` u is taken to be in every instance of core ``).
+  - A target that the build does not have gives a warning (`` bind x: the build has no such module or
+    instance; what u connects to is not followed ``).
 - <a id="hierarchical-names"></a>**Hierarchical names (#571).** A name that
   leads to a net of another unit is read as a port that the unit does not declare:
   downwards (`u.q`, `u.v.q`, `g[0].u.q`), upwards (`top.a_q`, or `p.q` of an instance `p`

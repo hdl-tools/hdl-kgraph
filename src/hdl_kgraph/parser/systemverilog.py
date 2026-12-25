@@ -277,6 +277,7 @@ _HOLDER_TYPES = frozenset(
         "interface_declaration",
         "program_declaration",
         "package_declaration",
+        "bind_directive",
         "source_file",
     }
 )
@@ -445,8 +446,15 @@ _BUILT_IN_TYPES = frozenset(
 )
 _SUBROUTINE_TYPES = frozenset({"function_declaration", "task_declaration"})
 #: Design-unit declarations: the upward climb for a generate ancestor stops here.
+#: A ``bind`` is one, too: what is in it belongs to the unit it names (#578).
 _UNIT_DECL_TYPES = frozenset(
-    {"module_declaration", "interface_declaration", "program_declaration", "source_file"}
+    {
+        "module_declaration",
+        "interface_declaration",
+        "program_declaration",
+        "bind_directive",
+        "source_file",
+    }
 )
 
 #: What wraps an item of a design unit's own scope: the grammar's item nodes
@@ -1010,6 +1018,8 @@ class _Walker(_WalkerBase[_Scope]):
         #: The number of each generate block met so far in the unit that starts
         #: at a byte, by its extent (:meth:`_add_scope`, #476).
         self._block_numbers: dict[int, dict[tuple[int, int], int]] = defaultdict(dict)
+        #: The ``bind`` being walked: the attrs of the BINDS ref of its instances (#578).
+        self._bind: dict[str, Any] | None = None
         #: :meth:`_as_expression` by text (#569).
         self._expressions: dict[tuple[int, str], TSNode | None] = {}
 
@@ -1112,6 +1122,10 @@ class _Walker(_WalkerBase[_Scope]):
             attrs={k: v for k, v in attrs.items() if v is not None},
         )
         self.ir.nodes.append(node)
+        if self._bind is not None:  # the link knows what declares it
+            target = str(self._bind["target"])
+            self._dataflow_ref(EdgeKind.BINDS, node.id, target, ts_node, **self._bind)
+            return node
         # A file-scope declaration spliced from a header belongs to the
         # header's FILE node, not the including unit's. Emit a minimal FILE
         # node for the header so the IR stands alone even when the
@@ -1378,7 +1392,7 @@ class _Walker(_WalkerBase[_Scope]):
         there is none: a header's may come from the file that includes it."""
         members: set[str] = set()
         for child in root.children:
-            if child.type not in _UNIT_DECL_TYPES:
+            if child.type not in _UNIT_DECL_TYPES or child.type == "bind_directive":
                 members |= _member_names(_plain_code(self._text(child)))
         if members:
             own = [n for n in self.ir.nodes if n.file == self.relpath]
@@ -3181,6 +3195,45 @@ class _Walker(_WalkerBase[_Scope]):
 
     # -- instantiations ------------------------------------------------------------------
 
+    def _on_bind(self, node: TSNode) -> None:
+        """``bind core mon u(...);`` (#578): an INSTANCE that the unit ``core`` holds, in
+        whichever file that is. Its names are looked up there, so nothing that the unit
+        around the directive declares counts. The BINDS ref of the instance has what the
+        directive names, and the scope it stands in, which an instance path starts at."""
+        scope = self._child(node, "bind_target_scope", "bind_target_instance")
+        listed = self._child(node, "bind_target_instance_list")
+        if scope is None:
+            self._visit_children(node)
+            return
+        instances = [
+            without_comments(self._text(each)).strip()
+            for each in (self._children(listed, "bind_target_instance") if listed else ())
+        ]
+        saved = self._unit_subs, self._unit_names, self._imports, self._copies
+        nets, name = (self._block_nets, self._file_nets, self._unit_constants), self._unit_name
+        target = without_comments(self._text(scope)).strip()
+        self._bind = {
+            "role": "bind",
+            "target": target,
+            "instances": instances or None,
+            "scope": self.scope.node_id if len(self.scopes) > 1 else None,
+            "scope_path": self.scope.path or None,
+        }
+        self._unit_subs, self._unit_names, self._imports = {}, frozenset(), ({}, set())
+        self._copies, self._unit_name = UnitCopies(), ""
+        self._block_nets = self._file_nets = self._unit_constants = frozenset()
+        self.scopes.append(
+            _Scope(node_id="", path=target, branches=self._branches(node), kind=NodeKind.MODULE)
+        )
+        try:
+            self._visit_children(node)
+        finally:
+            self.scopes.pop()
+            self._bind = None
+            self._unit_subs, self._unit_names, self._imports, self._copies = saved
+            self._block_nets, self._file_nets, self._unit_constants = nets
+            self._unit_name = name
+
     def _on_interface_instantiation(self, node: TSNode) -> None:
         """An instance in an interface (#572), which the grammar has two nodes for."""
         self._on_instantiation(self._child(node, "interface_instantiation") or node)
@@ -3194,7 +3247,8 @@ class _Walker(_WalkerBase[_Scope]):
         # An instance inside an if/case generate exists only in some
         # elaborations (#198): the clock aliasing then does not follow the
         # whole-net copies of a module instantiated only that way.
-        cond_generate = True if self._in_conditional_generate(node) else None
+        around = node.parent if self._bind is not None and node.parent is not None else node
+        cond_generate = True if self._in_conditional_generate(around) else None
         genvars = self._loop_genvars(node)
         generate = self._generate_scopes(node)
         implicit = self._implicit_blocks(node) if generate and _has_unnamed(generate) else None
@@ -6417,6 +6471,7 @@ class _Walker(_WalkerBase[_Scope]):
         # instance of a module that starts with a bit select for one (#569). The
         # link tells which it is: either may be declared in another file (#629).
         "udp_instantiation": _on_instantiation,
+        "bind_directive": _on_bind,
         "udp_declaration": _on_primitive,
         "package_import_declaration": _on_import,
         "package_export_declaration": _on_export,
