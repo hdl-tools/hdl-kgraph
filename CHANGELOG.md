@@ -11,6 +11,13 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **A type parameter has its position among the parameters (#586). Fewer false alarms.** With
+  `#(parameter type T = logic, parameter int K = 0)`, `el #(logic, 3)` set `K` to `logic` and `3` to
+  nothing. `T` is a PARAMETER node now, with `is_type`, and `K` is 3. The same goes for parameters
+  without the keyword: `#(int K = 0)` and the `int K` of `#(parameter int A = 0, int K = 1)` were left
+  out. A bit that a parameter selects (`d[K]`) counts as one bit also when an instance gives `K`
+  by position. `lint` has no finding for a type. No schema or IR version change.
+
 - **A bus through one synchronizer module per bit is no longer `n_flop` (#570). More crossings read
   unsynchronized.** A generate loop, an instance array or instances by hand that give each bit
   of a register a synchronizer of one bit were judged by the width of its port. The bits that get

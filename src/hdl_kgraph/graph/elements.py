@@ -127,6 +127,9 @@ class Design(Protocol):
         """Per instance of the design unit *unit* (its dotted path), the
         ``param_overrides``; an elaborated copy of one is none."""
 
+    def parameters(self, unit: str) -> Iterable[tuple[str, dict[str, Any]]]:
+        """``(name, attrs)`` of the parameters of the design unit *unit*."""
+
     def instances(self, unit: str) -> Iterable[str]:
         """The instances of the design unit *unit*, no elaborated copy."""
 
@@ -301,6 +304,7 @@ class Declarations:
         self._uncertain: tuple[bool, bool] | None = None
         self._named: dict[str, list[Decl]] = {}
         self._values: dict[tuple[str, str], frozenset[int] | None] = {}
+        self._places: dict[str, list[str]] = {}
         #: The parameters of :attr:`_values` that may have a value narrower than 32
         #: bits, from a literal with a size.
         self._sized: set[tuple[str, str]] = set()
@@ -377,7 +381,8 @@ class Declarations:
         if not re.fullmatch(r"\w+", name) or not re.fullmatch(r"\w*", package):
             return None
         decls = [d for d in self.lookup(name) if d.kind is NodeKind.TYPEDEF]
-        if len(decls) != 1 or any(d.kind in _OTHER_TYPES for d in self.lookup(name)):
+        others = (d for d in self.lookup(name) if not d.attrs.get("is_type"))  # see below
+        if len(decls) != 1 or any(d.kind in _OTHER_TYPES for d in others):
             return None
         decl = decls[0]
         unit, _dot, last = user.scope.rpartition(".")
@@ -465,8 +470,10 @@ class Declarations:
         values: set[int] = set()
         instances = self._design.overrides(scope)
         for entries in instances:
+            if decl.language is not Language.VHDL:
+                entries = self._by_name(scope, entries)
             if any(len(e) != 2 or e[0] is None for e in entries):
-                return None  # by position, or in a skipped `ifdef branch
+                return None  # by an unknown position, or in a skipped `ifdef branch
             given = [str(e[1]) for e in entries if e[0] == name]
             if len(given) > 1 or (given and _NAME_RE.search(given[0])):
                 return None
@@ -477,6 +484,25 @@ class Declarations:
                 return None
             values |= held
         return frozenset(values) if instances else self._default(decl, depth, key)
+
+    def _by_name(self, scope: str, entries: list[Any]) -> list[Any]:
+        """The overrides *entries* of an instance of the unit *scope* with the names of
+        those by position (#586), if no `ifdef branch declares one of the parameters."""
+        if not any(e[0] is None for e in entries):
+            return entries
+        if scope not in self._places:
+            held = [
+                (attrs["index"], name, attrs.get("branches"))
+                for name, attrs in self._design.parameters(scope)
+                if attrs.get("index") is not None and not attrs.get("is_localparam")
+            ]
+            known = not any(branches for _index, _name, branches in held)
+            self._places[scope] = [name for _index, name, _b in sorted(held)] if known else []
+        places = self._places[scope]
+        return [
+            [places[at], *e[1:]] if e[0] is None and at < len(places) else e
+            for at, e in enumerate(entries)
+        ]
 
     def _default(self, decl: Decl, depth: int, key: tuple[str, str]) -> frozenset[int] | None:
         """The values of the default of *decl*, the parameter *key* reads."""

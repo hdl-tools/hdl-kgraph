@@ -15602,3 +15602,34 @@ def test_incremental_matches_full_interface_calls(
     run_build(tmp_path)
     assert updated == _tables(tmp_path)
     assert [n for n, _why in listed] == (["a_q", "d", "d", "d"] if back else rows)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("parameter type T = logic, parameter int K", "parameter int K"),
+        ("type T = logic, U = logic, parameter", "type U = logic, T = logic, parameter"),
+        ("T = logic, U = logic, parameter int A", "T = logic, parameter int B = 0, A"),
+        ("parameter int A = 0, int K = 0", "parameter int K = 0, type A = logic"),
+        ("#(parameter type T = logic, U", "#(localparam type T = logic, U"),
+    ],
+    ids=["gone", "swapped", "value", "behind", "local"],
+)
+@pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
+def test_incremental_matches_full_type_parameters(
+    tmp_path: Path, fixtures_dir: Path, old: str, new: str, back: bool
+) -> None:
+    """#586: the overrides stand in a file that the edit does not touch."""
+    for name in ("el.sv", "top.sv"):
+        shutil.copy(fixtures_dir / "type_parameter" / name, tmp_path)
+    if back:
+        _replace(tmp_path, "el.sv", old, new)
+        old, new = new, old
+    run_build(tmp_path)
+    before = _tables(tmp_path)
+    _replace(tmp_path, "el.sv", old, new)
+    _update(tmp_path)
+    updated = _tables(tmp_path)
+    assert updated != before
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
