@@ -16273,8 +16273,6 @@ def test_incremental_matches_full_generate_index(tmp_path: Path, step: int) -> N
     assert listed == [("w", "multi_bit_n_flop" if step else "logic_in_chain")]
 
 
-
-
 @pytest.mark.parametrize(
     ("old", "new"),
     [
