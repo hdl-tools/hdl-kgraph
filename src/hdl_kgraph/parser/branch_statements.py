@@ -102,7 +102,9 @@ _CLOSING = frozenset(
 _WORD_RE = re.compile(r"\w+")
 
 
-class _Token(NamedTuple):
+class Token(NamedTuple):
+    """One token of the text, with the `ifdef branches it is in."""
+
     text: str
     row: int
     column: int
@@ -174,7 +176,7 @@ def split_statements(text: str, line_map: Sequence[LineOrigin], parses: Parses) 
     Code that no compile reads, as its branch excludes one around it, is left out, but for
     whole statements beside others, which stay like those of any branch."""
     lines = text.split("\n")
-    tokens = list(_tokens(text, line_map))
+    tokens = list(read_tokens(text, line_map))
     if not any(token.branches for token in tokens):
         return None
     reader = _Reader(tokens, parses)
@@ -189,7 +191,8 @@ def split_statements(text: str, line_map: Sequence[LineOrigin], parses: Parses) 
     return _write(lines, line_map, tokens, pieces) if pieces or reader.gone else None
 
 
-def _tokens(text: str, line_map: Sequence[LineOrigin]) -> Iterator[_Token]:
+def read_tokens(text: str, line_map: Sequence[LineOrigin]) -> Iterator[Token]:
+    """The tokens of *text*, less blanks and the lines of directives."""
     row, line_start, passed = 0, 0, -1
     for match in TOKEN_RE.finditer(text):
         column, here = match.start() - line_start, row
@@ -207,7 +210,7 @@ def _tokens(text: str, line_map: Sequence[LineOrigin]) -> Iterator[_Token]:
             if part.strip():
                 start = column if not offset else len(part) - len(part.lstrip())
                 branches = origin.branches_at(column)
-                yield _Token(
+                yield Token(
                     part.strip(),
                     here + offset,
                     start,
@@ -232,7 +235,7 @@ def _directive(text: str, at: int) -> str:
     return match[0] if match else ""
 
 
-def _reads(known: Sequence[BranchTest], token: _Token) -> bool | BranchTest:
+def _reads(known: Sequence[BranchTest], token: Token) -> bool | BranchTest:
     """Whether a compile of which *known* is known reads *token*, or what decides it."""
     for test in token.branches:
         if not test.condition:
@@ -258,7 +261,7 @@ def _inside(
 class _Reader:
     """Reads the statements of the text, as the compiles do of which *known* is known."""
 
-    def __init__(self, tokens: Sequence[_Token], parses: Parses) -> None:
+    def __init__(self, tokens: Sequence[Token], parses: Parses) -> None:
         self.tokens = tokens
         self.parses = parses
         self.now = _Choice(())
@@ -693,7 +696,7 @@ class _Reader:
 def _write(
     lines: Sequence[str],
     line_map: Sequence[LineOrigin],
-    tokens: Sequence[_Token],
+    tokens: Sequence[Token],
     pieces: Sequence[_Piece],
 ) -> Split:
     split = Split("", [], [])
@@ -730,7 +733,7 @@ def _write(
 
 
 def _runs(
-    tokens: Sequence[_Token], piece: _Piece
+    tokens: Sequence[Token], piece: _Piece
 ) -> Iterator[tuple[str, int, tuple[BranchTest, ...]]]:
     """The lines of *piece*: the text, the row it comes from, and its branches. What
     stands on one row in one branch is one line."""
@@ -747,11 +750,11 @@ def _runs(
 
 
 def _chosen(
-    tokens: Sequence[_Token], piece: _Piece
-) -> Iterator[tuple[_Token, tuple[BranchTest, ...]]]:
+    tokens: Sequence[Token], piece: _Piece
+) -> Iterator[tuple[Token, tuple[BranchTest, ...]]]:
     """The tokens of *piece*, choice by choice, each with its branches."""
     if piece.kind == "only":
-        yield _Token("begin", tokens[piece.start].row, 0, (), False), piece.known
+        yield Token("begin", tokens[piece.start].row, 0, (), False), piece.known
     for choice in piece.choices:
         inner = {p.start: p for p in choice.pieces}
         held = {test.condition for test in choice.known}
@@ -767,4 +770,4 @@ def _chosen(
                 yield token, (*choice.known, *rest)
             at += 1
     if piece.kind == "only":
-        yield _Token("end", tokens[piece.end - 1].row, 0, (), False), piece.known
+        yield Token("end", tokens[piece.end - 1].row, 0, (), False), piece.known
