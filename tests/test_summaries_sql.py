@@ -318,6 +318,8 @@ _FIXTURE_SETS = [
     ["cdc_shared_synchronizer/top.sv"],
     ["cdc_shared_synchronizer/top.vhd"],
     ["cdc_shared_synchronizer/blocks.sv"],
+    ["cdc_bit_synchronizers/cells.sv", "cdc_bit_synchronizers/top.sv"],
+    ["cdc_bit_synchronizers/cells.sv", "cdc_bit_synchronizers/fifo.sv"],
     # Variables of a package and of $unit (#573).
     ["package_nets/pkg.sv", "package_nets/units.sv"],
     ["package_nets/unit.sv", "package_nets/unit.svh"],
@@ -349,7 +351,10 @@ _FIXTURE_SETS = [
     ["primitives/cells.v", "primitives/top.v"],
     # #639: `ifdef branches that connect another clock or reset to an instance.
     ["branch_clocks/top.sv"],
+    ["branch_clock_nets/top.sv"],
     ["branch_signals/top.sv"],
+    # #720: `.*` beside connections by name.
+    ["wildcard_named/top.sv"],
     # #577: attributes in positional connection lists.
     ["connection_attribute/top.sv"],
     # #569: an instance whose first positional connection is a bit select.
@@ -828,6 +833,9 @@ _FIXTURE_SETS = [
     ["sdc_waive_launchers/reset.sv", "sdc_waive_launchers/reset.sdc"],
     ["sdc_waive_launchers/depths.sv", "sdc_waive_launchers/depths.sdc"],
     ["sdc_waive_launchers/many.sv", "sdc_waive_launchers/many.sdc"],
+    # #722: the registers behind the bits of one vector.
+    ["sdc_waived_bits/assigns.sv", "sdc_waived_bits/assigns.sdc"],
+    ["sdc_waived_bits/ports.sv", "sdc_waived_bits/ports.sdc"],
     # #516: two instances analysed once, one named by a false path: by net, by
     # instance, by pin, by register, on a reset, by a black-box pin, in two tops.
     ["sdc_merged_instances/base.sv", "sdc_merged_instances/net.sdc"],
@@ -963,6 +971,8 @@ _FIXTURE_SETS = [
     ["tie_bits/top.sv", "tie_bits/ties.sdc"],
     # #692: false paths on some bits of a vector.
     ["false_path_bits/top.sv", "false_path_bits/paths.sdc"],
+    # #705: globs in the bits, and in or behind the `_reg`, of register names.
+    ["sdc_name_globs/top.sv", "sdc_name_globs/paths.sdc"],
     # #531: a clock name in braces, in quotes, with an index and escaped; a
     # set_clock_groups object that names no clock, or is a glob.
     ["sdc_braced_clock_name/base.sv", "sdc_braced_clock_name/groups.sdc"],

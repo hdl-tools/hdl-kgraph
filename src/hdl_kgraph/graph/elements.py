@@ -11,8 +11,8 @@ logic and ports:
 
 * each says which element it reads (``attrs["elements"]`` on the PROCESS, SV
   parser), and all read the same one. A second element, a slice, the whole net,
-  a variable or generate index, a VHDL process and a select on a port
-  connection (``.d(q[1])``) are other reads;
+  a variable or generate index and a VHDL process are other reads. A select on a
+  port connection (``.d(q[1])``) reads the elements that it names (#570);
 * the index is a number, or made of parameters that have one known value
   (:meth:`ElementReads._constant`);
 * the net, as declared where it is read, has as many dimensions as the select
@@ -570,8 +570,9 @@ class ElementReads(Declarations):
         element_of: Callable[[str, str], tuple[str, ...] | None],
     ) -> bool:
         """Whether all that crosses from the register *root* into the clock
-        *capture* is one bit. *element_of* is the element a process (real id)
-        reads of a net (real id), or ``None`` for all of it."""
+        *capture* is one bit. *element_of* is the element a process (real id), or a
+        connection to a part of a net (#570), reads of a net (real id), or ``None``
+        for all of it."""
         self._follow_ports()
         if self._lost or root in self._hidden or root in self._split:
             return False
@@ -587,9 +588,8 @@ class ElementReads(Declarations):
         for proc in self._ix.readers.get(root, ()):
             if not self._reaches(proc, capture):
                 continue
-            if proc in self._ix.links:
-                return False
-            reader = proc if proc in self._ix.expressions else self._base(proc)
+            on_port = proc in self._ix.expressions or proc in self._ix.links
+            reader = proc if on_port else self._base(proc)
             for net in {sig for r, _conf, sig in self._ix.reads.get(proc, ()) if r == root}:
                 element = element_of(reader, self._base(net))
                 if element is None:

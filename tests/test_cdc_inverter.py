@@ -114,8 +114,8 @@ def test_an_inverter_is_no_glitch_logic(tmp_path: Path, fixtures_dir: Path, body
         # Several bits stay several bits.
         ("logic [3:0] i; assign i = ~v; sync4 u (cb, i, w);", [_MANY]),
         ("sync u (cb, ~v[1], q); sync u2 (cb, ~v[2], p);", [_MANY]),
-        # `v[2]` alone is judged as one bit (#570), as with a module of its own.
-        ("sync u (cb, !v[1], q); sync u2 (cb, v[2], p);", [_MANY, "n_flop/2"]),
+        # `v[2]` is a bit of the same bus (#570).
+        ("sync u (cb, !v[1], q); sync u2 (cb, v[2], p);", [_MANY]),
         # The gray code of a pointer is not looked for behind an inverter.
         ("sync4 u (cb, ~g_q, w);", [_MANY]),
         # No synchronizer to be in front of.

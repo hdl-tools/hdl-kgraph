@@ -11,6 +11,56 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **A bus through one synchronizer module per bit is no longer `n_flop` (#570). More crossings read
+  unsynchronized.** A generate loop, an instance array or instances by hand that give each bit
+  of a register a synchronizer of one bit were judged by the width of its port. The bits that get
+  from a register into one clock now count together: several are `multi_bit_n_flop`, or `gray` with
+  a gray code in the register, and the memory of a FIFO with such pointers is `async_fifo`. One bit
+  stays `n_flop`. Independent bits of one register, each through a synchronizer of its own, cannot
+  be told from a bus and read `multi_bit_n_flop` as well. In turn, one bit that is read in place and
+  through a module is an `n_flop` in both places. No schema or IR version change.
+
+- **`.*` no longer connects a port that the instance connects by name (#720). Crossings that were
+  hidden come back.** With `dst u (.c(ca), .*);` in a module that has a net `c`, `ca` and `c` were
+  one net, so no crossing between the two clocks was listed, with no warning; and `.data(a), .*`
+  gave `a` the crossings of `data`. As in IEEE 1800 §23.3.2.4 the `.*` now leaves such ports out,
+  in either order: clocks, resets, data, instance arrays and interface ports, and `.c()` stays
+  open. Where the connection by name is in an `` `ifdef `` branch, the `.*` connects the port
+  in the compiles without it, and the crossings of each are listed (`only_with`). No schema or IR
+  version change.
+
+- **A clock net that `` `ifdef `` branches drive differently is analysed in each choice
+  (#689). More crossings are listed.** With `assign k = ca;` in a branch that the build
+  skips and `assign k = cb;` in the other, a crossing from `k` to `cb` was not listed, with no
+  warning. It is listed with `only_with`, as for branches of an instance port, also over
+  gates, dividers, buffers in branches, bits of a vector, and for resets. Two buffers in
+  two branches that put different clocks on one net made one clock of them, and hid every
+  crossing between the two in the whole design, and so did a gate in one branch and an
+  assign in the other. Branches that give the net the same clock, such as a clock gate per
+  library, cost no second analysis; nor does a cell without contents (a stub with ports
+  only) that gets the clock of the other branch. No schema version change; needs a rebuild, which
+  `update` does.
+
+- **A crossing that an instance has only with a define is listed beside the one that
+  another instance always has (#687).** It was left out. The entry names the instances.
+
+- **A waived register is no longer replaced by one that drives another bit (#722). Fewer false
+  crossings are listed.** With `assign w[0] = a0; assign w[1] = a1;` and both flops on one clock,
+  `set_false_path -from [get_cells a1_reg]` ended the crossing into a reader of `w[1]`, but it
+  came back with the driver `a0`. The same went for the output ports of two instances. Now
+  only the registers behind the bits that are read count, for the crossing, for
+  `waived_launchers` and for the `sdc_port_waiver` note. Without a waiver nothing changes. No
+  schema or IR version change.
+- **A glob behind or in the `_reg` of a register name, or in its bits, names the flops that it
+  fits (#705). More crossings can be waived.** `get_cells ab_reg*`, `{v_reg[?]}`, `v_reg_*_` and
+  `u/a*` matched no net and said so. A pattern now counts as the list of the flop names that it
+  fits (`v_reg`, or `v_reg[3]` and `v_reg_3_` for a vector), also for `get_pins {v_reg*/Q}` and
+  for `set_case_analysis`: `{w_reg[1?]}` names the bits 10 to 19 only, `ab_reg*` a register
+  `ab_reg2` as well. So do the bits of a net (`get_nets {v[?]}`). A cell glob (`u/a*`) still
+  names the instances that it fits, too. A clock takes only a glob for a whole register. In turn
+  `*_reg[0]` and `*_reg[*]` no longer name one-bit registers, whose flops have no index: they
+  waived all of their crossings. No schema or IR version change.
+
 - **The generics of the unit behind a VHDL component are read (#697). More crossings are listed
   where SDC names one iteration of a generate loop.** A value comes from the `generic map` of the
   binding, the instance, the default of the component and that of the entity, in this order; only
@@ -420,6 +470,10 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **`power_domains` reads the same after an `update` as after a `build` (#592).** The keys of a
+  strategy came in the order of the UPF parser after a build and sorted after an update. Now they
+  have one order in both. No schema or IR version change.
+
 - **A variable of a package or of `$unit` is followed into functions and tasks (#704).** A bare
   `v` of an imported package in a task or function of a module, and any variable that a
   package's own subroutine uses (`function g(); return v; endfunction`, called as `pk::g()`),
@@ -459,6 +513,11 @@ the major version, and schema changes ship with a migration.
   `mem[$root.top.a_q[0]].x`. So are `w[p.q[0]]`, and `.d(top.p.q[i])` on a port. **More crossings are listed.** No schema or IR
   version change.
 
+- **`update` stores the present size of a file that is left out of the build (#593).** The row of a
+  file that `exclude` or `max_file_size_kb` leaves out kept its old size when the file changed,
+  so `files` differed from that of a fresh build. An `update` that has something to do now writes
+  it; when only such a file changed, the database still counts as up to date. No schema or IR version change.
+
 - **A crossing through an interface port is listed (#572).** `b.q` of a port `bif b`, `bif.m b` or
   `interface b` lost the `q`, and a connection `.b(bus)` said nothing about what is behind it, so
   a crossing between two modules on one interface was hidden without a warning. `b.q` now is a port
@@ -468,6 +527,10 @@ the major version, and schema changes ship with a migration.
   synchronizer on `b.q` is recognised. An instance in an interface is now in the graph. A name that
   the interface does not have gives a warning. No schema or IR version change. See
   [the rules](docs/usage/analyses.md#interface-ports).
+
+- **The VHDL library goes with its last file (#595).** After the last VHDL file of a design was
+  removed, `update --no-bounded-link` kept the node `library:work`, and a stub of the file with a
+  warning about a dangling edge. A fresh build has neither. No schema or IR version change.
 
 - **Whoever forces a net is no longer listed as its reader (#571).** `a <= force d;` and
   `a <= release;` in VHDL, `force u.a = d;`, `release u.a;` and the `assign` and `deassign` of a process

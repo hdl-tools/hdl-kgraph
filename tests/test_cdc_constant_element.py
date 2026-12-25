@@ -390,8 +390,8 @@ _TAKE = "always_ff @(posedge cb) o[0] <= "
 def test_a_second_read_by_a_hierarchical_name(tmp_path: Path, text: str) -> None:
     kinds = _build(tmp_path, text)
     assert _MANY in kinds
-    # The bit on the port of `kid` is a crossing of its own (#571), as with a net.
-    assert (_ONE in kinds) == ("input clk, input q, output" in text)
+    # The bit on the port of `kid` is a crossing of its own (#571), of the same bus (#570).
+    assert _ONE not in kinds
 
 
 _BUS = "interface bus_if(input ca, cb, input [7:0] d); {}\n{} endinterface\n"
@@ -406,18 +406,22 @@ _ON_BUS = "bus_if b(.ca, .cb, .d); cap a(.clk(cb), .bus(b), .o(o[0]));"
     "text",
     [
         _BUS.format(_W, "modport m(input .x(q[2]));") + _CAP.format("x") + _top(_ON_BUS),
-        _top(f"{_W} clocking cbk @(posedge cb); input x = q[2]; endclocking {_TAKE}cbk.x;"),
         _top(f"{_W} let x = q[2]; {_TAKE}x;"),
         _top(f"{_W} logic x; initial force x = q[2]; {_TAKE}x;"),
         _top(f"{_W} initial forever @(posedge cb) o[0] <= q[2];"),
         "checker ck(logic x, c); logic y; always_ff @(posedge c) y <= x; endchecker\n"
         + _top(f"{_W} ck a(q[2], cb);"),
     ],
-    ids=["modport_expression", "clocking_block", "let", "force", "initial",
-         "checker"],
+    ids=["modport_expression", "let", "force", "initial", "checker"],
 )  # fmt: skip
 def test_a_second_read_in_a_construct_without_edges(tmp_path: Path, text: str) -> None:
     assert _build(tmp_path, text) == {_MANY}
+
+
+def test_a_second_read_through_a_clocking_block(tmp_path: Path) -> None:
+    """It is a crossing of its own (#721)."""
+    clocking = "clocking cbk @(posedge cb); input x = q[2]; endclocking"
+    assert _build(tmp_path, _top(f"{_W} {clocking} {_TAKE}cbk.x;")) == {_MANY, "no_synchronizer"}
 
 
 def test_a_second_read_through_an_interface_port(tmp_path: Path) -> None:

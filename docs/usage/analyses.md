@@ -50,12 +50,12 @@ constraint has one of four effects on a crossing:
 | `create_generated_clock`, any other ratio | Its own domain; a master for `get_clocks -include_generated_clocks` (`-master_clock`, else `-source`, chained across SDC files) | [generated clocks](#sdc-generated-clocks) |
 | `set_clock_groups -asynchronous` / `-logically_exclusive` / `-physically_exclusive` (also the bare form: every clock) | declared_async; `[cdc] async_groups = "all"` makes it suppress | [clock groups](#sdc-async-groups) |
 | `set_false_path` naming only clocks: `-from` and `-to`, or one side only (the other side is every SDC clock) | declared_async, as clock groups | [clock groups](#sdc-async-groups) |
-| `set_false_path` on a net, port or pin (`-from` / `-through` / `-to`), a black-box pin, or a register name (`get_cells a_q_reg`, `a_q_reg_3_`, `a_*_reg`; `get_pins a_q_reg/D`, `/CE`, `/CLR`, `-through a_q_reg/Q`, the pin in any case, #437) | suppress, in CDC and RDC alike | [false paths](#sdc-async-groups), [objects](#sdc-objects) |
+| `set_false_path` on a net, port or pin (`-from` / `-through` / `-to`), a black-box pin, or a register name (`get_cells a_q_reg`, `a_q_reg_3_`, `a_*_reg`, `a_q_reg*`; `get_pins a_q_reg/D`, `/CE`, `/CLR`, `-through a_q_reg/Q`, the pin in any case, #437) | suppress, in CDC and RDC alike | [false paths](#sdc-async-groups), [objects](#sdc-objects) |
 | `set_false_path` on a hierarchical instance (`get_cells u_sync`, a path `u_top/u_sync`, `gen_blk[0].u_sync`, or a flattened netlist name `gen_blk_0__u_sync`, #343, #351), alone or with other options | suppress the crossings whose capturing (`-to`) or launching (`-from`) flop is under the instance, in CDC and RDC alike (one element of an array or loop: that element's copy, #349); `-through` an instance suppresses the crossings whose paths pass through its pins (one end under it, or every combinational path through a process under it), and is a `sdc_undecided_false_path` entry when only some paths do; an instance with no flop under it (`-from` / `-to`), or no crossing passes through (`-through`), is a `set_false_path` entry | [false paths](#sdc-async-groups), [objects](#sdc-objects) |
 | `set_false_path` with several options including a net | suppress only the crossings that match every option together; a `-to` port (`get_ports`) is a path endpoint and matches no crossing | [false paths](#sdc-async-groups) |
 | `set_false_path -through` a net on the combinational path (assigns, combinational `always`) from the launching flop to the crossing net, in one option or several | suppress when every path from the launching flop passes through the option's nets; when only some do, or the path cannot be followed, the crossing stays listed and the command is a `sdc_undecided_false_path` entry | [false paths](#sdc-async-groups) |
 | `set_false_path` on a pin of a hierarchical instance (`get_pins u/d`, a module port), alone or with other options | suppress only the crossings whose paths pass that pin, not every one on its net: those that go on into `u` (an input pin) or come out of it (an output pin) (#515); a `get_nets` object (`get_nets u/d`) names the whole net | [false paths](#sdc-async-groups) |
-| `set_false_path` on some bits of a vector (`get_nets {w[3:0]}`, `get_cells {w_reg[0]}`, `get_cells w_reg_0_`) | suppress only the crossings whose bits are all named, by one command or by several; one that also takes another bit, or whose bits are not known, stays listed, and the command is a `sdc_partial_false_path` or `sdc_undecided_false_path` entry (#692) | [bits](#false-path-bits) |
+| `set_false_path` on some bits of a vector (`get_nets {w[3:0]}`, `get_cells {w_reg[0]}`, `get_cells w_reg_0_`), with a glob too (`{w_reg[1?]}`, #705) | suppress only the crossings whose bits are all named, by one command or by several; one that also takes another bit, or whose bits are not known, stays listed, and the command is a `sdc_partial_false_path` or `sdc_undecided_false_path` entry (#692) | [bits](#false-path-bits) |
 | `set_false_path` with only one of `-setup` / `-hold` or `-rise` / `-fall`, or an object named only by `-rise_*` or only by `-fall_*` options | Nothing alone; halves on the same net or clock pair combine, across SDC files | [false paths](#sdc-async-groups) |
 | `set_case_analysis 0` / `1` (`zero`, `one`, `1'b0`, `1'b1`) on a net, port, pin or a register's output pin (`get_pins sel_reg/Q`, `/q`, #403, #437); `rise` / `fall` tie nothing | tie; a flop reading the tied net itself stays listed; a tied mux select passes only the operand it picks | [case analysis](#sdc-case-analysis) |
 | `set_multicycle_path`, `set_max_delay`, `set_min_delay`, `set_input_delay`, `set_output_delay` | Stored, not read by CDC / RDC | — |
@@ -444,7 +444,11 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   every register is waived, by one command or several, the crossing is. The
   registers are those that the crossing report itself follows: not one that
   reaches the net only past a reset, a tied net or a process of another
-  clock, nor one that the assignments rule out. Before #517 the named
+  clock, nor one that the assignments rule out, nor one that writes only bits
+  of the net that the reader does not take: with `assign w[0] = a0; assign
+  w[1] = a1;`, a false path from `a1_reg` waives the crossing into a reader of
+  `w[1]` (#722). An assignment of the whole vector (`assign w = {a1, a0};`) is
+  not split into its bits: there `a0` stays listed. Before #517 the named
   register decided for all of them. `rdc_crossings` has always kept the
   launchers apart.
   When the graph cannot tell whether a crossing matches (its capturing
@@ -527,6 +531,25 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     `get_pins q*_reg/D`): every flop whose signal matches the stem. A
     cell glob also matches the instances it names, as before; one that
     matches no flop and no instance is said;
+  - <a id="sdc-register-globs"></a>a glob anywhere else in the cell's name (#705:
+    `ab_reg*`, `u/a*`, `{v_reg[?]}`, `v_reg_*_`, `get_pins {v_r*/Q}`). **It counts as the list
+    of the names that it fits.** A register `v` has the name `v_reg`, which is all of it, and as
+    a vector `v_reg[3]` and `v_reg_3_` for each bit; an array of vectors has an index for each
+    dimension.
+    - `{w_reg[1?]}` of `logic [15:0] w` names the bits 10 to 15, and a crossing of another bit
+      stays listed ([bits](#false-path-bits)). `{k_reg[?]}` with fewer indexes than `k` has
+      dimensions names whole words, as `{k_reg[1]}` does. Which bits a glob fits is not known if
+      the width is not; one that fits `v_reg` itself (`v_reg*`, `v*`) always names all of it.
+    - `ab_reg*` names a register `ab_reg2` too, `a*` every one that starts with an `a`, and both
+      name the instances that they fit, too. A `*` does not cross a `/`.
+    - Brackets with digits, `?` and `*` behind the `_reg` or at the end are an index, not a
+      class of characters. `v_reg_[12]_` is a class: the bits 1 and 2. An index behind a glob
+      (`*_reg[0]`, `*_reg[*]`) names no register of one bit, as its flop has none.
+    - In the flattened name of an instance only a glob for the bits is looked for (`u_v_reg*`,
+      `{u_v_reg[1?]}`), not `u_v*`.
+    - A `set_case_analysis` on `get_pins {s_reg*/Q}` reads it so, too. `get_nets {v[?]}` and
+      `get_ports {v[?]}` name bits of a net in both commands, `get_nets v_?_` in a false path.
+      A clock is on the whole register, so its object takes only a glob that fits all of it;
   - an enable or reset pin in `-to`: `CE` (`E`, `EN`) covers what `D`
     does (in RTL the enable is part of the logic into `D`), and a set,
     reset, clear or preset pin (`R`, `RN`, `RST`, `RSTN`, `CLR`, `CLRN`,
@@ -1515,7 +1538,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   | `gray` | a multi-bit crossing into an n-flop synchronizer whose launching register is loaded from `b ^ (b >> 1)` (directly or through its combinational next-state), e.g. async-FIFO pointers | synchronized |
   | `handshake` | a crossing the reader only *copies*, in a process whose condition — the capture enable — is derived from a control that another crossing from the same domain synchronized: the req/ack (mux-recirculation) scheme. The enable is the synchronized net itself, or reaches it through one combinational net (`d_start = armed_q && req_m`, an edge detect `req_m & ~req_d`) and at most one register of the capture domain loaded straight from a single-bit (`n_flop`) one (#235: a registered edge detect, `start_q <= req_m & ~req_d`, or a register loading constants under it); a register loaded from logic of it (a decode) or from a gray pointer (a registered FIFO `empty`) does not count. `via` names the request's synchronizer: the process of its first stage, by declaration (`cdc_sync.always@114`). That the data is held stable meanwhile is not checked | synchronized |
   | `async_fifo` | data read out of a gray-pointer async FIFO's memory (#218), recognized from the memory, not from the reader: the launching process is the only writer of a net it writes only at an index computed from write-domain registers (`mem[wr_ptr] <= d`); the crossing is that net, or combinational logic of it at any depth with no other write-domain register in the cone, and every read of it is at an index computed from read-domain registers (`mem[rd_ptr]`); the write-index register is the pointer (binary, next to the gray one, or the gray one) that a `gray` crossing carries into the read domain, and the read-index register one carried back. Logic after the read belongs to the read domain, so a registered `empty` or a reader that uses the data in logic does not change it. That the reader only reads while the FIFO is not empty is **not** checked, as with `handshake`. `stages: null`; confidence is the weakest of the crossing and the two pointer synchronizers | synchronized |
-  | `multi_bit_n_flop` | a multi-bit crossing (packed range, unpacked dimensions of more than one element (`reg q [7:0]`, `logic q [8]`; #509), parametric width, non-scalar type, any named type (`byte_t q;`; #514: the typedef is not looked up, so a one-bit type counts too, a false alarm on the safe side); the second port of `output reg [7:0] y, q` has the range of the first, #482) into an n-flop with no gray evidence: each bit resolves on its own cycle. The width is that of the declared net, unless a single constant bit of it crosses (`assign w = q[1];`, then `w` through two flops, #548): that is an `n_flop` if every read of the net that can reach the capture clock takes that same bit, see below | **unsynchronized** |
+  | `multi_bit_n_flop` | a multi-bit crossing (packed range, unpacked dimensions of more than one element (`reg q [7:0]`, `logic q [8]`; #509), parametric width, non-scalar type, any named type (`byte_t q;`; #514: the typedef is not looked up, so a one-bit type counts too, a false alarm on the safe side); the second port of `output reg [7:0] y, q` has the range of the first, #482) into an n-flop with no gray evidence: each bit resolves on its own cycle. The width is that of the declared net, unless a single constant bit of it crosses (`assign w = q[1];`, then `w` through two flops, #548): that is an `n_flop` if every read of the net that can reach the capture clock takes that same bit, see below. A bus through one synchronizer module per bit is a bus, too ([#570](#cdc-bit-synchronizers)) | **unsynchronized** |
 
   `null` when the crossing net, or a register before the second stage, feeds
   logic or a condition ("combinational logic between the flops", "first stage
@@ -1567,6 +1590,32 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `force`, a `let`, a clocking block, a modport expression or a checker instance
   that reads the register keeps it wide, too; an assertion or a covergroup is no
   reader.
+  A select on a port (`.d(q[1])`) reads the bit that it names.
+
+  <a id="cdc-bit-synchronizers"></a>**A bus through one synchronizer per bit (#570).** In
+  `for (genvar g = 0; g < 4; g++) sync1 u(.clk(cb), .d(q[g]), .q(r[g]));` the port of `sync1`
+  has one bit, but its copies resolve in different cycles, so the crossing is judged like `q`
+  through flops in place: `multi_bit_n_flop`, or `gray` when `q` holds a gray code. The same goes
+  for an instance array (`sync1 u [3:0] (.d(q), ...)`), for instances written one by one (`q[0]`,
+  `q[1]`), and where the synchronizer is some levels further down. The memory of a FIFO whose gray
+  pointers cross this way is `async_fifo`. All bits of a register that get into one clock count
+  together, also those read in place. One bit stays an `n_flop`, however many synchronizers
+  take it, and so do registers of one bit and two bits that go to two clocks. Bits that are not known, as in a loop
+  whose bounds have no value, count as a bus; one bit whose index has no value (`q[K]`) is one bit.
+
+  **A register that bundles unrelated bits** (two status bits, or the input pins that a test
+  harness shifts through one register) reads as a bus, too: nothing in the design says that no one
+  reads the bits together. Give such bits registers of their own, or waive each one that is
+  independent, by its flop or by its synchronizer:
+
+  ```tcl
+  set_false_path -from [get_cells {pins_q_reg[0]}]
+  set_false_path -to [get_cells u_rx_sync]
+  ```
+
+  A waived bit still counts for the verdict on the others, so these stay listed until they are
+  waived, too.
+
   <a id="cdc-element-gates"></a>**A read that enables a clock gate (#625)** reaches the
   clock that is gated, not every clock. When `q[1]` enables a gate of the launching
   clock or of a third one (a latch and an AND in a cell, also one level down, or `assign
@@ -2205,13 +2254,14 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   name that no file of the build declares drives nothing: add the package's
   file to the build.
 - **A clock or reset that depends on an `` `ifdef `` (#639).** Without defines, an
-  instance whose branches connect different clocks, resets or signals (#640) is
-  analysed once per choice. A crossing that the compile without defines does not have carries
+  instance whose branches connect different clocks, resets or signals (#640), or a clock
+  or reset net that branches drive differently (#689), is analysed once per choice. A crossing that the compile without defines does not have carries
   `only_with`, the defines it needs (`"X"`, `"X, !Y"`), last in its entry, in
   `cdc_suspects` and in `rdc_crossings`; its confidence is 0.6 at most, and it counts
   in every count. `ifdef_compiles` lists the choices that were analysed, and
   `ifdef_compiles_left_out` (`count`, `with`, `instances`, `instance_count`) those past
-  the limit; both are present only when there are some. See
+  the limit; both are present only when there are some. `instances` names a net that
+  branches drive by its own name. See
   [build inputs](build-inputs.md#ifdef-clocks).
 - **User-defined primitives are gates, flops and latches (#629).** The table of a
   `primitive` is read for what it does at each change of an input, not for how it is
@@ -2317,6 +2367,12 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     which can give a row too many; the build warns (`` u is taken to be in every instance of core ``).
   - A target that the build does not have gives a warning (`` bind x: the build has no such module or
     instance; what u connects to is not followed ``).
+- <a id="wildcard-connections"></a>**`.*` connects what the instance does not connect by
+  name (#720).** In `dst u (.c(ca), .d(), .*);`, in either order, `c` is on `ca` and `d` is
+  open, also where the parent has a net `c` or `d`. If the connection by name is in an
+  `` `ifdef `` branch, the `.*` connects the port in the compiles that do not read it (see
+  [build inputs](build-inputs.md#ifdef-clocks)). Of a module that is not in the sources only the
+  ports connected by name are known.
 - <a id="hierarchical-names"></a>**Hierarchical names (#571).** A name that
   leads to a net of another unit is read as a port that the unit does not declare:
   downwards (`u.q`, `u.v.q`, `g[0].u.q`), upwards (`top.a_q`, or `p.q` of an instance `p`

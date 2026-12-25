@@ -200,6 +200,9 @@ def test_query_clock_domains_json_is_bounded_payload(project: Path) -> None:
         "rdc_count",
         "rdc_flop_count",
         "rdc_crossings",
+        # Present only when branches change a clock (#639): those of
+        # clock_assign_ifdef.sv put another one on its net (#689).
+        "ifdef_compiles",
     }
     assert payload["ambiguous_process_count"] == 1
     # The project fixture copies the whole corpus. Its #176 repro

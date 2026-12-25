@@ -89,9 +89,9 @@ def test_static_selects_are_stamped_dynamic_ones_are_not(fixtures_dir: Path) -> 
 
 def test_generate_loop_of_synchronizers_drives_the_bus(fixtures_dir: Path) -> None:
     rows = _rows(fixtures_dir, "bitsel_sync.sv")
-    # Each bit's crossing into the synchronizer is recognized (it was not seen).
+    # Each bit's crossing into the synchronizer is seen, and they are a bus (#570).
     into = [r for r in rows if r[0] == "port:bs_sync.d_i" and r[1] == "process:bs_top.always@26"]
-    assert [(r[3], r[4], r[5]) for r in into] == [("clk_a", "clk_b", "n_flop")]
+    assert [(r[3], r[4], r[5]) for r in into] == [("clk_a", "clk_b", "multi_bit_n_flop")]
     # x is in clk_b: its clk_b reader crosses nothing ...
     assert not [r for r in rows if r[2] == "process:bs_top.always@33"]
     # ... and logic of x read in clk_c is a clk_b crossing launched by the
@@ -116,8 +116,8 @@ def test_part_selects_and_constant_selects(fixtures_dir: Path) -> None:
             ("process:bs_sync.always@14", "clk_b", "clk_c")
         ], net
     into = [r for r in rows if r[0] == "port:bs_sync.d_i" and r[1] == "process:bs_part.always@43"]
-    # One for each of its two instances, which take different bits (#656).
-    assert [r[5] for r in into] == ["n_flop", "n_flop"]
+    # One for each of its two instances (#656), which take different bits (#570).
+    assert [r[5] for r in into] == ["multi_bit_n_flop", "multi_bit_n_flop"]
 
 
 def test_a_bus_is_synchronized_only_if_every_driver_is(fixtures_dir: Path) -> None:
@@ -144,7 +144,8 @@ def test_per_instance_expansion_keeps_each_loop_on_its_bus(fixtures_dir: Path) -
     assert x == [("clk_b", "clk_c")]  # xc reads x in clk_c; xb (clk_b) crosses nothing
     assert w == [("clk_c", "clk_b")]
     into = sorted((r[4], r[5]) for r in rows if r[0] == "port:bs_xsync.d_i")
-    assert into == [("clk_b", "n_flop"), ("clk_c", "n_flop")]
+    # Both loops hand all of `src_q` on (#570).
+    assert into == [("clk_b", "multi_bit_n_flop"), ("clk_c", "multi_bit_n_flop")]
 
 
 def test_dynamic_select_is_followed_as_logic(fixtures_dir: Path) -> None:

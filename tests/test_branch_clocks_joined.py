@@ -99,7 +99,11 @@ def _compare(root: Path, text: str, sdc: str = "", defines: str = "X") -> dict[s
             assert "ifdef_compiles" not in real
             crossings |= _listed(real)
             resets |= _resets(real)
-    assert _listed(without) == crossings
+    # A real compile has no instance where all of them are alike; without defines it
+    # is told apart if another compile does (#687).
+    alike = {(driver, reader) for driver, reader, instance in crossings if instance == "*"}
+    listed = {(d, r, "*" if (d, r) in alike else instance) for d, r, instance in _listed(without)}
+    assert listed == crossings
     assert _resets(without) == resets
     return without
 

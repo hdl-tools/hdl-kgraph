@@ -168,13 +168,16 @@ from hdl_kgraph.graph.bits import (
 from hdl_kgraph.graph.branch_compiles import (
     Compile,
     Compiles,
+    Connection,
     Flows,
     NetFlow,
     Sources,
     branch_compiles,
+    driver_branches,
     moving_nets,
     upstream,
 )
+from hdl_kgraph.graph.branch_drivers import Drivers, Writer, is_target
 from hdl_kgraph.graph.const_expr import split_array_dims
 from hdl_kgraph.graph.elements import (
     UNSEEN_ATTRS,
@@ -206,6 +209,7 @@ from hdl_kgraph.names import (
     vhdl_name,
     vhdl_name_matches,
 )
+from hdl_kgraph.parser.positional import Branches
 from hdl_kgraph.schema import CONFIDENCE_RESOLVED, EdgeKind, Language, NodeKind
 
 if TYPE_CHECKING:
@@ -328,6 +332,8 @@ class CdcSuspect:
     cell: str | None = None
     #: The clock nets on both sides and the signal, as analysed (#639).
     roots: tuple[str, str, str] = ("", "", "")
+    #: The instance paths of the two processes, by id (#687).
+    paths: tuple[InstancePath | None, InstancePath | None] = (None, None)
 
 
 class _UnionFind:
@@ -751,6 +757,7 @@ def copies_of(
     proc_id: str,
     attrs: Mapping[str, Any],
     refs: Iterable[tuple[EdgeKind, str, str, float]],
+    skipped: bool = False,
 ) -> list[Copy]:
     """The whole-net copies one PROCESS records, resolved through its edges (#198).
 
@@ -764,10 +771,12 @@ def copies_of(
     following it could merge asynchronous clocks): a process inside an
     ``if``/``case`` generate construct (``attrs["cond_generate"]``) or inside
     an `` `ifdef `` alternative kept by both-branches mode
-    (``attrs["conditional"]``). Shared by the NetworkX and SQL paths.
+    (``attrs["conditional"]``), or with *skipped* every other one: those are only for
+    the compiles that have them (:meth:`Compile.copies`, #689). Shared by the NetworkX
+    and SQL paths.
     """
     raw = attrs.get("net_aliases")
-    if not raw or attrs.get("cond_generate") or attrs.get("conditional"):
+    if not raw or attrs.get("cond_generate") or bool(attrs.get("conditional")) is not skipped:
         return []
     drives: dict[str, list[tuple[str, float]]] = defaultdict(list)
     reads: dict[str, list[tuple[str, float]]] = defaultdict(list)
@@ -785,8 +794,9 @@ def copies_of(
     return out
 
 
-def assign_copies(g: nx.MultiDiGraph) -> list[Copy]:
-    """Every whole-net copy in *g* (#198); SQL twin ``storage.summaries._assign_copies``."""
+def assign_copies(g: nx.MultiDiGraph, skipped: bool = False) -> list[Copy]:
+    """Every whole-net copy in *g* (#198), or those in *skipped* `` `ifdef `` branches
+    (#689); SQL twin ``storage.summaries._assign_copies``."""
     out: list[Copy] = []
     for proc, data in g.nodes(data=True):
         if data["kind"] is not NodeKind.PROCESS or not data["attrs"].get("net_aliases"):
@@ -796,7 +806,7 @@ def assign_copies(g: nx.MultiDiGraph) -> list[Copy]:
             for _, v, d in g.out_edges(proc, data=True)
             if d["kind"] in (EdgeKind.DRIVES, EdgeKind.READS)
         ]
-        out.extend(copies_of(proc, data["attrs"], refs))
+        out.extend(copies_of(proc, data["attrs"], refs, skipped))
     return sorted(out)
 
 
@@ -1363,8 +1373,10 @@ SHARED_SCOPES = (NodeKind.PACKAGE, NodeKind.VHDL_PACKAGE, NodeKind.FILE)
 class GraphHierarchy:
     """:class:`Hierarchy` over a materialised graph."""
 
-    def __init__(self, g: nx.MultiDiGraph) -> None:
+    def __init__(self, g: nx.MultiDiGraph, present: Container[str] = ()) -> None:
         self._g = g
+        #: Instances in `` `ifdef `` branches that the compile analysed has (#689).
+        self._present = present
 
     def _collect(self, ids: Iterable[str], kind: EdgeKind, outgoing: bool) -> dict[str, list[str]]:
         out: dict[str, set[str]] = defaultdict(set)
@@ -1418,7 +1430,7 @@ class GraphHierarchy:
             if n in self._g
             and (
                 self._g.nodes[n]["attrs"].get("cond_generate")
-                or self._g.nodes[n]["attrs"].get("conditional")
+                or (n not in self._present and self._g.nodes[n]["attrs"].get("conditional"))
             )
         }
 
@@ -3197,14 +3209,14 @@ def clock_view(
     view = alias_view(
         taken.bindings(alias_bindings(g)),
         [(u, v) for u, v, _d in _edges(g, EdgeKind.CLOCKED_BY)],
-        lambda: GraphHierarchy(g),
-        assign_copies(g),
-        assign_gates(g),
-        lambda: [
+        lambda: GraphHierarchy(g, taken.present),
+        taken.copies(assign_copies(g), assign_copies(g, skipped=True)),
+        taken.driving(assign_gates(g)),
+        lambda: taken.driving(
             (u, v, d["confidence"])
             for u, v, d in _edges(g, EdgeKind.DRIVES)
             if g.nodes[u]["kind"] is NodeKind.PROCESS
-        ],
+        ),
         taken.bindings(select_bindings(g)),
         graph_sdc_paths(g, inactive),
         taken.expressions(expression_bindings(g)),
@@ -3219,7 +3231,7 @@ def clock_view(
             for u, v, d in _edges(g, EdgeKind.RESETS)
             if g.nodes[u]["kind"] is NodeKind.PROCESS and not d["attrs"].get("part")
         ],
-        apart=apart,
+        apart=[*apart, *taken.apart],
         looks=graph_looks(g),
     )
     view.join(taken.joined)
@@ -3292,6 +3304,7 @@ def graph_clock_bits(g: nx.MultiDiGraph, taken: Compile) -> ClockBits | None:
             v for u, v, _d in _edges(g, EdgeKind.DRIVES) if g.nodes[u]["kind"] is NodeKind.PROCESS
         ],
         lambda row: taken.has(row.inst, row.formal, row.net, row.expr),
+        taken.runs,
     )
 
 
@@ -3311,31 +3324,91 @@ def graph_compiles(g: nx.MultiDiGraph) -> Compiles:
         for formal in _formal_ports(g, inst, str(attrs.get("via_port", "")))
     ]
 
+    # Each is read once, and only if a choice asks for it.
+    bindings = functools.cache(lambda: alias_bindings(g))
+    selects = functools.cache(lambda: select_bindings(g))
+    expressions = functools.cache(lambda: expression_bindings(g))
+
+    @functools.cache
     def process_edges(kind: EdgeKind) -> list[tuple[str, str]]:
         return [(u, v) for u, v, _d in _edges(g, kind) if g.nodes[u]["kind"] is NodeKind.PROCESS]
 
     return branch_compiles(
         rows,
-        lambda formals: on_clock(
-            formals,
-            alias_bindings(g),
-            select_bindings(g),
-            expression_bindings(g),
+        lambda nets, behind=False: on_clock(
+            nets,
+            bindings(),
+            selects(),
+            expressions(),
             [(u, v) for u, v, _d in _edges(g, EdgeKind.CLOCKED_BY)],
             [(u, v) for u, v, _d in _edges(g, EdgeKind.RESETS)],
             process_edges(EdgeKind.READS),
             process_edges(EdgeKind.DRIVES),
+            behind,
         ),
         lambda: process_flows(
-            alias_bindings(g),
-            select_bindings(g),
-            expression_bindings(g),
+            bindings(),
+            selects(),
+            expressions(),
             graph_port_directions(g),
             process_edges(EdgeKind.CLOCKED_BY),
             process_edges(EdgeKind.READS),
             process_edges(EdgeKind.DRIVES),
         ),
+        _branch_drivers(g),
+        lambda: net_drivers(
+            bindings(),
+            selects(),
+            expressions(),
+            graph_port_directions(g),
+            functools.partial(_net_writers, g),
+            process_edges(EdgeKind.CLOCKED_BY),
+            [(u, v) for u, v, _d in _edges(g, EdgeKind.CLOCKED_BY, EdgeKind.RESETS)],
+            [*assign_copies(g), *assign_copies(g, skipped=True)],
+        ),
     )
+
+
+def _net_writers(g: nx.MultiDiGraph, net: str) -> list[Writer]:
+    """The processes that drive *net*, in the order of their ids (#689). SQL twin:
+    ``storage.summaries._net_writers``."""
+    procs = sorted(
+        {
+            u
+            for u, _v, d in g.in_edges(net, data=True)
+            if d["kind"] is EdgeKind.DRIVES and g.nodes[u]["kind"] is NodeKind.PROCESS
+        }
+    )
+    return [
+        (
+            proc,
+            g.nodes[proc]["attrs"],
+            [
+                (d["kind"], v, g.nodes[v]["name"], d["confidence"])
+                for _, v, d in g.out_edges(proc, data=True)
+                if d["kind"] in (EdgeKind.DRIVES, EdgeKind.READS)
+            ],
+        )
+        for proc in procs
+    ]
+
+
+def _branch_drivers(g: nx.MultiDiGraph) -> Iterator[tuple[Connection, list[Branches]]]:
+    """What drives the nets that a process or an instance in an `` `ifdef `` branch
+    drives, as :func:`~hdl_kgraph.graph.branch_compiles.branch_compiles` reads it
+    (#689). SQL twin: ``storage.summaries._branch_drivers``."""
+    kinds = (NodeKind.PROCESS, NodeKind.INSTANCE)
+    drives = [(u, v, d) for u, v, d in _edges(g, EdgeKind.DRIVES) if g.nodes[u]["kind"] in kinds]
+    around = {u: g.nodes[u]["attrs"].get("in_branches") for u, _v, _d in drives}
+    nets = {v for u, v, _d in drives if around[u]}
+    for node, net, data in drives:
+        text = data["attrs"].get("expr_text")
+        if net not in nets or not is_target(str(g.nodes[net]["name"]), text):
+            continue
+        port, ways = str(data["attrs"].get("via_port", "")), data["attrs"].get("branches")
+        is_inst = g.nodes[node]["kind"] is NodeKind.INSTANCE
+        for formal in _formal_ports(g, node, port) or [port] if is_inst else [""]:
+            yield (node, formal, net), driver_branches(around[node], ways)
 
 
 def graph_port_directions(g: nx.MultiDiGraph) -> dict[str, str]:
@@ -3356,9 +3429,11 @@ def on_clock(
     resets: Iterable[tuple[str, str]],
     reads: Iterable[tuple[str, str]],
     drives: Iterable[tuple[str, str]],
+    behind: bool = False,
 ) -> set[str]:
-    """Those of the ports *formals* that a clock or a reset comes through, as a
-    net, an element or an expression, and through any logic (#639)."""
+    """Those of the ports and nets *formals* that a clock or a reset comes through, as a
+    net, an element or an expression, and through any logic (#639); with *behind* those
+    that a clock goes on to that way (#689)."""
     uf = alias_uf((formal, actual) for _inst, formal, actual, _conf in bindings)
     reads, drives = list(reads), list(drives)
     links = [(f, a, outward) for _i, f, a, _c, outward in selects]
@@ -3369,8 +3444,38 @@ def on_clock(
         drives.append((f"{LINK_SEP}{at}", dst))
     clocked = list(clocked)
     targets = [net for _src, net in (*clocked, *resets)]
+    if behind:
+        reads, drives, targets = drives, reads, [net for _src, net in clocked]
     found = upstream(targets, uf.find, {src for src, _net in clocked}, reads, drives)
     return {formal for formal in formals if uf.find(formal) in found}
+
+
+def net_drivers(
+    bindings: Iterable[Binding],
+    selects: Iterable[SelectBinding],
+    expressions: Iterable[PortExpression],
+    directions: Mapping[str, str],
+    writers: Callable[[str], list[Writer]],
+    clocked: Iterable[tuple[str, str]],
+    pins: Iterable[tuple[str, str]],
+    copies: Iterable[Copy],
+) -> Drivers:
+    """:class:`~hdl_kgraph.graph.branch_drivers.Drivers` of a design (#689): *clocked*
+    are the CLOCKED_BY edges of its processes, *pins* all such edges and the RESETS
+    edges. Shared by both builders."""
+    clocked = list(clocked)
+    links = [(f, a, outward) for _i, f, a, _c, outward in selects]
+    links += [(e.formal, net, e.outward) for e in expressions for net, _c in (*e.nets, *e.index)]
+    return Drivers(
+        bindings,
+        links,
+        directions,
+        functools.cache(writers),
+        {proc for proc, _net in clocked},
+        {net for _src, net in pins},
+        {net for _proc, net in clocked},
+        [(lhs, rhs) for _p, lhs, rhs, _c in copies],
+    )
 
 
 def _binding_flows(
@@ -3425,12 +3530,13 @@ def net_flow(
     (#639); *directions* are those of the ports by id."""
     flows: list[tuple[tuple[str, str, str] | None, str, str]] = []
     flows += _binding_flows(bindings, directions)
-    flows += [(None, rhs, lhs) for _p, lhs, rhs, _c in copies]
+    flows += [((p, "", lhs), rhs, lhs) for p, lhs, rhs, _c in copies]
     fed = {dst for _connection, _src, dst in flows}
     # What follows takes a clock on, but is no net with it.
     flows += _link_flows(selects, expressions)
-    flows += [(None, term, lhs) for _p, lhs, terms, _c in gates for term in terms]
-    return NetFlow(moving_nets(compiles, flows), fed, elaboration_tops(hierarchy))
+    flows += [((p, "", lhs), term, lhs) for p, lhs, terms, _c in gates for term in terms]
+    moving = moving_nets(compiles, flows)
+    return NetFlow(moving, fed, elaboration_tops(hierarchy), compiles.driven)
 
 
 def shape_instance_contexts(
@@ -4100,6 +4206,22 @@ def register_cell(leaf: str) -> re.Match[str] | None:
     return _REGISTER_CELL_RE.match(leaf)
 
 
+def names_register_pin(leaf: str) -> bool:
+    """Whether the last step *leaf* of the path of an object that names a register is
+    its pin (``D``, ``[dD]``), not its cell (``a_q_reg``, ``a*``, #705): no pin is
+    as long as the ``x_reg`` of a cell."""
+    return register_cell(leaf) is None and bool(register_pin_name(leaf))
+
+
+def register_of_vector(match: re.Match[str]) -> bool:
+    """Whether a :func:`register_cell` *match* names flops of vectors only: with Design
+    Compiler's bits, and with an index behind a glob, as a one-bit register that
+    ``*_reg[0]`` or ``*_reg[*]`` would name has no index (#705)."""
+    indexed = match.end() > match.end("reg")
+    glob = any(ch in without_indexes(match["stem"]) for ch in "*?[")
+    return bool(match["dc"]) or (indexed and glob)
+
+
 def register_any_case(match: re.Match[str]) -> bool:
     """Whether the :func:`register_cell` *match* spells its ``_reg`` suffix
     in another case (``N_REG``): the cell of a VHDL signal named in any case
@@ -4120,20 +4242,28 @@ def register_net(query: str, pattern: str, role: str, sep: str = "/") -> str | N
     passes a net, not a cell, so a ``-through`` names a register by its output
     pin only. The roles of :data:`REGISTER_OUTPUT_ROLES` (a
     ``set_case_analysis`` or clock object, #403) read their pins the same way."""
-    pins = REGISTER_PINS.get(role, REGISTER_OUTPUT_ROLES.get(role))
-    if pins is None or query not in ("cells", "pins"):
-        return None
-    if query == "cells" and role not in ("from", "to"):
-        return None  # a -through, case analysis or clock names a pin (#403)
-    parts = split_sdc_path(pattern, sep)
-    if query == "pins":
-        if len(parts) < 2 or register_pin_name(parts[-1]) not in pins:
-            return None
-        parts = parts[:-1]
-    match = register_cell(parts[-1])
+    parts = register_cell_path(query, pattern, role, sep)
+    match = register_cell(parts[-1]) if parts else None
     if match is None:
         return None
     return "/".join([*parts[:-1], match["stem"]])
+
+
+def register_cell_path(query: str, pattern: str, role: str, sep: str = "/") -> list[str]:
+    """The path *pattern* down to the cell that would be a register's in an object of
+    *query* and *role*, less its pin; ``[]`` where such an object names none
+    (:func:`register_net`)."""
+    pins = REGISTER_PINS.get(role, REGISTER_OUTPUT_ROLES.get(role))
+    if pins is None or query not in ("cells", "pins"):
+        return []
+    if query == "cells" and role not in ("from", "to"):
+        return []  # a -through, case analysis or clock names a pin (#403)
+    parts = split_sdc_path(pattern, sep)
+    if query == "pins":
+        if len(parts) < 2 or register_pin_name(parts[-1]) not in pins:
+            return []
+        parts = parts[:-1]
+    return parts
 
 
 #: The register pins a net-tying ``set_case_analysis`` object (#403) may
@@ -4296,7 +4426,8 @@ def register_pin(pattern: str, sep: str = "/") -> str:
     parts = split_sdc_path(pattern, sep)
     if len(parts) >= 2:
         leaf = parts[-1]
-        return "" if register_cell(leaf) is not None else register_pin_name(leaf) or leaf
+        cell = register_cell(leaf) is not None or any(ch in leaf for ch in "*?[")
+        return register_pin_name(leaf) or ("" if cell else leaf)
     # Non-default separator (e.g. `u_top|u_sync|q_reg|D` from [sdc]): split
     # at the rightmost non-identifier, non-bracket character.
     for i in range(len(pattern) - 1, 0, -1):
@@ -4323,8 +4454,8 @@ def object_path(query: str, pattern: str) -> list[str]:
         return pattern.split("/")[:-2]
     if query == REGISTER_QUERY:
         parts = pattern.split("/")
-        if register_cell(parts[-1]) is None:
-            parts = parts[:-1]  # a pin
+        if names_register_pin(parts[-1]):
+            parts = parts[:-1]
         return parts[:-1]
     return []
 
@@ -4369,7 +4500,7 @@ def quartus_register_path(query: str, pattern: str) -> list[str]:
     if query != REGISTER_QUERY:
         return []
     parts = split_sdc_path(pattern)
-    cell = -1 if register_cell(parts[-1]) is not None else -2
+    cell = -2 if names_register_pin(parts[-1]) else -1
     path = parts[:cell]
     head = "/".join(path)
     return path if head and pattern.startswith(head) and ":" in pattern[len(head) :] else []
@@ -4969,9 +5100,7 @@ def _every_element_step(query: str, pattern: str) -> bool:
     an instance folded into the name (``m_u[*]_a_q``, #530)."""
     parts = split_sdc_path(pattern)
     tail = 1
-    if query == BLACK_BOX_CELL_QUERY or (
-        query == REGISTER_QUERY and register_cell(parts[-1]) is None
-    ):
+    if query == BLACK_BOX_CELL_QUERY or (query == REGISTER_QUERY and names_register_pin(parts[-1])):
         tail = 2  # a pin: ``u_arr[*]/q_reg/D``, ``g1.u/u_bb[*]/A``
     steps = [*parts[:-tail], *map(drop_bit_select, parts[-tail:])]
     return any("[*]" in part or "(*)" in part for part in steps)
@@ -5003,10 +5132,10 @@ def register_via_pattern(
     parts = split_sdc_path(pattern)
     if query != REGISTER_QUERY:
         return "/".join([*names, parts[-1]])
-    if register_cell(parts[-1]) is not None:
-        cell = parts[-1]
-    elif len(parts) >= 2:
+    if len(parts) >= 2 and names_register_pin(parts[-1]):
         cell = "/".join(parts[-2:])
+    elif len(parts) >= 2 or register_cell(parts[-1]) is not None:
+        cell = parts[-1]
     else:
         cell = "r_reg"
     return "/".join([*names, cell])
@@ -5382,7 +5511,7 @@ class SdcObjects(_SdcChains):
             chains: list[InstancePath] = []
             for inst in h.instances_of([unit]).get(unit, []):
                 self._up((inst,), MAX_CONTEXT_DEPTH, chains)
-            n = 2 if query == REGISTER_QUERY and register_cell(parts[-1]) is None else 1
+            n = 2 if query == REGISTER_QUERY and names_register_pin(parts[-1]) else 1
             leaf = parts[-n:]
             if len(parts) - n < len(path):  # a flattened name: one net it stands for
                 name = self._name_of(target)
@@ -7120,8 +7249,8 @@ def object_start(attrs: Mapping[str, Any]) -> ObjectStart | None:
     if query in (BLOCK_NET_QUERY, BLOCK_REGISTER_QUERY):
         return ObjectStart()  # its blocks are those of a top-level unit, with a glob too
     parts = split_sdc_path(pattern)
-    if query == REGISTER_QUERY and register_cell(parts[-1]) is None:
-        parts = parts[:-1]  # the register's pin
+    if query == REGISTER_QUERY and names_register_pin(parts[-1]):
+        parts = parts[:-1]
     if query == "cells" or len(parts) == 1:
         return ObjectStart(path=False)
     if starts_with_glob(pattern):
@@ -8307,6 +8436,9 @@ def _pins_fed_through(
 OptionState = tuple[int, list[tuple[str, str]], int, list[tuple[str, str]]]
 
 
+_NO_NETS: Mapping[str, Container[str]] = MappingProxyType({})
+
+
 @dataclass(frozen=True)
 class JointFalsePath:
     """A ``set_false_path`` whose objects span several options and include a
@@ -8395,7 +8527,7 @@ class JointFalsePath:
             state, hits = self._option_state(i, ends)
             if state == NO_MATCH:
                 return None
-            some = {pattern for held, pattern in self.bits if held == role}
+            some = {pattern: nets for (held, pattern), nets in self.bits.items() if held == role}
             out.append(
                 (state, hits, *(self._option_state(i, ends, some) if some else (state, hits)))
             )
@@ -8453,12 +8585,13 @@ class JointFalsePath:
         return best, hits
 
     def _option_state(
-        self, i: int, ends: CrossingEnds, without: Container[str] = ()
+        self, i: int, ends: CrossingEnds, without: Mapping[str, Container[str]] = _NO_NETS
     ) -> tuple[int, list[tuple[str, str]]]:
         """``(state, hits)`` of the *i*-th option for the crossing with *ends*:
         :data:`MATCH` / :data:`UNDECIDED` / :data:`NO_MATCH`, and the ``(role,
-        pattern)`` of its objects that match or may. The objects *without* are
-        left out."""
+        pattern)`` of its objects that match or may. The nets that a pattern in
+        *without* has there are left out: one glob may name some bits of a net and
+        the whole of another (#705)."""
         role, objs = self.options[i]
         insts = self.instances[i] if self.instances else ()
         clock = _clock_end(role, ends)
@@ -8469,7 +8602,9 @@ class JointFalsePath:
         nets = [
             (p, roots)
             for p, roots, is_clock in objs
-            if not is_clock and not (role == "to" and p in skip) and p not in without
+            if not is_clock
+            and not (role == "to" and p in skip)
+            and not any(root in without.get(p, ()) for root in roots)
         ]
         on_net = [(p, r) for p, r in nets if p in self.on_net]
         nets = [(p, r) for p, r in nets if p not in self.on_net]
@@ -8482,7 +8617,11 @@ class JointFalsePath:
         if any(ends.net in roots for _p, roots in on_net):
             best = MATCH
         # The paths that pass a hierarchical pin (#429, #515).
-        passed = [(p, pin) for r, p, pin in self.pin_paths if r == role and p not in without]
+        passed = [
+            (p, pin)
+            for r, p, pin in self.pin_paths
+            if r == role and pin.root not in without.get(p, ())
+        ]
         state_at = self._pins_state(role, passed, ends, nets)
         best = max(best, state_at)
         # An instance stands for the flops under it (#329).
@@ -12313,7 +12452,7 @@ def clock_domains(g: nx.MultiDiGraph, view: AliasView | None = None) -> list[Clo
     )
 
 
-def reset_view(g: nx.MultiDiGraph) -> AliasView:
+def reset_view(g: nx.MultiDiGraph, taken: Compile | None = None) -> AliasView:
     """:func:`alias_view` with the RESETS targets as roots (#201).
 
     The same machinery as :func:`clock_view`: collapse detection (#176), the
@@ -12321,9 +12460,11 @@ def reset_view(g: nx.MultiDiGraph) -> AliasView:
     whole-net assigns that lie on a *reset* path (#198), with the same
     ``if``/``case`` generate and `` `ifdef `` exclusions. Clock and reset
     aliasing are separate views: a copy on a reset path never merges clocks.
+    *taken* is as for :func:`clock_view`.
     """
+    taken = taken or graph_compiles(g).default
     return alias_view(
-        graph_compiles(g).default.bindings(alias_bindings(g)),
+        taken.bindings(alias_bindings(g)),
         [(u, v) for u, v, _d in _edges(g, EdgeKind.RESETS)],
         lambda: GraphHierarchy(g),
         assign_copies(g),
@@ -13269,6 +13410,7 @@ def timed_launchers(
     resets: Container[tuple[str, str]],
     launchers_of: Callable[[str], Mapping[str, Mapping[str, int]] | None],
     undecided: set[str],
+    bits: BitReach | None = None,
 ) -> tuple[list[Crossing], dict[_Key, list[str]]]:
     """*crossings* with, for one whose launching register the false paths of
     *safe* waive while another of the same clock still reaches it, that other
@@ -13282,7 +13424,9 @@ def timed_launchers(
     and :func:`sdc_verdict` waives it), else the nearest of the rest launches
     it, at that path's confidence. The registers are those the bridge carries
     (:func:`bridged_launchers`) and the assignment facts do not refute
-    (*launchers_of*, the cone walk of ``synchronizers.refine_crossings``).
+    (*launchers_of*, the cone walk of ``synchronizers.refine_crossings``), and
+    where *bits* knows them only those that write a bit the reader takes (#722):
+    ``a0`` in ``w[0]`` does not take the place of a waived ``a1`` in ``w[1]``.
     *undecided* collects the false paths the graph cannot match, as in
     :meth:`FalsePaths.waives`. Shared by both builders, before the crossings
     are classified."""
@@ -13307,6 +13451,12 @@ def timed_launchers(
                 }
             reach[net] = bridged
         regs = reach[net].get(root, {})
+        if regs.keys() - {driver} and bits is not None:
+            # As `refine_crossings` read them, when it chose *driver*.
+            held = bits.reached(proc, net, data=True)
+            if held is not None:
+                near = held.get(root, {})
+                regs = {reg: at for reg, at in regs.items() if reg in near}
         waived: set[str] = set()
         if regs.keys() - {driver}:
             for reg in sorted(regs.keys() | {driver}):
@@ -13342,6 +13492,7 @@ def waived_by_ports(
     resets: Container[tuple[str, str]],
     launchers_of: Callable[[str], Mapping[str, Mapping[str, int]] | None],
     async_groups: str,
+    bits: BitReach | None = None,
 ) -> list[str]:
     """The nets of the *waived* crossings (each with whether it counts as
     unsynchronized) that *safe*, the declarations without the sub-module
@@ -13351,7 +13502,7 @@ def waived_by_ports(
     :func:`timed_launchers` finds it. Shared by both builders."""
     rows = list(waived)
     again, _taken = timed_launchers(
-        index, [crossing for crossing, _unsync in rows], safe, resets, launchers_of, set()
+        index, [crossing for crossing, _unsync in rows], safe, resets, launchers_of, set(), bits
     )
     out: list[str] = []
     for (net, driver, root, proc, reader_root, _conf), (_crossing, unsynchronized) in zip(
@@ -14733,7 +14884,9 @@ def cdc_report(
     )
     undecided = UnsettledPaths()
     cones = synchronizers.launch_cones(index, facts, base_id)
-    crossings, waived = timed_launchers(index, crossings, safe, resets, cones, undecided)
+    crossings, waived = timed_launchers(
+        index, crossings, safe, resets, cones, undecided, found.bits
+    )
     sites = CrossingSites(view, qual_of, name_of, tops)
     generated = graph_generated_objects(sdc, black_box)
     declared = sdc_same_clock(
@@ -14905,13 +15058,16 @@ def cdc_report(
                 ),
                 cell=cell,
                 roots=(root, reader_root, sig),
+                paths=(ctx_path(driver), ctx_path(proc)),
             )
         )
     path_misses += idle_through_misses(index, constraints, safe.paths.idle_through())
     generated_miss = graph_generated_misses(sdc, view, sources, inactive)
     readings = flat_ambiguous_readings([*constraints, *graph_clock_rows(sdc)])
     by_ports = (
-        waived_by_ports(index, all_waived, sub_safe, resets, cones, async_groups) if mixed else []
+        waived_by_ports(index, all_waived, sub_safe, resets, cones, async_groups, found.bits)
+        if mixed
+        else []
     )
     index.unmatched = unmatched_names(
         static,

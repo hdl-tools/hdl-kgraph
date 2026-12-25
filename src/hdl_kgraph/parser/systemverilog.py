@@ -1143,7 +1143,7 @@ class _Walker(_WalkerBase[_Scope]):
             self._add_scope(ts_node, attrs)
             if attrs.get("blocks") and kind is NodeKind.SIGNAL:
                 attrs["branch_only"] = self._branches_in_block(ts_node) or None
-            elif attrs.get("blocks"):
+            elif attrs.get("blocks") or kind in (NodeKind.PROCESS, NodeKind.INSTANCE):  # #689
                 attrs["in_branches"] = self._own_branches(ts_node, self.scope.branches) or None
         node = Node(
             id=node_id,
@@ -3950,6 +3950,8 @@ class _Walker(_WalkerBase[_Scope]):
         outer = self._branches(hier)
         own = [own_branches(outer, self._branches(self._behind_attributes(c))) for c in named]
         branched = any(map(is_skipped, own))
+        if any(self._child(child, ".*") is not None for child in named):
+            branched = any(own)  # the `.*` connects what the other compile does not (#720)
         for child, here in zip(named, own, strict=True):
             if self._child(child, ".*") is not None:
                 attrs = {

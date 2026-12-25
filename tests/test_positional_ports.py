@@ -137,15 +137,14 @@ def test_branches_with_different_ports(tmp_path: Path, fixtures_dir: Path) -> No
     assert _bindings(compiled) == selected
 
 
-def test_named_and_wildcard_connections_are_unchanged(tmp_path: Path, fixtures_dir: Path) -> None:
+def test_named_and_wildcard_connections(tmp_path: Path, fixtures_dir: Path) -> None:
+    """The `.*` leaves out `d` and `q`, which the instance connects by name (#720)."""
     graph = _build(tmp_path, fixtures_dir, "named.sv")
     assert sorted(_bindings(graph)) == _RIGHT
     assert sorted(_bindings(graph, "u_star")) == [
         ("clk", ".*", 1.0),
-        ("d", ".*", 1.0),
         ("d", "a_q", 1.0),
         ("q", "", 1.0),
-        ("q", ".*", 1.0),
         ("scan_en", ".*", 1.0),
     ]
     assert _crossings(graph) == _CROSSING

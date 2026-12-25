@@ -243,6 +243,7 @@ def clock_bits(
     parts: Iterable[tuple[str, str]],
     drives: Callable[[], Iterable[str]],
     has: Callable[[PortRow], bool] = lambda row: True,
+    runs: Callable[[str, str], bool | None] = lambda proc, net: None,
 ) -> ClockBits | None:
     """The bits that are clocks (see the module), or ``None`` when every clock
     pin of the design takes a whole net.
@@ -250,7 +251,8 @@ def clock_bits(
     *clocked* are the CLOCKED_BY ``(node, net)`` edges, *pairs* the ``(port, net)``
     connections of whole nets, *parts* those of parts of nets and expressions,
     *drives* the nets some process drives. *has* tells whether the compile analysed
-    has a connection (#639). Shared by the NetworkX and SQL paths."""
+    has a connection (#639), *runs* whether it has a process that drives a net in an
+    `` `ifdef `` branch, None if that is no choice (#689). Shared by the NetworkX and SQL paths."""
     clocked = sorted(set(clocked))
     pairs = list(pairs)
     pinned = facts.pinned()
@@ -263,7 +265,7 @@ def clock_bits(
             for attrs, refs in facts.assigns().values()
         ):
             return None
-    return _Walk(facts, clocked, pairs, pinned, drives, has).run()
+    return _Walk(facts, clocked, pairs, pinned, drives, has, runs).run()
 
 
 def _groups(pairs: Iterable[tuple[str, str]]) -> Callable[[str], str]:
@@ -292,6 +294,7 @@ class _Walk(Shapes):
         pinned: dict[str, dict[str, Any]],
         drives: Callable[[], Iterable[str]],
         has: Callable[[PortRow], bool],
+        runs: Callable[[str, str], bool | None],
     ) -> None:
         super().__init__(facts.design, facts.names)
         self._facts = facts
@@ -304,7 +307,7 @@ class _Walk(Shapes):
         self._ports: dict[str, list[tuple[str, _Use]]] = defaultdict(list)  # that drive a net
         self._read_ports(has)
         self._assigns: dict[str, list[_Assign]] = defaultdict(list)  # that drive a net
-        self._read_assigns()
+        self._read_assigns(runs)
         self._inst_loops = facts.attrs({use.inst for uses in self._uses.values() for use in uses})
         self._found: dict[Bit, list[_Source]] = {}
         self._envs: dict[Any, list[dict[str, int]] | None] = {}
@@ -345,7 +348,7 @@ class _Walk(Shapes):
                     self._ports[net].append((formal, use))
                 self._uses.setdefault(formal, [])
 
-    def _read_assigns(self) -> None:
+    def _read_assigns(self, runs: Callable[[str, str], bool | None]) -> None:
         for proc, (attrs, refs) in sorted(self._facts.assigns().items()):
             ends: dict[EdgeKind, dict[str, tuple[str, float]]] = {
                 EdgeKind.DRIVES: {},
@@ -360,8 +363,6 @@ class _Walk(Shapes):
             for kind, name in several:
                 del ends[kind][name]
             loops: dict[str, Any] = attrs.get("loops") or {}
-            maybe = bool(attrs.get("conditional") or attrs.get("cond_generate"))
-            only_loops = bool(loops) and not (attrs.get("conditional") or loops.get("others"))
             exprs: list[tuple[NetExpr, NetExpr]] = [
                 (("net", str(lhs), ""), ("net", str(rhs), ""))
                 for lhs, rhs in attrs.get("net_aliases") or ()
@@ -374,6 +375,13 @@ class _Walk(Shapes):
             for left, right in exprs:
                 if self._is_plain(left, right, ends[EdgeKind.DRIVES]):
                     continue
+                driven = [ends[EdgeKind.DRIVES].get(name) for name, _select in nets_in(left)]
+                ran = {runs(proc, held[0]) for held in driven if held}
+                if False in ran:
+                    continue
+                skipped = attrs.get("conditional") and ran != {True}
+                maybe = bool(skipped or attrs.get("cond_generate"))
+                only_loops = bool(loops) and not (skipped or loops.get("others"))
                 made = _Assign(
                     proc,
                     left,

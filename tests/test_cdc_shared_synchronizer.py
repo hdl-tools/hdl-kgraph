@@ -455,7 +455,9 @@ def test_on_a_bit_of_a_clock_vector(tmp_path: Path, right: str) -> None:
     data = "logic a; always_ff @(posedge ck[0]) begin v <= {d, e}; a <= d; end"
     wrong = "sync u2(.ck(ck[1]), .d(a & e), .q(y));"
     rows = _crossing(tmp_path, f"{data}\n  {right}\n  {wrong}")
-    assert [verdict for verdict, _i in rows] == [_BEFORE, "n_flop"]
+    # `u1` takes one bit in the last case, both bits of `v` in the others (#570).
+    kind = "n_flop" if ".d(a)" in right else "multi_bit_n_flop"
+    assert [verdict for verdict, _i in rows] == [_BEFORE, kind]
     assert rows[0][1] == ["top.u2"]
     assert all("u1" in path for path in rows[1][1])
 

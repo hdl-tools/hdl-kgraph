@@ -369,7 +369,10 @@ def test_sql_copies_and_aliases_match_the_graph(
     g, _f, _m = SqliteStore(db).load()
     conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
     try:
-        assert _assign_copies(conn) == clocks.assign_copies(g)
+        assert _assign_copies(conn) == (
+            clocks.assign_copies(g),
+            clocks.assign_copies(g, skipped=True),
+        )
         assert clocks.assign_copies(g)
         backed = clocks.graph_sdc_backed_clocks(g)
         assert backed
