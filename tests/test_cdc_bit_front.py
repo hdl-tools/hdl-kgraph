@@ -1,7 +1,7 @@
 """What stands in front of a synchronizer, for the bit that it takes (#751).
 
 ``sy u (cb, w[0], q)`` is judged by what makes ``w[0]``: another bit of ``w`` may be on any
-clock or behind logic.
+clock or behind logic. A bus of which one bit crosses is no bus (#752).
 """
 
 from __future__ import annotations
@@ -34,9 +34,12 @@ _OTHER = {
 
 def _verdicts(root: Path, body: str, other: str = "cb", update: bool = False) -> list[str]:
     """The kind of each synchronizer that is found, or why there is none."""
-    (root / "top.sv").write_text(
-        f"{_SY}  always_ff @(posedge ca) w[0] <= d[0];\n  {_OTHER[other]}\n  {body}\nendmodule\n"
-    )
+    text = f"  always_ff @(posedge ca) w[0] <= d[0];\n  {_OTHER[other]}\n  {body}\nendmodule\n"
+    return _build(root, _SY + text, update)
+
+
+def _build(root: Path, text: str, update: bool = False) -> list[str]:
+    (root / "top.sv").write_text(text)
     (run_update if update else run_build)(root)
     store = SqliteStore(default_db_path(root))
     graph, _files, _meta = store.load()
@@ -59,8 +62,9 @@ def _verdicts(root: Path, body: str, other: str = "cb", update: bool = False) ->
         "assign t[0] = w[0]; assign t[1] = w[1] ^ w[0]; sy u (cb, t[0], q[0]);",
         "assign t[1:0] = {w[0], w[1]}; sy u (cb, t[1], q[0]);",
         "always_comb begin t[0] = w[0]; t[1] = w[1]; end sy u (cb, t[0], q[0]);",
-        "assign t[0] = w[0]; assign t[1] = t[0]; assign t[2] = t[1] ^ d[3]; "
-        "sy u (cb, t[1], q[0]);",
+        "assign t[0] = w[0]; assign t[1] = t[0]; assign t[2] = t[1] ^ d[3]; sy u (cb, t[1], q[0]);",
+        "logic m; assign t[0] = w[0]; assign t[1] = w[1]; "
+        "always_ff @(posedge cb) begin m <= t[0]; q[0] <= m; end",
     ],
 )
 def test_another_bit_is_not_in_front(tmp_path: Path, body: str, other: str) -> None:
@@ -85,6 +89,59 @@ def test_another_bit_is_not_in_front(tmp_path: Path, body: str, other: str) -> N
 def test_logic_in_front_of_the_bit(tmp_path: Path, body: str, other: str) -> None:
     found = _verdicts(tmp_path, body, other)
     assert found and set(found) == {"logic_before_sync"}
+
+
+_BUS = """module sy (input logic c, d, output logic q);
+  logic m;
+  always_ff @(posedge c) begin m <= d; q <= m; end
+endmodule
+module rx (input logic c, input logic [1:0] v, output logic q);
+  logic s;
+  always_ff @(posedge c) begin s <= v[0]; q <= s; end
+endmodule
+module two (input logic c, input logic [1:0] v, output logic q);
+  logic [1:0] m, s;
+  always_ff @(posedge c) begin m <= v; s <= m; end
+  assign q = s[0];
+endmodule
+module top (input logic ca, cb, input logic [3:0] d, output logic [1:0] q);
+  parameter W = 1;
+  logic [3:0] w;
+  logic t, m;
+  logic [1:0] x, y, z;
+  logic [1:0][1:0] n;
+  always_ff @(posedge ca) w <= d;
+  always_ff @(posedge ca) n <= d;
+"""
+_T = " always_ff @(posedge cb) begin m <= t; q[0] <= m; end"
+
+
+@pytest.mark.parametrize(
+    ("body", "kind"),
+    [
+        ("assign t = w[1];" + _T, "n_flop"),
+        ("assign t = w[1:1];" + _T, "n_flop"),
+        ("assign x = w[2:1]; assign t = x[0];" + _T, "n_flop"),
+        ("assign t = n[1][0];" + _T, "n_flop"),
+        ("always_ff @(posedge cb) begin m <= x[0]; q[0] <= m; end assign x = w[3:2];", "n_flop"),
+        ("rx u (cb, w[2:1], q[0]);", "n_flop"),
+        ("rx u (cb, {w[2], w[0]}, q[0]);", "n_flop"),
+        ("rx u0 (cb, w[2:1], q[0]); sy u1 (cb, w[1], q[1]);", "n_flop"),
+        ("rx u0 (cb, w[2:1], q[0]); sy u1 (cb, w[2], q[1]);", "multi_bit_n_flop"),
+        ("rx u0 (cb, w[2:1], q[0]); rx u1 (cb, w[3:2], q[1]);", "multi_bit_n_flop"),
+        ("two u (cb, w[2:1], q[0]);", "multi_bit_n_flop"),
+        ("two u (cb, {w[1], w[1]}, q[0]);", "n_flop"),
+        ("sy u [1:0] (cb, w[2:1], q);", "multi_bit_n_flop"),
+        ("sy u [1:0] (cb, w[1], q);", "n_flop"),
+        ("assign x = w[2:1]; always_ff @(posedge cb) begin y <= x; z <= y; end "
+         "assign q = z;", "multi_bit_n_flop"),
+        ("sy u (cb, w[d[1:0]], q[0]);", "logic_before_sync"),
+    ],
+)  # fmt: skip
+def test_one_bit_of_a_bus(tmp_path: Path, body: str, kind: str) -> None:
+    """``rx`` takes ``v[0]`` only, so of ``w[2:1]`` one bit crosses (#752)."""
+    found = _build(tmp_path, f"{_BUS}  {body}\nendmodule\n")
+    assert found and set(found) == {kind}
 
 
 def test_two_bits_that_cross_are_a_bus(tmp_path: Path) -> None:

@@ -1579,7 +1579,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   lead to one plain packed vector or one-bit type, a parameter that instances
   give different values, that is overridden by position where an `` `ifdef ``
   branch holds a parameter or an override, or anywhere by `defparam`, a VHDL
-  process as a reader, or a black box on the net.
+  process as a reader, or a black box on the net. One bit that comes through a part
+  select, a copy or a port with [known places](#vector-bits) is one bit, too (#752): `assign
+  t = w[1:1];`, or `rx u (cb, w[2:1], r);` where `rx` reads `v[0]` only.
   A hierarchical reference (`u.q[2]`, `bus.q[2]`, `$root.top.q[2]`, a VHDL
   external name) [can be a crossing of its own](#hierarchical-names), and it
   counts here, too: every net it can mean by its name, wherever the reference stands

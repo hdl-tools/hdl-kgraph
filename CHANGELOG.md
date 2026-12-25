@@ -36,6 +36,11 @@ the major version, and schema changes ship with a migration.
   makes `w[1]`, or with one `assign` per bit in front of it. Now it is `n_flop`. Logic in front of
   `w[0]` itself still counts. No schema or IR version change.
 
+- **One bit that crosses through a part select is no bus (#752). Fewer false alarms.** `assign t =
+  w[1:1];` in front of two flops, and `rx u (cb, w[2:1], r);` where `rx` synchronizes `v[0]` only,
+  were `multi_bit_n_flop`, and so was another read of the same bit. Now they are `n_flop`. Two
+  bits that cross are still a bus. No schema or IR version change.
+
 - **A type parameter has its position among the parameters (#586). Fewer false alarms.** With
   `#(parameter type T = logic, parameter int K = 0)`, `el #(logic, 3)` set `K` to `logic` and `3` to
   nothing. `T` is a PARAMETER node now, with `is_type`, and `K` is 3. The same goes for parameters

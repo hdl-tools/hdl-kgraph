@@ -8,6 +8,9 @@ cycles, and the bus can be read torn. :class:`BusBits` puts the crossings into o
 together: it follows what each reads back to the registers
 (:meth:`~hdl_kgraph.graph.bit_reach.BitReach.launched`) and compares the bits.
 
+The other way round, a register of several bits of which one gets across is no bus
+(:meth:`BusBits.one_bit`, #752), whatever copies, ports and part selects are on the way.
+
 One bit that is read several times is one bit, also where its index has no known value
 (``q[ID]``). Other bits that are not known, as in a loop without known bounds, count as
 several.
@@ -46,7 +49,17 @@ class BusBits:
             self._several[asked] = self._compare(*asked)
         return self._several[asked]
 
-    def _compare(self, register: str, launch: str, capture: str) -> bool:
+    def one_bit(self, register: str, launch: str, capture: str) -> bool:
+        """Whether one bit of the net *register*, and it is known which, gets from the
+        clock *launch* into *capture* (#752)."""
+        parts = {bits.part for bits in self._bits_of(register, launch, capture)}
+        boxes = {self._reach.box(part) for part in parts}
+        box = next(iter(boxes)) if len(boxes) == 1 else None
+        if box is None or (len(parts) > 1 and not self._reach.is_even(register)):
+            return False
+        return all(low == high for low, high in box) and not self._reach.is_shared_out(register)
+
+    def _bits_of(self, register: str, launch: str, capture: str) -> set[Launched]:
         key = launch, capture
         if key not in self._taken:
             taken: dict[str, set[Launched]] = defaultdict(set)
@@ -54,7 +67,10 @@ class BusBits:
                 for bits in self._reach.launched(proc, net, launch):
                     taken[bits.net].add(bits)
             self._taken[key] = taken
-        found = self._taken[key].get(register, set())
+        return self._taken[key].get(register, set())
+
+    def _compare(self, register: str, launch: str, capture: str) -> bool:
+        found = self._bits_of(register, launch, capture)
         parts = {bits.part for bits in found}
         elements = {bits.element for bits in found}
         if len(parts) == len(elements) == 1 and "" not in elements:

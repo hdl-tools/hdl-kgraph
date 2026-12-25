@@ -1715,7 +1715,7 @@ class _Classifier:
                 wide.append((net, driver))
         self._linked = part_wide
         if part_wide or any(
-            self.gray(net, driver) is None and not self._one_bit(net, capture)
+            self.gray(net, driver) is None and not self._one_bit(net, launch, capture)
             for net, driver in wide
         ):
             return dataclasses.replace(sync, kind="multi_bit_n_flop")
@@ -1840,7 +1840,8 @@ class _Classifier:
                 return Synchronizer("n_flop", stages, conf, "structure")
             gray = self.gray(sig, driver)
             if gray is None:
-                kind = "n_flop" if self._one_bit(src, capture) else "multi_bit_n_flop"
+                one = self._one_bit(src, launch, capture)
+                kind = "n_flop" if one else "multi_bit_n_flop"
                 return Synchronizer(kind, stages, conf, "structure")
             evidence, gconf = gray
             return Synchronizer("gray", stages, min(conf, gconf), evidence)
@@ -1864,7 +1865,7 @@ class _Classifier:
         kind = "n_flop"
         if wide and self.gray(sig, driver) is not None:
             kind = "gray"
-        elif wide and not self._one_bit(src, capture):
+        elif wide and not self._one_bit(src, launch, capture):
             kind = "multi_bit_n_flop"
         return Synchronizer(kind, None, min(cconf, SYNC_HINT_CAP), hint)
 
@@ -1881,11 +1882,14 @@ class _Classifier:
             register, launch, capture
         )
 
-    def _one_bit(self, register: str, capture: str) -> bool:
+    def _one_bit(self, register: str, launch: str, capture: str) -> bool:
         """Whether all of the wide *register* that crosses into *capture* is
-        one constant element of one bit (#548). Not through a select link: a
-        port's own bits may be any of the bus's."""
+        one constant element of one bit (#548), or one bit through copies, part
+        selects and ports with known bounds (#752)."""
         self._readers(register)
+        if self._buses is not None and self._buses.one_bit(register, launch, capture):
+            return True
+        # Not through a select link: a port's own bits may be any of the bus's.
         if self._elements is None or self._linked:
             return False
         return self._elements.one_bit(register, capture, self._element)
