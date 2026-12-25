@@ -4066,7 +4066,8 @@ def register_of_vector(match: re.Match[str]) -> bool:
     Compiler's bits, and with an index behind a glob, as a one-bit register that
     ``*_reg[0]`` or ``*_reg[*]`` would name has no index (#705)."""
     indexed = match.end() > match.end("reg")
-    return bool(match["dc"]) or (indexed and any(ch in match["stem"] for ch in "*?["))
+    glob = any(ch in without_indexes(match["stem"]) for ch in "*?[")
+    return bool(match["dc"]) or (indexed and glob)
 
 
 def register_any_case(match: re.Match[str]) -> bool:
