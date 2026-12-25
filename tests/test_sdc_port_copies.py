@@ -218,8 +218,6 @@ def test_a_header_in_two_like_named_modules(tmp_path: Path, fixtures_dir: Path) 
 @pytest.mark.parametrize(
     ("design", "lines"),
     [
-        # No crossing can run through what x_o is joined with.
-        ("idle.sv", ["set_false_path -to [get_ports x_o]"]),
         # No false path names the port.
         ("outs.sv", ["set_output_delay 1 -clock a [get_ports x_o]"]),
         ("outs.sv", ["set_false_path -from [get_ports d1]"]),
@@ -232,6 +230,27 @@ def test_nothing_is_split_without_need(
     tmp_path: Path, fixtures_dir: Path, design: str, lines: list[str]
 ) -> None:
     assert _apart(_built(tmp_path, fixtures_dir, design, *lines)) == []
+
+
+def test_a_false_path_splits_nothing_without_a_crossing(tmp_path: Path, fixtures_dir: Path) -> None:
+    """No crossing can run through what x_o is joined with."""
+    line = "set_false_path -to [get_ports x_o]"
+    for name in ("plain", "with", "open"):
+        (tmp_path / name).mkdir()
+    # The register behind y_o tells the instances of `same` apart (#723), as it could be
+    # taken for that of x_o. The undriven z_i does not tell those of `buff` apart.
+    assert _apart(_built(tmp_path / "plain", fixtures_dir, "idle.sv")) == ["same"]
+    assert _apart(_built(tmp_path / "with", fixtures_dir, "idle.sv", line)) == ["same"]
+    # Without y_o there is only the undriven z_i to join x_o with.
+    payload = _built(tmp_path / "open", fixtures_dir, "idle.sv", line)
+    design = tmp_path / "open" / "idle.sv"
+    text = design.read_text()
+    assert text.count("same v (.ca(ca), .d(y_o)") == 1
+    design.write_text(text.replace("same v (.ca(ca), .d(y_o)", "same v (.ca(ca), .d(z_i)"))
+    without = _payload(tmp_path / "open")
+    assert _apart(without) == []
+    assert without["cdc_suspect_count"] == payload["cdc_suspect_count"] == 0
+    assert without["cdc_suppressed_count"] == payload["cdc_suppressed_count"] == 1
 
 
 # -- past the limit ---------------------------------------------------------------------
