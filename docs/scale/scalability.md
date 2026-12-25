@@ -139,7 +139,7 @@ refs there). The dev spike (`scripts/spike_m13_link.py`,
 `hdl-kgraph update` now takes this path by default; `--no-bounded-link` falls back
 to the in-memory re-link. So item (1) is bounded on the default path. Scope is
 the SV incremental path (`incremental_link_safe`); VHDL / binds / enrich, and an edit
-of a file whose package has variables (#573), fall back to a full re-link, flag or not. Flow scripts (SDC/UPF/Tcl/Perl/SLN) and cocotb tests
+of a file whose package has variables (#573), or that has a hierarchical name or a unit that one leads through (#571), fall back to a full re-link, flag or not. Flow scripts (SDC/UPF/Tcl/Perl/SLN) and cocotb tests
 do not: their refs are always re-resolved and the SDC clock upgrade is re-applied
 out-of-core (`summaries.sdc_clock_evidence_sql`) after the scoped write (#90).
 

@@ -418,7 +418,8 @@ def alias_bindings(g: nx.MultiDiGraph) -> list[Binding]:
 
     The per-instance expansion (#180) needs to know *which* instance bound a
     formal to an actual — the pair alone cannot say. ``""`` is none: a net of the
-    unit that is one of a package, in every instance (#573). SQL twin:
+    unit that is one of a package, in every instance (#573). A hierarchical name is
+    an implied port (#571, :func:`name_binding`). SQL twin:
     ``storage.summaries._alias_bindings``.
     """
     bindings: list[Binding] = []
@@ -433,8 +434,170 @@ def alias_bindings(g: nx.MultiDiGraph) -> list[Binding]:
         for formal in _formal_ports(g, inst_id, str(attrs.get("via_port", ""))):
             bindings.append((inst_id, formal, actual, data["confidence"]))
     for net, target, data in _edges(g, EdgeKind.REFERS_TO):
-        bindings.append(("", net, target, data["confidence"]))
+        bindings.append(name_binding(net, target, data["attrs"], data["confidence"]))
     return bindings
+
+
+def name_binding(net: str, target: str, attrs: Mapping[str, Any], conf: float) -> Binding:
+    """The binding of a REFERS_TO edge: *net* names *target*, in the module of the
+    instance ``inst`` if ``down``, else out of it (#571); with no instance both are in
+    one unit or *target* is one for all instances (#573)."""
+    inst = str(attrs.get("inst") or "")
+    return (inst, target, net, conf) if attrs.get("down") else (inst, net, target, conf)
+
+
+def named_twice(bindings: Iterable[Binding]) -> list[tuple[str, str]]:
+    """The pairs of nets that are one in every instance although a port joins them:
+    the port has both a connection and a name in one instance (``.x(w)`` and ``u.x``,
+    #571). Evidence for :func:`alias_collapses`, as an assign between the two is."""
+    bindings = list(bindings)
+    named = {formal for _inst, formal, actual, _conf in bindings if PACKAGE_NET in actual}
+    held: dict[str, dict[tuple[str, InstancePath | None], list[str]]] = defaultdict(dict)
+    for inst, formal, actual, _conf in bindings:
+        if formal in named:
+            held[formal].setdefault((inst, ctx_path(actual)), []).append(actual)
+    out: list[tuple[str, str]] = []
+    for formal, sites in held.items():
+        # A member of a variable is the variable in every instance.
+        for path in [site for site in sites if not site[0]]:
+            out += [(formal, net) for net in sites.pop(path)]
+        for actuals in sites.values():
+            if any(PACKAGE_NET in net for net in actuals):
+                out += [(actuals[0], other) for other in actuals[1:]]
+        if len(sites) == 1:
+            out.append((formal, next(iter(sites.values()))[0]))
+    return out
+
+
+class Looks(NamedTuple):
+    """What the analysis must not take a hierarchical name for (#571). A testbench
+    waits for any net and reads the inside of a synchronizer."""
+
+    #: The nets that name one of another module: that one clocks or resets a process
+    #: does not make it a clock or a reset.
+    peeks: frozenset[str] = frozenset()
+    #: Those in a unit nothing instantiates -> the name of the unit. A process that
+    #: reads a net only so is no reader that a synchronizer must not have.
+    outside: Mapping[str, str] = {}
+    #: ``(instance, net)`` of the ports that such a net feeds (``.x(u_dut.q)``).
+    ports: frozenset[tuple[str, str]] = frozenset()
+
+
+NO_LOOKS = Looks()
+
+
+def graph_looks(g: nx.MultiDiGraph) -> Looks:
+    """The :class:`Looks` of a materialised graph. SQL twin:
+    ``storage.summaries._sql_looks``."""
+    held = {n: d["attrs"] for n, d in g.nodes(data=True) if d["attrs"].get("peek")}
+    outside = {n: str(attrs["outside"]) for n, attrs in held.items() if attrs.get("outside")}
+    ports = {
+        (inst, net)
+        for net in outside
+        for inst, _net, d in g.in_edges(net, data=True)
+        if d["kind"] is EdgeKind.READS and d["attrs"].get("derived") == "connects"
+    }
+    return Looks(frozenset(held), outside, frozenset(ports))
+
+
+class SplitLooks(NamedTuple):
+    """What :func:`split_looks` makes of the bindings and assigns of a design."""
+
+    bindings: list[Binding]
+    copies: list[Copy]
+    #: The ports that a net of the design feeds, which lead one way.
+    links: list[SelectBinding]
+    #: What gives a net of the design as clock to a process of the testbench: ports,
+    #: and assigns.
+    waits: list[Binding]
+    assigned: list[Copy]
+
+
+def split_looks(
+    bindings: list[Binding],
+    copies: Iterable[Copy],
+    clocked: Iterable[tuple[str, str]],
+    looks: Looks,
+) -> SplitLooks:
+    """*bindings* and *copies* without those by which a testbench takes a net of the
+    design (``.x(u_dut.q)``, ``assign w = u_dut.q``): what it does with that says
+    nothing about the net (#571). A clock of the design stays one net with the port or
+    the assigned net."""
+    copies = list(copies)
+    ports = {b for b in bindings if (b[0], b[2]) in looks.ports}
+    assigned = {c for c in copies if c[2] in looks.outside}
+    if not ports and not assigned:
+        return SplitLooks(bindings, copies, [], [], [])
+    uf = alias_uf((b[1], b[2]) for b in bindings if b not in ports)
+    pins = {uf.find(net) for _src, net in clocked if net not in looks.peeks}
+    ports = {b for b in ports if uf.find(b[2]) not in pins}
+    assigned = {c for c in assigned if uf.find(c[2]) not in pins}
+    return SplitLooks(
+        [b for b in bindings if b not in ports],
+        [c for c in copies if c not in assigned],
+        [(*b, False) for b in sorted(ports) if uf.find(b[1]) not in pins],
+        [b for b in sorted(ports) if uf.find(b[1]) in pins],
+        [c for c in sorted(assigned) if uf.find(c[1]) in pins],
+    )
+
+
+def waiting_formals(
+    bindings: list[Binding], split: SplitLooks, clocked: Iterable[tuple[str, str]], looks: Looks
+) -> list[str]:
+    """The formal ports whose modules have to be analysed per instance, as they make one
+    net of two that processes wait for by name (``u1.k`` and ``u2.k``, #571). For a net
+    that is a clock otherwise, too, :func:`alias_collapses` finds them."""
+    waited = {net for _src, net in clocked if net in looks.peeks}
+    waited |= {b[2] for b in split.waits} | {c[2] for c in split.assigned}
+    if not waited:
+        return []
+    assigned = [(lhs, rhs) for _proc, lhs, rhs, _conf in split.assigned]
+    pairs = [(formal, actual) for _inst, formal, actual, _conf in bindings]
+    uf = alias_uf([*pairs, *assigned])
+    roots = {uf.find(net) for net in waited}
+    same = [*named_twice(bindings), *assigned]
+    by_formal: dict[str, set[str]] = defaultdict(set)
+    for formal, actual in pairs:
+        by_formal[formal].add(actual)
+    apart = _corroborated(by_formal, same)
+    held: dict[str, set[str]] = defaultdict(set)
+    for net in {*waited, *(net for _src, net in clocked)}:
+        if (root := uf.find(net)) in roots:
+            held[root].add(apart.find(net))
+    mixed = {root for root, nets in held.items() if len(nets) > 1}
+    sites = alias_collapses(pairs, uf, mixed, same)
+    return sorted({site.formal_id for found in sites.values() for site in found})
+
+
+def join_waits(view: AliasView, split: SplitLooks, clocked: Iterable[tuple[str, str]]) -> None:
+    """Make the clock pins that :func:`split_looks` cut off one net with what they wait
+    for, last of all, so that nothing took it for a clock. What is on the pins is kept
+    in :attr:`AliasView.waiting`. One that stands for several instances stays apart."""
+    ctx = view.contexts
+    several: dict[str, set[str]] = defaultdict(set)
+    for inst, formal, _actual, _conf in [*split.bindings, *split.waits]:
+        several[formal].add(inst)
+    pairs = [(lhs, rhs) for _proc, lhs, rhs, _conf in split.assigned]
+    if ctx is not None:
+        pairs = ctx.copy_pairs(split.assigned)
+    for b in split.waits:
+        pairs += [
+            (formal, actual)
+            for formal, actual in ([(b[1], b[2])] if ctx is None else ctx.pairs([b]))
+            if len(several[b[1]]) == 1 or ctx_path(formal) is not None
+        ]
+    if not pairs:
+        return
+    pins: dict[str, str] = {}
+    for pin, net in sorted(pairs):
+        pins.setdefault(view.find(pin), view.looks.outside[base_id(net)])
+    nets = {c for _src, dst in clocked for c in ([dst] if ctx is None else ctx.copies(dst))}
+    nets.update(view.uf.nodes())
+    view.waiting = {net: pins[root] for net in nets if (root := view.find(net)) in pins}
+    for pin, net in pairs:
+        if (root := view.find(net)) != (own := view.find(pin)):
+            view.uf.attach(own, root)
+    view.target_roots = {view.find(root) for root in view.target_roots}
 
 
 #: ``(instance_id, formal_port_id, actual_id, confidence, outward)`` — a port
@@ -1382,7 +1545,9 @@ class InstanceContexts:
         out: list[Binding] = []
         for inst, formal, actual, conf in bindings:
             if not inst:
-                out.extend((inst, net, actual, conf) for net in self.copies(formal))
+                out.extend(
+                    (inst, net, self.localize(net, actual), conf) for net in self.copies(formal)
+                )
                 continue
             steps = self.steps(inst)
             inst = step_id(inst)
@@ -1678,6 +1843,12 @@ class AliasView:
     #: Alias-root -> the formal ports on it that the instances of a module connect
     #: to different nets, or some of them to none (:class:`JoiningFormals`, #428).
     joining: JoiningFormals | None = None
+    #: The hierarchical names that are looks only (#571).
+    looks: Looks = NO_LOOKS
+    #: The nets of a testbench with a clock pin on a net of the design (#571,
+    #: :func:`join_waits`), each with the unit that connects it: as
+    #: :attr:`Looks.outside`, no evidence about the net.
+    waiting: Mapping[str, str] = field(default_factory=dict)
     #: Whether the compile analysed has a connection, ``(instance, port, net,
     #: expression)`` (:meth:`Compile.has`, #639).
     has: Callable[[str, str, str, str], bool] = lambda *_connection: True
@@ -1685,6 +1856,11 @@ class AliasView:
     def sources(self, flow: NetFlow) -> Sources:
         """The nets at the start of each net, to compare it with another analysis."""
         return Sources(self.uf, flow, () if self.bits is None else self.bits.fed)
+
+    def is_look(self, net: str) -> bool:
+        """Whether a process with *net*, an id of this view, as its clock or reset only
+        waits for a net of the design (#571)."""
+        return base_id(net) in self.looks.peeks or net in self.waiting
 
     def bit_nets(self) -> set[str]:
         """The alias-roots of the nets a bit of which clocks a process of their own
@@ -1694,7 +1870,8 @@ class AliasView:
             return set()
         nets = {net for _node, net in self.bits.clocked}
         ctx = self.contexts
-        return {self.find(c) for n in nets for c in ([n] if ctx is None else ctx.copies(n))}
+        copies = (c for n in nets for c in ([n] if ctx is None else ctx.copies(n)))
+        return {self.find(net) for net in copies if not self.is_look(net)}
 
     def clock_parts(self) -> dict[str, list[tuple[str, str]]]:
         """The alias-roots of the nets of which only bits are clocks, all known ->
@@ -2564,6 +2741,7 @@ def alias_view(
     bits: ClockBits | None = None,
     resets: Iterable[tuple[str, str]] = (),
     apart: Iterable[str] = (),
+    looks: Looks = NO_LOOKS,
 ) -> AliasView:
     """Alias the nets, detect collapses (#176), and resolve them per instance (#180).
 
@@ -2597,12 +2775,29 @@ def alias_view(
     that is a clock of its own a net, connected, copied and gated as they say (#661).
     *resets* (the clock and RDC views) are the RESETS edges of whole nets: a module
     with a port that is a reset net in one instance and data in another is analysed
-    per instance, too (:func:`reset_data_formals`, #651).
+    per instance, too (:func:`reset_data_formals`, #651). *looks* (the clock and RDC
+    views) are the hierarchical names that are no evidence of a clock or a reset (#571).
     """
     clocked = list(clocked)
     expressions = list(expressions)
     selects = list(selects)
     clock_edges = None if clock_edges is None else list(clock_edges)
+    split: SplitLooks | None = None
+    every = clocked
+    if looks.peeks:
+        named = bindings
+        split = split_looks(bindings, copies, clocked, looks)
+        bindings, copies = split.bindings, split.copies
+        selects += split.links
+        if waiting := waiting_formals(named, split, clocked, looks):
+            h = hierarchy()
+            units = sorted({u for found in h.declarers(waiting).values() for u in found})
+            of_unit = h.implemented(units)
+            apart = {*apart, *(u for unit in units for u in of_unit.get(unit, [unit]))}
+        clocked = [e for e in clocked if e[1] not in looks.peeks]
+        resets = [e for e in resets if e[1] not in looks.peeks]
+        if clock_edges is not None:
+            clock_edges = [e for e in clock_edges if e[1] not in looks.peeks]
     if bits is not None:
         clocked = [e for src, dst in clocked for e in bits.edge(src, dst, True)]
         if clock_edges is not None:
@@ -2627,6 +2822,7 @@ def alias_view(
         resets,
         apart,
     )
+    view.looks = looks
     gate_sources(view, gates, drives)
     clock_nets = view.bit_nets()  # behind the gates: none of them is a clock pin's
     data = view.data_nets()  # nets with bits that are none (#688)
@@ -2649,6 +2845,8 @@ def alias_view(
         view.expressions = expression_links(
             expressions, view.placed, lambda net: view.find(net) in clock_roots
         )
+    if split is not None:
+        join_waits(view, split, every)
     return view
 
 
@@ -2683,7 +2881,9 @@ def _resolve_aliases(
     copies = followed_copies(pairs, sorted(copies), [d for _s, d in clocked], hierarchy_once)
     uf = alias_uf(pairs)
     local = [((lhs, rhs), conf) for _p, lhs, rhs, conf in copies]
-    taken = clock_copies(uf, [pair for pair, _c in local], (d for _s, d in clocked))
+    followed = clock_copies(uf, [pair for pair, _c in local], (d for _s, d in clocked))
+    twice = named_twice(bindings)
+    taken = [*followed, *twice]
     collapses = alias_collapses(pairs, uf, {uf.find(dst) for _src, dst in clocked}, taken)
     merged_clocks = frozenset(collapses)
     linked = clock_data_collapses(  # #658
@@ -2753,7 +2953,7 @@ def _resolve_aliases(
         return AliasView(
             uf,
             collapses,
-            copy_conf=_copy_conf(uf, local, taken),
+            copy_conf=_copy_conf(uf, local, followed),
             target_roots={uf.find(dst) for _src, dst in clocked},
             merged=still_merged(merging, every, uf),
             bits=bits,
@@ -2765,7 +2965,8 @@ def _resolve_aliases(
     uf = alias_uf(pairs)
     dsts = [d for src, dst in clocked for _s, d, _p in ctx.expand(src, dst)]
     local = [(pair, copy[3]) for copy in copies for pair in ctx.copy_pairs([copy])]
-    taken = clock_copies(uf, [pair for pair, _c in local], dsts)
+    followed = clock_copies(uf, [pair for pair, _c in local], dsts)
+    taken = [*followed, *(named_twice(ctx.bindings(bindings)) if twice else ())]
     roots = {uf.find(d) for d in dsts}
     remaining = {
         root: kept
@@ -2778,7 +2979,7 @@ def _resolve_aliases(
         uf,
         remaining,
         ctx,
-        _copy_conf(uf, local, taken),
+        _copy_conf(uf, local, followed),
         roots,
         merged=still_merged(merging, ctx.bindings(every) if merging else (), uf),
         bits=bits,
@@ -2967,6 +3168,7 @@ def clock_view(
             if g.nodes[u]["kind"] is NodeKind.PROCESS and not d["attrs"].get("part")
         ],
         apart=[*apart, *taken.apart],
+        looks=graph_looks(g),
     )
     view.join(taken.joined)
     view.has = taken.has
@@ -12272,6 +12474,9 @@ class CdcIndex:
     readers: dict[str, list[str]]
     #: net root -> processes driving it, sorted.
     drivers: dict[str, list[str]]
+    #: net root -> the processes left out of :attr:`readers`, which only look at it by
+    #: a hierarchical name in a testbench (#571), each with the name of its unit.
+    lookers: dict[str, dict[str, str]] = field(default_factory=dict)
     #: clocked processes skipped as multi-domain.
     ambiguous: set[str] = field(default_factory=set)
     #: ambiguous process -> the domain roots it is clocked by, sorted (#212).
@@ -12497,6 +12702,7 @@ def cdc_analysis(
     static_nets: Iterable[str] | Mapping[str, str] = (),
     facts: Any = None,
     defer: bool = False,
+    tops: Iterable[str] = (),
 ) -> tuple[list[Crossing], CdcIndex]:
     """:func:`cdc_crossings` plus the :class:`CdcIndex` it was computed from.
 
@@ -12534,6 +12740,8 @@ def cdc_analysis(
     net has a combinational driver, which is the only case the cap can act on.
     With *defer* the reruns wait for :attr:`CdcIndex.count_hidden`, for a caller
     that may drop the analysis (:func:`~hdl_kgraph.graph.shared_cells.settle`).
+    *tops* are the configured top units, which are no testbenches
+    (:func:`outside_readers`, #571).
     """
     from hdl_kgraph.graph import ties
     from hdl_kgraph.graph.tie_bits import constant_reads
@@ -12546,7 +12754,8 @@ def cdc_analysis(
     clock_nets: set[str] = set()
     for proc, clock, conf in view.expand_edges(clocked, cap=True):
         root = find(clock)
-        clock_nets.add(root)
+        if not view.is_look(clock):
+            clock_nets.add(root)
         proc_roots[proc].add(root)
         held = proc_domain.get(proc)
         if held is None:
@@ -12557,7 +12766,9 @@ def cdc_analysis(
     clock_parts = view.clock_parts()
     # Reset nets: the alias roots of RESETS targets (#213).
     # Not one still merged with data of another instance (#651).
-    reset_nets = {find(net) for _proc, net, _conf in view.expand_edges(resets)}
+    reset_nets = {
+        find(net) for _proc, net, _conf in view.expand_edges(resets) if not view.is_look(net)
+    }
     reset_nets -= {find(formal) for formal in view.reset_data}
     # Nets tied by SDC case analysis: the alias roots of every copy (#222).
     static_values = (
@@ -12618,12 +12829,14 @@ def cdc_analysis(
     values, behind, derived = carry_ties(
         view, tied, static_values, read_facts, drive_facts, readers, drivers, facts
     )
+    lookers = outside_readers(view, read_facts, tops)
     index = CdcIndex(
         proc_domain=proc_domain,
         reads=read_facts,
         drives=drive_facts,
-        readers={k: sorted(v) for k, v in readers.items()},
+        readers={k: sorted(v.difference(lookers.get(k, ()))) for k, v in readers.items()},
         drivers={k: sorted(v) for k, v in drivers.items()},
+        lookers=lookers,
         ambiguous=ambiguous,
         ambiguous_roots={p: sorted(proc_roots[p]) for p in sorted(ambiguous)},
         static_nets=sorted(tied.nets),
@@ -12722,6 +12935,32 @@ def cdc_analysis(
     else:
         count_hidden()
     return crossings, index
+
+
+def outside_readers(
+    view: AliasView, reads: Mapping[str, list[tuple[str, float, str]]], tops: Iterable[str]
+) -> dict[str, dict[str, str]]:
+    """Net root -> the processes that read it by hierarchical names only, in a unit
+    nothing instantiates that is none of *tops*, each with the name of the unit
+    (#571)."""
+    tops = set(tops)
+    outside = {
+        net: unit
+        for net, unit in chain(view.looks.outside.items(), view.waiting.items())
+        if unit not in tops
+    }
+    found: dict[str, dict[str, str]] = defaultdict(dict)
+    if outside:
+        for proc, held in reads.items():
+            for root in {root for root, _conf, _net in held}:
+                units = {
+                    outside.get(net) or outside.get(base_id(net))
+                    for r, _conf, net in held
+                    if r == root
+                }
+                if None not in units:
+                    found[root][proc] = min(filter(None, units))
+    return found
 
 
 def _reader_crossings(
@@ -14492,6 +14731,7 @@ def cdc_report(
             ),
             facts,
             defer=True,
+            tops=tops,
         )
         bits = safe.paths.reach = reach_of(index, view)
         crossings = synchronizers.refine_crossings(index, crossings, facts, base_id, bits)

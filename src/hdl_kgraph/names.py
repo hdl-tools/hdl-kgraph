@@ -11,9 +11,10 @@ and stays doubled). :func:`vhdl_name` makes that stored form,
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from fnmatch import fnmatchcase
 from functools import lru_cache
+from typing import NamedTuple
 
 #: One extended identifier, as a regex to embed in others.
 EXTENDED_ID = r"\\(?:[^\\\n]|\\\\)+\\"
@@ -46,6 +47,18 @@ def vhdl_identifiers(text: str) -> list[str]:
     """The identifiers of the VHDL expression *text*, as written, in order;
     literals (``x"AB"``, ``'\\'``) hold none."""
     return [m["name"] for m in _WORDS_RE.finditer(text) if m["name"]]
+
+
+def vhdl_renamed(text: str, name: Callable[[str], str]) -> str:
+    """The VHDL expression *text* with *name* of each identifier (:func:`vhdl_name`) in
+    its place, but for those after a ``.`` or a ``'``: a field or an attribute."""
+
+    def renamed(m: re.Match[str]) -> str:
+        if not m["name"] or text[: m.start()].rstrip()[-1:] in (".", "'"):
+            return m[0]
+        return name(vhdl_name(m["name"]))
+
+    return _WORDS_RE.sub(renamed, text)
 
 
 def vhdl_name_matches(name: str, pattern: str) -> bool:
@@ -105,3 +118,68 @@ def _marked_pattern(pattern: str) -> str:
         out.append(ch if mark == ch else f"[{ch.lower()}{mark}]")
         at += 1
     return "".join(out)
+
+
+# -- hierarchical names of SystemVerilog (#571) -------------------------------------
+
+
+class HierStep(NamedTuple):
+    """One name of a hierarchical name, and the selects behind it (``[0]``)."""
+
+    name: str
+    selects: str = ""
+
+
+_STEP_NAME_RE = re.compile(r"\\\S+|[A-Za-z_][\w$]*")
+
+
+def hier_steps(text: str) -> list[HierStep]:
+    """The steps of the hierarchical name *text* (``g[0].u.q``), one for a plain name;
+    none if it is anything else. The backslash of an escaped name stays, as pass 1
+    stores it."""
+    steps: list[HierStep] = []
+    at, end = 0, len(text)
+
+    def blanks() -> None:
+        nonlocal at
+        while at < end and text[at].isspace():
+            at += 1
+
+    while True:
+        blanks()
+        match = _STEP_NAME_RE.match(text, at)
+        if match is None:
+            return []
+        at = match.end()
+        blanks()
+        start = at
+        while at < end and text[at] == "[":
+            depth = 0
+            while at < end:
+                depth += {"[": 1, "]": -1}.get(text[at], 0)
+                at += 1
+                if not depth:
+                    break
+            if depth:
+                return []
+            blanks()
+        steps.append(HierStep(match[0], "".join(text[start:at].split())))
+        if at == end:
+            return steps
+        if text[at] != ".":
+            return []
+        at += 1
+
+
+def hier_name(steps: Iterable[HierStep]) -> str:
+    """The stored form of the hierarchical name of *steps*: no blank but the one that
+    ends an escaped name, no select behind the last step."""
+    held = list(steps)
+    out = [f"{s.name}{' ' if s.name[0] == chr(92) else ''}{s.selects}" for s in held[:-1]]
+    return ".".join([*out, held[-1].name])
+
+
+def is_hier_name(name: str) -> bool:
+    """Whether the stored *name* of a net has several steps. The dot of an escaped
+    name (``\\a.b``) and that of a VHDL one say nothing."""
+    return "." in name and len(hier_steps(name)) > 1

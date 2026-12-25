@@ -459,6 +459,8 @@ def _grouped(suspects: Iterable[dict[str, Any]]) -> list[tuple[dict[str, Any], b
                 *([True] if s.get("declared_async") else []),
                 # Of another compile only (#639).
                 *([s["only_with"]] if s.get("only_with") else []),
+                # A testbench reads the first stage of this one (#571).
+                *([sync["read_by"]] if sync is not None and sync.get("read_by") else []),
             ]
         )
         groups.setdefault(key, []).append(s)
@@ -472,6 +474,9 @@ def _grouped(suspects: Iterable[dict[str, Any]]) -> list[tuple[dict[str, Any], b
             # A handshake's request synchronizer (#235): present only when set.
             if sync.get("via") is None:
                 sync.pop("via", None)
+            lookers = sync.pop("read_by", None)
+        else:
+            lookers = None
         instances, truncated = _listed_uses(members)
         pairs = _clock_pairs(members) if site is not None else None
         entry: dict[str, Any] = {
@@ -527,6 +532,11 @@ def _grouped(suspects: Iterable[dict[str, Any]]) -> list[tuple[dict[str, Any], b
             entry["waived_launchers"] = waived[:MAX_WAIVED_LAUNCHERS]
             if len(waived) > MAX_WAIVED_LAUNCHERS:
                 entry["waived_launcher_count"] = len(waived)
+        # The testbenches that read its first stage by name (#571).
+        if lookers:
+            entry["read_by_name"] = list(lookers[:MAX_LOOKERS])
+            if len(lookers) > MAX_LOOKERS:
+                entry["read_by_name_count"] = len(lookers)
         configured = any((m.get("placement") or {}).get("configured") for m in members)
         out.append((entry, configured))
     return sorted(
@@ -556,6 +566,9 @@ def _listing_tier(entry: dict[str, Any]) -> int:
         return 0
     return 2 if synchronizers.is_unsynchronized(sync) else 1
 
+
+#: Cap on the testbenches listed per CDC entry that read its synchronizer (#571).
+MAX_LOOKERS = 5
 
 #: Cap on the resolved clock pairs listed per scoped CDC entry (#196).
 MAX_CLOCK_PAIRS = 4

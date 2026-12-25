@@ -218,6 +218,7 @@ def rdc_view(
     reads: Callable[[], Iterable[tuple[str, str, float]]] = lambda: (),
     bits: ClockBits | None = None,
     apart: Iterable[str] = (),
+    looks: clocks.Looks = clocks.NO_LOOKS,
 ) -> clocks.AliasView:
     """The aliasing the RDC analysis reads: clock *and* reset targets as roots,
     expanded like the clock view where an SDC object names one instance
@@ -239,6 +240,7 @@ def rdc_view(
         bits=bits,
         resets=resets,
         apart=apart,
+        looks=looks,
     )
 
 
@@ -918,6 +920,7 @@ def graph_rdc_keys(
         lambda: [*process_edges(EdgeKind.READS), *process_edges(EdgeKind.RESETS)],
         clocks.graph_clock_bits(g, taken),
         [*ties.modules_of(static_nets), *taken.apart],
+        clocks.graph_looks(g),
     )
     view.has = taken.has
     index = rdc_index(
