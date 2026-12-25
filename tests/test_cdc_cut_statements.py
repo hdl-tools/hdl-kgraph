@@ -74,6 +74,12 @@ _FORMS = {
     + _READS.replace("w[1]", "w[2]").replace("w[0]", "w[1]"),
     "two ranges": f"logic {_if('[0:1]', '[1:0]')} w; logic [1:0] x; assign x = {{a, b}};\n"
     + f"assign w = x;{_READS}",
+    "always_comb": f"logic e; always_ff @(posedge cb) e <= d;\n"
+    f"logic [2:0] w; always_comb w = {{{_if('a,')}{_if('b,', name='Y')}e}};"
+    + _READS.replace("w[1]", "w[2]").replace("w[0]", "w[1]"),
+    "optional part of a port": "logic [2:0] w; logic e; always_ff @(posedge cb) e <= d;\n"
+    f"copy #(.W(3)) u (.d({{{_if('a,')}{_if('b,', name='Y')}e}}), .q(w));"
+    + _READS.replace("w[1]", "w[2]").replace("w[0]", "w[1]"),
     "optional part of a parameter": f"localparam K = 0 {_if('+ 1')};\n"
     f"{_VECTORS}assign w = {{x[K], x[1-K]}};{_READS}",
     "input of a buf": f"{_VECTORS}buf u (w[0], {_if('x[0]', 'x[1]')}); assign w[1] = a;{_READS}",
@@ -292,7 +298,7 @@ endmodule
 def test_update_sees_another_text_in_an_earlier_file(tmp_path: Path) -> None:
     """The file that uses the macro is the same, and so is the text that it reads."""
     plain = "`define IDX 1\n"
-    other = _if("`define IDX 0") + "\n" + plain
+    other = plain + _if("`undef IDX\n`define IDX 0")
     text = f"{_UNITS}{_VECTORS}assign w = {{x[`IDX], x[1-`IDX]}};{_READS}endmodule\n"
     (tmp_path / "defs.sv").write_text(plain)
     one = _build(tmp_path, text)
@@ -307,14 +313,21 @@ def test_update_sees_another_text_in_an_earlier_file(tmp_path: Path) -> None:
     assert counts == [2, 4, 2, 4]
 
 
-@pytest.mark.parametrize("own_text", ["`define IDX 0\n", _if("`define IDX 0", name="Y")])
+@pytest.mark.parametrize(
+    "own_text",
+    [
+        "`undef IDX\n`define IDX 0\n",
+        "`undef IDX\n" + _if("`define IDX 0", name="Y"),
+        "`undefineall\n" + _if("`define IDX 0", name="Y"),
+    ],
+)
 def test_a_macro_that_the_file_sets_itself_is_certain(tmp_path: Path, own_text: str) -> None:
     """Whatever an earlier file says, ``own.sv`` reads the ``IDX`` that it sets, and is not
     parsed again. ``top.sv``, behind it, sets none."""
     earlier = ["", "`define IDX 0\n", _if("`define IDX 1", "`define IDX 0"), _if("`define IDX 1")]
     text = f"{_UNITS}{_VECTORS}assign w = {{x[`IDX], x[1-`IDX]}};{_READS}endmodule\n"
     own = re.sub(r"\b(low|high|pick|copy|top)\b", r"own_\1", text)
-    (tmp_path / "b_own.sv").write_text(f"`undef IDX\n{own_text}{own}")
+    (tmp_path / "b_own.sv").write_text(f"{own_text}{own}")
 
     (tmp_path / "top.sv").write_text(text)
 
@@ -333,6 +346,44 @@ def test_a_macro_that_the_file_sets_itself_is_certain(tmp_path: Path, own_text: 
         run_build(tmp_path)
         assert updated == state()
         assert not any("own_" in name for name in updated[1])
+
+
+def test_updates_behind_undefineall_match_a_build(tmp_path: Path) -> None:
+    """One `update` after the other, each compared to a build elsewhere: another macro in
+    the earlier file, in the file itself, and with and without the `undefineall."""
+    use = f"{_UNITS}{_VECTORS}assign w = {{x[`IDX], x[1-`IDX]}};{_READS}endmodule\n"
+    one, zero = "`ifndef IDX\n`define IDX 1\n`endif\n", "`ifndef IDX\n`define IDX 0\n`endif\n"
+    two = _if("`define IDX 0", "`define IDX 1")
+    texts = {"a_defs.sv": "", "top.sv": f"`undefineall\n{one}{use}"}
+    edits = [
+        ("a_defs.sv", two),
+        ("a_defs.sv", "`define IDX 0\n"),
+        ("top.sv", f"`undefineall\n{zero}{use}"),
+        ("a_defs.sv", two),
+        ("top.sv", f"{zero}{use}"),
+        ("a_defs.sv", "`define IDX 1\n"),
+        ("a_defs.sv", two),
+        ("top.sv", f"`undefineall\n{one}{use}"),
+        ("a_defs.sv", ""),
+        ("top.sv", f"{one}{use}"),
+        ("a_defs.sv", two),
+    ]
+
+    def state(root: Path) -> tuple[Any, ...]:
+        graph, _, _ = SqliteStore(default_db_path(root)).load()
+        edges = [(a, b, repr(sorted(d.items()))) for a, b, d in graph.edges(data=True)]
+        nodes = [(name, repr(sorted(node.items()))) for name, node in graph.nodes(data=True)]
+        return sorted(nodes), sorted(edges), _payload(root)
+
+    for step, (name, text) in enumerate([("a_defs.sv", ""), *edits]):
+        texts[name] = text
+        for root in (tmp_path / "updated", tmp_path / f"built{step}"):
+            root.mkdir(exist_ok=True)
+            for file, content in texts.items():
+                (root / file).write_text(content)
+        (run_update if step else run_build)(tmp_path / "updated")
+        run_build(tmp_path / f"built{step}")
+        assert state(tmp_path / "updated") == state(tmp_path / f"built{step}"), step
 
 
 @pytest.mark.parametrize("typed", [False, True])
@@ -387,14 +438,34 @@ def test_a_macro_of_a_dropped_branch(tmp_path: Path) -> None:
     ],
 )
 def test_a_concatenation_on_a_port_in_a_dropped_branch(tmp_path: Path, connections: str) -> None:
-    """Two starts of one instance do not parse together, so the other conditionals lose a
-    branch, too (#440). The nets that are left count with all bits, on a port as in an
-    ``assign``."""
-    other = (
-        f"logic e; assign e = 0; {_if('low k (.c(cb),', 'high k (.c(cb),')} .v({{e, e}}), .q());"
-    )
+    """Two starts of one instance in a loop without ``begin`` do not parse together, so the
+    other conditionals lose a branch, too (#440). The nets that are left count with all bits,
+    on a port as in an ``assign``."""
+    start = _if("low k (.c(cb),", "high k (.c(cb),")
+    other = f"logic e; assign e = 0; for (genvar i = 0; i < 1; i++) {start} .v({{e, e}}), .q());"
     text = f"{_UNITS}{_VECTORS}copy u ({connections});{_READS}{other}\nendmodule\n"
     found = {(clock, line[-1]) for clock, line in _build(tmp_path, text)}
     assert found == {(clock, reader) for clock in ("ca", "cc") for reader in "qr"}
     run_update(tmp_path)
     assert {(clock, line[-1]) for clock, line in _rows(tmp_path, text)} == found
+
+
+@pytest.mark.parametrize(
+    ("connections", "q", "r"),
+    [
+        (f".d({{x[{_if('0', '1')}], x[1]}}), .q(w)", {1}, {0, 1}),
+        (f".d({{x{_if('[0:0]', '[1:1]')}, x[1]}}), .q(w)", {1}, {0, 1}),
+        (f".d({{x[1], x[{_if('0', '1')}]}}), .q(w)", {0, 1}, {1}),
+    ],
+)
+def test_a_concatenation_on_a_port_with_both_branches(
+    tmp_path: Path, connections: str, q: set[int], r: set[int]
+) -> None:
+    """The instance ``k`` is written once per branch (#763), so no branch is dropped, and
+    each bit of the port has the bits of ``x`` that some compile connects."""
+    start = _if("low k (.c(cb),", "high k (.c(cb),")
+    other = f"logic e; assign e = 0; {start} .v({{e, e}}), .q());"
+    text = f"{_UNITS}{_VECTORS}copy u ({connections});{_READS}{other}\nendmodule\n"
+    found = {(driver, line[-1]) for driver, line in _build(tmp_path, text)}
+    clock = {0: "cc", 1: "ca"}  # of the flop behind each bit of ``x``
+    assert found == {(clock[bit], name) for name, bits in (("q", q), ("r", r)) for bit in bits}

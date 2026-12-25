@@ -30,7 +30,7 @@ from __future__ import annotations
 import copy
 from collections import defaultdict
 from collections.abc import Callable, Container, Iterable, Mapping, Sequence
-from itertools import product
+from itertools import product, takewhile
 from math import prod
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -100,6 +100,16 @@ class PortOnPart(NamedTuple):
     bits: dict[tuple[int, ...], list[Part]]
 
 
+def _disjoint(one: Steps, other: Steps) -> bool:
+    """Whether two selects of one net have no bit in common for sure."""
+    for (member, low, high), (named, least, most) in zip(one, other, strict=False):
+        if member or named:
+            return False
+        if high < least or most < low:
+            return True
+    return False
+
+
 class BitReach(Shapes):
     """See the module. Shared by the NetworkX and SQL paths, which differ in *design*."""
 
@@ -128,6 +138,8 @@ class BitReach(Shapes):
 
     def _start(self, index: clocks.CdcIndex, view: clocks.AliasView) -> None:
         self._index, self._view = index, view
+        self._fixed: dict[str, frozenset[str]] = {}
+        index.fixed_genvars = self.fixed_genvars
         #: The nets of which bits are clocks: a VHDL process names its bits of them.
         self._clocked = frozenset(view.bits.parts if view.bits is not None else ())
         self._nets = {lid: (src, dst) for lid, src, dst, _conf in view.links}
@@ -474,6 +486,66 @@ class BitReach(Shapes):
             self._choices[key] = self._values_of(net, texts)
         return self._choices[key]
 
+    # -- generate loops ----------------------------------------------------------- #
+    def fixed_genvars(self, proc: str) -> frozenset[str]:
+        """The variables of the generate loops around *proc* in the indexes of its
+        assignments (``ProcFacts.loop_parts``), if no two iterations use the same bit of
+        a net (#773): then ``w[3-g]`` is one bit of ``w`` in each iteration and no
+        multiplexer. None if the loops, an index or a range are not known or not the
+        same in all instances, or an index is out of the range."""
+        if proc not in self._fixed:
+            facts = self._facts.proc(clocks.base_id(proc))
+            held = facts.loop_parts if facts is not None else {}
+            apart = bool(held) and self._are_apart(proc, held["nets"], held["loops"])
+            self._fixed[proc] = frozenset(held["loops"]["vars"]) if apart else frozenset()
+        return self._fixed[proc]
+
+    def _are_apart(
+        self, proc: str, parts: Mapping[str, Sequence[str]], loops: Mapping[str, Any]
+    ) -> bool:
+        """Whether the *parts* of the nets of *proc* are others in each iteration."""
+        nets: dict[str, set[str]] = defaultdict(set)
+        for refs in (self._index.reads, self._index.drives):
+            for _root, _conf, sig in refs.get(proc, ()):
+                nets[self._net_name(sig)].add(clocks.base_id(sig))
+        for name, texts in parts.items():
+            if len(nets[name]) != 1:
+                return False
+            (net,) = nets[name]
+            # Each iteration of the outer loops that declare the net has its own.
+            own = loops["vars"][: (loops.get("nets") or {}).get(name, 0)]
+            seen: list[tuple[Env, Steps]] = []
+            for env in (envs := self._iterations(net, loops) or ()):
+                here = [self._bits_at(net, text, env) for text in texts]
+                for steps in here:
+                    if steps is None or any(
+                        all(env[v] == other[v] for v in own) and not _disjoint(steps, there)
+                        for other, there in seen
+                    ):
+                        return False
+                seen.extend((env, steps) for steps in here if steps is not None)
+            if not envs:
+                return False
+        return True
+
+    def _bits_at(self, net: str, text: str, env: Env) -> Steps | None:
+        """What the select *text* of *net* names in the iteration *env*, ``None`` if it
+        is not known or not within the net."""
+        if not text:
+            return ()
+        decl, sizes = self._one_net(net), self._sizes(net)
+        steps = self._steps(net, text, env)
+        if decl is None or sizes is None or not self._decls.is_fixed(decl):
+            return None
+        if len(steps) != len(split_select(text) or ()):
+            return None
+        indexes = list(takewhile(lambda step: not step[0], steps))
+        within = len(indexes) <= len(sizes) and all(
+            min(dim) <= low and high <= max(dim)
+            for (_member, low, high), dim in zip(indexes, sizes, strict=False)
+        )
+        return steps if within else None
+
     def _values_of(self, net: str, selects: Iterable[str]) -> list[dict[str, int]]:
         """:meth:`_chosen` for *selects* in the unit of *net*. ``[{}]``, too, for a
         parameter without known values: then the parts that it selects are not known."""
@@ -650,9 +722,10 @@ class BitReach(Shapes):
     def _moves(self, proc: str) -> list[tuple[NetExpr, NetExpr]]:
         """What *proc* copies, inverted or not: ``(target, source)``, without a target
         that it also makes in another way."""
-        proc = clocks.base_id(proc)
+        expressions = self._index.expressions
+        proc = proc if proc in expressions else clocks.base_id(proc)
         if proc not in self._moved:
-            facts = self._facts.proc(proc)
+            facts = expressions[proc] if proc in expressions else self._facts.proc(proc)
             out: list[tuple[NetExpr, NetExpr]] = []
             # The names each target is made of; ``!v`` is one bit made of all of ``v``.
             made: dict[str, set[str]] = defaultdict(set)
@@ -662,7 +735,7 @@ class BitReach(Shapes):
                     made[lhs].update(data)
                     if op not in ("copy", "invert"):
                         other.add(lhs)
-                for to, of in {*facts.copies, *(move[:2] for move in facts.moves)}:
+                for to, of in dict.fromkeys(facts.copies):
                     out.append((read_net_expr(to), read_net_expr(of)))
             for target, source in out:
                 for name, _select in nets_in(target):
@@ -692,13 +765,22 @@ class BitReach(Shapes):
         onto = {sig for sigs in drives.values() for sig in sigs if roots[sig] == root}
         # The bits asked for have the same places in each name of the net.
         asked = self._span(want) if onto == {want[0]} or self._is_even(root) else None
+        here = {self._net_name(sig) for sig in onto}
         made = {name for to, _of in self._moves(proc) for name, _select in nets_in(to)}
-        if asked is None or not onto or not made.issuperset(map(self._net_name, onto)):
+        if asked is None or not onto or not made.issuperset(here):
             return None
         low, high = asked
+        envs = self._envs(proc, min(onto))
+        if proc in self._index.expressions:  # of an instance, maybe in a loop
+            attrs = self._inst(clocks.base_id(proc))
+            outward = proc.split(clocks.EXPR_SEP)[2] == "o"
+            net = min(onto) if outward else min(set().union(*reads.values()))
+            envs = [None] if attrs.get("array") else self._elements(attrs, net) or [None]
         out: set[Demand] = set()
         for to, of in self._moves(proc):
-            for env in self._envs(proc, min(onto)):
+            if of[0] == "constant" or here.isdisjoint(name for name, _select in nets_in(to)):
+                continue
+            for env in envs:
                 left, right = self._laid_out(to, drives, env), self._laid_out(of, reads, env)
                 if left is None or right is None:
                     return None

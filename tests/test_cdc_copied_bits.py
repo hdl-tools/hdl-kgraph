@@ -24,7 +24,9 @@ _COPIES = {
     "inverted": "assign w = ~v;",
     "concat": "assign w = {v[1], v[0]};",
     "comb": "always_comb w = v;",
+    "comb concat": "always_comb w = {v[1], v[0]};",
     "module": "copy u (.x(v), .y(w));",
+    "port": "copy u (.x({v[1], v[0]}), .y({w[1], w[0]}));",
 }
 _COPY = (
     "module copy (input logic [1:0] x, output logic [1:0] y);\n"

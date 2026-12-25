@@ -265,7 +265,7 @@ name or in an expression:
 `endif
 ```
 
-- A `` `define `` in code that such a compile reads settles the test, before
+- A `` `define `` in code that every compile reads settles the test, before
   or after the skipped one: only the side it selects is kept.
 - Up to the end of the skipped branch that defines it, the macro is defined, so
   an include guard in there works as usual. A guarded header that a skipped
@@ -273,6 +273,33 @@ name or in an expression:
 - An `` `undef `` in a skipped branch works the same way round: a later
   `` `ifdef `` selects its own side, and keeps the other at 0.6. So does an
   `` `undefineall ``, for every macro.
+
+**A macro that another compile may not have is open, too (#755).** A compile without defines
+reads this `` `define ``, but one with `SYNTHESIS` does not:
+
+```systemverilog
+`ifndef SYNTHESIS
+`define USE_MODEL
+`endif
+`ifdef USE_MODEL  // read at full confidence
+...
+`else             // kept at 0.6: a build with SYNTHESIS reads this side
+...
+`endif
+```
+
+Only the first side is kept where every compile has the macro:
+
+- behind its default (`` `ifndef W `define W 8 `endif ``), and behind a conditional whose
+  branches all define it, up to an `` `else ``;
+- behind an include guard without an `` `else ``, for all macros of the header. A guard macro
+  given on the command line does not count;
+- in the branch that defines it, and later in a branch of the same condition
+  (`` `ifndef SYNTHESIS `` again), unless a source changed that condition's macro;
+- if it was defined before, and the branch only gives it another text.
+
+An `` `undef `` that another compile may not read leaves the test open as well. A build with
+defines has one side of each conditional, so none of this concerns it.
 
 **A use of a macro has the text a compile without defines gives it (#511).** A
 `` `define `` or `` `undef `` in a branch such a compile skips does not change what
@@ -294,7 +321,11 @@ always_ff @(posedge `CAP_CLK) ... // clk_b
   with `-D FPGA`. No warning points at it.
 - An index, range, width or parameter override that is written with such a macro
   (`` w[`IDX] ``, `` #(.I(`IDX)) ``) counts as unknown when clock crossings are told apart
-  [bit by bit](analyses.md#vector-bits), so all bits are listed (#664). A macro that names a
+  [bit by bit](analyses.md#vector-bits), so all bits are listed (#664). It does so wherever two
+  compiles can have two texts of the macro, also if it is the branch read here that overrides an
+  earlier text (`` `define IDX 0 ``, then `` `define IDX 1 `` under `` `ifndef FPGA ``, #771). Where
+  all have the same, the macro is certain: in the branch that sets it, in a later branch of the
+  same condition, and behind a `` `define `` that every compile reads. A macro that names a
   whole net (`` q <= `SRC; ``) keeps the text of a compile without defines.
 
 A conditional may [share a line with
@@ -622,12 +653,15 @@ read as if each branch held the whole statement, process or connection:
 - the event of a process: `` always_ff @(posedge `ifdef X ca `else cb `endif) ``;
 - the inside of a connection: `` .c(`ifdef X ca `else cb `endif) ``;
 - the only statement of a process without `begin` and `end`: `always_comb`, then
-  `` `ifdef X b = a; `else b = d; `endif ``.
+  `` `ifdef X b = a; `else b = d; `endif ``;
+- what stands in front of the ports of an instance (#763): its module, parameters, name or range,
+  with or without the first ports: `` `ifdef X fast u ( `else slow u ( `endif .c(ck), .d(a)); ``.
 
 `` `ifndef ``, `` `elsif ``, nested conditionals and several in one statement work the same way, up
 to 8 choices of a statement whose text does not parse with all of them. A crossing over a net of an
 `assign` or a connection has the mark (`only_with`); one over what only a skipped branch of a
 process reads, or over its clock, is listed at 0.6 without it, as between `begin` and `end`.
+The instances of #763 are listed as where each branch holds the whole instance: with no mark.
 
 A branch may test the macro of a branch around it again, for example through a header that is
 included there. The part that no compile reads (the inner `` `else `` of `` `ifdef X `ifdef X a
@@ -638,16 +672,19 @@ part that a compile reads.
 **A crossing that no compile has is not listed (#737).** If one flop is in the `` `ifdef X ``
 branch and the other in the `` `else ``, no compile has both, whether the branch holds the clock of
 the event or the whole process. The crossing is left out if that holds for every register that
-launches it, and so is a reset crossing (`query rdc`). It stays if a source of the build defines or undefines `X` or has an `` `undefineall ``,
-or if an included header is not found: then `X` may be another in each file. The branches of a net
-between the two flops, or inside one of the processes, do not count, so some crossings that no
-compile has stay, at 0.6.
+launches it, and so is a reset crossing (`query rdc`). If a source of the build defines or
+undefines `X` or has an `` `undefineall ``, or an included header is not found, `X` may be another in
+each file. Then only two flops of one module exclude each other, and only if no file does that
+behind a test of `X` (#755); other crossings stay. The branches of a net between the two flops, or
+inside one of the processes, do not count, nor does which macro a source defines under which: with
+`` `ifndef X `define Y `endif ``, a crossing between a branch of `X` and one of `Y` stays. So some
+crossings that no compile has are listed, at 0.6.
 
 **What is not followed.** In these places only the code that the compile without defines has is
 read, for clocks as for data:
 
-- the header of an instance that is not whole in the branch:
-  `` `ifdef X dst u (.c(ca), `else dst u (.c(cb), `endif .d(a)); ``, or only the name of the module;
+- what stands in front of the ports of an instance, if that is directly behind the label of a
+  `case` generate item or a loop or `if` without `begin`, is a `bind`, or is of a gate (`and`, `or`);
 - the range of a declaration, and part of the header of a design unit or subroutine;
 - a statement with more than 8 choices.
 
@@ -656,11 +693,9 @@ and clocks in the skipped branch, for each conditional, but no constants: `` cro
 of the skipped branches are not listed: ca (`ifdef X at top.sv:7) ``. Pass the define (`-D`)
 for these crossings.
 
-Without a warning, a branch on a macro that a source defines is not read either, also where
-that `` `define `` depends on another macro: with `` `ifndef X `define Y `endif `` in front, the
-`` `else `` of an `` `ifdef Y `` is in the compile with X only, and is not in the graph. Build with
-`-D X` for its crossings. Nor does the analysis follow a clock that branches change through the `` `define `` of its
-name or through two declarations of one module. Nothing says what a cell without contents
+Without a warning, the `` `else `` of an `` `ifdef Y `` is not read either if every compile has
+[Y defined](#both-branches-mode) by a source. Nor does the analysis follow a clock that branches
+change through the `` `define `` of its name or through two declarations of one module. Nothing says what a cell without contents
 does with its clocks (a stub with ports only, or a cell that is not declared). Between it and
 the other branches there is a choice only if none of their clocks goes into it. If another
 file declares the cell with contents, these tell which clocks come through. Pass the define

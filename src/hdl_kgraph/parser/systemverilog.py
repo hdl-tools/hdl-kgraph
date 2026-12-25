@@ -46,6 +46,9 @@ Implementation notes:
     (``[[lhs, rhs, inverted], ...]``, #428), present only when non-empty and not
     in an ``if``/``case`` generate construct. With ``net_aliases`` it says through
     which nets a ``set_case_analysis`` value is carried.
+  - A combinational ``always`` without conditions that copies parts of nets
+    (``always_comb v = {b, a};``) has ``attrs["copies"]`` (``[[lhs, rhs], ...]``,
+    #664): the text of every assignment to the nets that it only copies to.
   - A gate or switch primitive (``and u(x, a, b);``, ``not``/``buf``,
     ``bufif*``/``notif*``, MOS, ``cmos`` and pass switches; not pull gates)
     is a PROCESS of its own per instance, ``<type>@<line>`` with
@@ -129,6 +132,7 @@ from __future__ import annotations
 
 import json
 import re
+from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -147,7 +151,7 @@ from hdl_kgraph.graph import protocols
 from hdl_kgraph.graph.selects import SOME_BIT, is_part_copy, without_comments
 from hdl_kgraph.ids import decl_node_id, file_node_id, unique_node_id
 from hdl_kgraph.names import HierStep, any_element, hier_name, hier_steps, is_hier_name
-from hdl_kgraph.parser import cut_statements
+from hdl_kgraph.parser import cut_statements, member_lists
 from hdl_kgraph.parser.base import (
     RESET_NAME_RE,
     SCOPED_KINDS,
@@ -174,6 +178,7 @@ from hdl_kgraph.parser.package_tasks import (
 )
 from hdl_kgraph.parser.positional import (
     Branches,
+    covers_every_compile,
     is_skipped,
     own_branches,
     stored_branches,
@@ -396,6 +401,10 @@ _PAUSE_TYPES = frozenset(
 )
 #: A ``for`` loop that sets a variable it does not declare.
 _SHARED_LOOP_RE = re.compile(r"\bfor\s*\(\s*\w+\s*=")
+#: System functions whose value the arguments alone give, for a constant index (#767).
+_PURE_FUNCTIONS = frozenset(
+    {"$bits", "$clog2", "$high", "$left", "$low", "$right", "$signed", "$size", "$unsigned"}
+)
 #: Nodes that hold their statements in the order they run in.
 _SEQUENCE_TYPES = frozenset({"seq_block", "function_body_declaration", "task_body_declaration"})
 #: Nodes around one statement.
@@ -566,6 +575,15 @@ _PART_RE = re.compile(r"([A-Za-z_][\w$]*)((?:\[[^\[\]]+\])+)")
 #: A select that names another part for each value of a genvar in it (#749):
 #: ``[g]``, ``[g][0].a``; not ``[g/2]``, and no range, which may overlap.
 _STEP_SELECT_RE = re.compile(r"(?:\[\w+\]|\.\w+)+")
+#: A member in a select.
+_SELECTED_MEMBER_RE = re.compile(r"\.\w+")
+#: What may declare a parameter that hides one of the design unit.
+_HIDING_TYPES = _UNIT_DECL_TYPES | _SUBROUTINE_TYPES | {"generate_block", "seq_block", "par_block"}
+
+#: The types that hold each value of a genvar, and a name in a cast to one of them.
+_INDEX_TYPES = r"(?:int|integer|longint)"
+_INDEX_DECL_RE = re.compile(rf"(?:(?:automatic|static|var)\s+)*{_INDEX_TYPES}\b")
+_CAST_NAME_RE = re.compile(rf"{_INDEX_TYPES}'\(([A-Za-z_]\w*)\)")
 
 #: The assignment ops that only move bits, some inverted (#606), least first.
 _MOVES = ("copy", "invert", "not")
@@ -1047,6 +1065,9 @@ class _Walker(_WalkerBase[_Scope]):
         #: mean several has each; None for one that is not inlined (#575).
         self._inlines: dict[int, list[_Inline | None]] = {}
         self._inline_frame: _Inline | None = None
+        #: The parts of nets that the assignments of the process in hand read or write
+        #: in a generate loop (#773), ``None`` when they are not all known.
+        self._loop_parts: _Parts | None = None
         #: The :meth:`_loop_variables` of the process in hand.
         self._own_loops: frozenset[str] = frozenset()
         #: Name -> the extents that a process declares it in, where the name alone does
@@ -1115,7 +1136,11 @@ class _Walker(_WalkerBase[_Scope]):
         # A node may come from a package task parsed from another file's
         # ``inline_source`` (#284), so read its own tree's text.
         text = node.text
-        return "" if text is None else text.decode(errors="replace")
+        return "" if text is None else _decoded(text)
+
+    def _text_before(self, inner: TSNode, outer: TSNode) -> str:
+        """The text of *outer* up to *inner*, a node in it."""
+        return _decoded((outer.text or b"")[: inner.start_byte - outer.start_byte])
 
     # -- small helpers -------------------------------------------------------
 
@@ -2438,7 +2463,7 @@ class _Walker(_WalkerBase[_Scope]):
     def _parsed_declaration(self, text: str) -> TSNode | None:
         """The only task or function of the package that *text* declares, None
         for text that does not parse."""
-        tree = _extern_parser().parse(text.encode())
+        _source, tree = _parsed(_extern_parser(), text.encode())
         self._extern_trees.append(tree)
         decls: list[TSNode] = []
         for pkg in self._children(tree.root_node, "package_declaration"):
@@ -3375,7 +3400,7 @@ class _Walker(_WalkerBase[_Scope]):
         for node in nodes:
             lo, hi = node.start_byte - start, node.end_byte - start
             text[lo:hi] = re.sub(rb"[^\n]", b" ", bytes(text[lo:hi]))
-        inner = text.decode(errors="replace")
+        inner = _decoded(bytes(text))
         found = self._parsed_declaration(f"package p;\n{inner}\nendpackage\n")
         if found is not None:
             self._foreign.add(found.id)
@@ -3956,7 +3981,7 @@ class _Walker(_WalkerBase[_Scope]):
                 and loop is not None
                 and loop.type == "loop_generate_construct"
             ):
-                head = self._text(loop)[: parent.start_byte - loop.start_byte]
+                head = self._text_before(parent, loop)
                 out.append(_loop_range(head))
             parent = parent.parent
         return out[::-1] if any(out) else None
@@ -3974,7 +3999,7 @@ class _Walker(_WalkerBase[_Scope]):
                 and loop is not None
                 and loop.type == "loop_generate_construct"
             ):
-                head = self._text(loop)[: parent.start_byte - loop.start_byte]
+                head = self._text_before(parent, loop)
                 out.append(_loop_expr(head))
             parent = parent.parent
         return out[::-1] if any(out) else None
@@ -4039,14 +4064,20 @@ class _Walker(_WalkerBase[_Scope]):
         return frozenset(out)
 
     def _fixed_genvars(
-        self, site: TSNode, lvalue: TSNode | None, expr: TSNode, data: Container[str]
+        self,
+        site: TSNode,
+        lvalue: TSNode | None,
+        expr: TSNode,
+        data: Container[str],
+        stands: Mapping[str, str] | None = None,
     ) -> frozenset[str]:
         """The names in an index of the assignment of *expr* at *site* that select
         one fixed part per iteration (#749): the variables of the generate loops
         around it, if each net of *data* it reads is another part, or another net,
         in each iteration. One that all iterations read (``o[g] <= m;``) fans out to
         several registers, so there the variables count as an index like any other,
-        as they do in a task, whose arguments may hide them.
+        as they do in a task, whose arguments may hide them. *stands* says what the
+        variables of the process in the selects are there (:meth:`_stands_for`).
         """
         genvars = self._loop_genvars(site) - self._block_nets
         if not genvars or self._inline_frame is not None:
@@ -4054,14 +4085,14 @@ class _Walker(_WalkerBase[_Scope]):
         roots: list[TSNode] = []
         if lvalue is not None:
             self._lvalue_roots(lvalue, roots)
-        targets = {self._part_of(node) for node in roots}
+        targets = {_with_values(self._part_of(node), stands or {}) for node in roots}
         idents: list[TSNode] = []
         self._collect_signal_idents(expr, idents)
         for node in idents:
             name = self._hier_root(node)
             if name not in data:
                 continue
-            part = self._part_of(node)
+            part = _with_values(self._part_of(node), stands or {})
             if genvars.issubset(_WORD_RE.findall(part)) and (
                 part in targets or _STEP_SELECT_RE.fullmatch(part)
             ):
@@ -4069,6 +4100,81 @@ class _Walker(_WalkerBase[_Scope]):
             if name not in self._block_nets or not self._in_iteration(site, name):
                 return frozenset()
         return genvars
+
+    def _note_loop_parts(
+        self,
+        site: TSNode,
+        lvalue: TSNode | None,
+        expr: TSNode,
+        data: Container[str],
+        stands: Mapping[str, str],
+        locals_: Container[str],
+    ) -> None:
+        """Add to :attr:`_loop_parts` the parts of nets that the assignment of *expr* at
+        *site* reads and writes. Arguments as in :meth:`_fixed_genvars`; *locals_* hide
+        other names."""
+        genvars = self._loop_genvars(site)
+        if self._loop_parts is None or not genvars:
+            return
+        if self._inline_frame is not None or not genvars.isdisjoint(self._block_nets):
+            self._loop_parts = None
+            return
+        roots: list[TSNode] = []
+        idents: list[TSNode] = []
+        if lvalue is not None:
+            self._lvalue_roots(lvalue, roots)
+        self._collect_signal_idents(expr, idents)
+        nets = [(self._root_name(node), node) for node in roots]
+        nets += [(name, node) for node in idents if (name := self._hier_root(node)) in data]
+        for name, node in nets:
+            text = self._part_of(node)
+            hidden = set(_WORD_RE.findall(text)) - stands.keys()
+            if any(word in locals_ or word in self._homonyms for word in hidden):
+                self._loop_parts = None
+                return
+            self._loop_parts.setdefault(name, set()).add(_with_values(text, stands))
+
+    def _loop_index_facts(self, proc: Node, site: TSNode) -> None:
+        """Record in ``attrs["loop_parts"]`` what pass 2 needs to tell whether the
+        variables of the generate loops around *site*, which :meth:`_fixed_genvars` left
+        in an index of *proc*, select other bits in each iteration (#773): the parts of
+        the ``nets`` it reads or writes, and the ``loops`` (:meth:`_loop_facts`)."""
+        genvars = self._loop_genvars(site)
+        held = self._loop_parts
+        if not held or genvars.isdisjoint(n for fact in proc.attrs["assigns"] for n in fact[3]):
+            return
+        loops = self._loop_facts(site, " ".join([*genvars, *held]))
+        if loops is None or not all(map(any, zip(loops["ranges"], loops["exprs"], strict=True))):
+            return
+        constants = genvars | self._plain_constants(site)
+        texts = [_SELECTED_MEMBER_RE.sub("", text) for parts in held.values() for text in parts]
+        texts += [spec[at] for spec in loops["exprs"] if spec for at in (0, 2)]
+        if not constants.issuperset(_WORD_RE.findall(" ".join(texts))):
+            return
+        loops["conds"] = [
+            cond for cond in loops.get("conds", ()) if constants.issuperset(_WORD_RE.findall(cond))
+        ]
+        nets = {name: sorted(parts) for name, parts in sorted(held.items())}
+        proc.attrs["loop_parts"] = {"nets": nets, "loops": loops}
+
+    def _plain_constants(self, site: TSNode) -> frozenset[str]:
+        """The parameters of the unit around *site* that no generate block, process or
+        subroutine of it declares again."""
+        unit = site.parent
+        while unit is not None and unit.type not in _UNIT_DECL_TYPES:
+            unit = unit.parent
+        if unit is None:
+            return frozenset()
+        found: list[TSNode] = []
+        self._find_all(unit, frozenset({"param_assignment"}), found)
+        plain: set[str] = set()
+        hidden: set[str] = set()
+        for node in found:
+            at = node.parent
+            while at is not None and at.id != unit.id and at.type not in _HIDING_TYPES:
+                at = at.parent
+            (plain if at is not None and at.id == unit.id else hidden).add(self._identifier(node))
+        return frozenset(plain - hidden)
 
     def _in_iteration(self, site: TSNode, name: str) -> bool:
         """Whether *name* at *site* is a net that the innermost generate loop around
@@ -4356,7 +4462,8 @@ class _Walker(_WalkerBase[_Scope]):
         text, unit = self._text(node), self._holder(node)
         key = unit.start_byte, text
         if key not in self._expressions:
-            tree = _extern_parser().parse(f"module m; assign x = {text}\n; endmodule".encode())
+            code = f"module m; assign x = {text}\n; endmodule".encode()
+            _source, tree = _parsed(_extern_parser(), code)
             expr = self._find_first(tree.root_node, "expression", max_depth=8)
             self._expressions[key] = expr
             if expr is not None:
@@ -5107,6 +5214,7 @@ class _Walker(_WalkerBase[_Scope]):
             if kind is EdgeKind.READS:
                 self._read_in.setdefault(name, set()).add(where)
         reads = set(self._read_in)
+        self._loop_parts = {}
         made: dict[str, _Source] = {}
         facts: set[tuple[str, str, tuple[str, ...], tuple[str, ...]]] = set()
         # #272: a clocked process walks a task it calls as if written in place.
@@ -5137,7 +5245,10 @@ class _Walker(_WalkerBase[_Scope]):
             if blocking:
                 proc.attrs["blocking"] = sorted(blocking)
         else:
-            made = self._made_of(body, assignments, calls, locals_, variable)
+            if not clocked:  # there, a condition does not make all that it guards logic
+                made = self._made_of(body, assignments, calls, locals_, variable)
+                if made:
+                    self._loop_parts = None
             for assignment in assignments:
                 facts.update(self._facts_through(assignment, locals_, made))
         # A call's outputs (and the callee's writes) depend on its inputs and
@@ -5168,6 +5279,9 @@ class _Walker(_WalkerBase[_Scope]):
         proc.attrs["assigns"] = [
             [lhs, op, list(data), list(index)] for lhs, op, data, index in sorted(facts)
         ]
+        self._loop_index_facts(proc, body)
+        if clocked and (held := self._local_reads(assignments, calls, inlines, locals_)):
+            proc.attrs["local_reads"] = sorted(held)
         self._note_copies(proc, assignments, clocked, spelled, inlines)
         if shifts := {part for a in assignments if (part := self._shifted(a))}:
             proc.attrs["shifts"] = sorted(shifts)
@@ -5197,6 +5311,7 @@ class _Walker(_WalkerBase[_Scope]):
         proc.attrs["cond_reads"] = sorted(cond - {""})
         if not (clocked or calls or proc.attrs["cond_reads"]):
             self._record_moves(proc, body, assignments, spelled)
+            self._record_copies(proc, assignments, variable)
         parts: dict[str, Any] = {"r": _known_parts(read), "w": _known_parts(written)}
         if not clocked and any(parts.values()) and len(facts) > 1:
             entries = [
@@ -5220,6 +5335,35 @@ class _Walker(_WalkerBase[_Scope]):
         self._record_select_drops(proc, picks, sites.reads, set(), spelled | called | only_other)
         self._record_elements(proc, body, reads - called, spelled)
         return reads
+
+    def _local_reads(
+        self,
+        assignments: list[TSNode],
+        calls: Sequence[tuple[TSNode, _Callee, _CallFlow]],
+        inlines: list[_Inline],
+        locals_: set[str],
+    ) -> set[str]:
+        """What the variables of a clocked process, and of the tasks written in place, are
+        made of: its facts name neither these nor where they go (#767)."""
+        out: set[str] = set()
+        own = locals_ - self._own_loops
+        frames: list[tuple[list[TSNode], set[str], Mapping[str, str], set[str]]]
+        frames = [(assignments, own, {}, set())]
+        for inline in inlines:
+            inner = self._assignments(inline.body)
+            frames.append((inner, set(inline.locals_), inline.rename, set(inline.locals_)))
+        for nodes, names, rename, hidden in frames:
+            for node in nodes:
+                roots = self._only_written([node])[0]
+                if names.isdisjoint(map(self._root_name, roots)):
+                    continue
+                written = {n.id for n in roots}
+                read = {self._hier_root(n) for n in self._names(node) if n.id not in written}
+                out |= {rename.get(n, n) for n in read - hidden} | self._call_reads(node)
+        for _call, _callee, flow in calls:
+            if not own.isdisjoint(self._root_name(n) for n in flow.driven):
+                out |= flow.data | flow.selects | flow.effects.reads
+        return out - locals_ - {""}
 
     # -- what the variables of a combinational process are made of (#767) ----
 
@@ -5748,10 +5892,234 @@ class _Walker(_WalkerBase[_Scope]):
         if data_t and assignment.parent is not None and assignment.parent.type == _FORCE_TYPE:
             op = "logic"  # it follows its value until the release: no stage of flops
         data = set(data_t) - locals_
-        index = (index | set(index_t)) - locals_
-        index -= self._fixed_genvars(assignment, lvalue, expr, data_t)
+        index |= set(index_t)
+        stands: dict[str, str] = {}
+        if names := index & locals_:
+            fixed = self._fixed_index(assignment, names, locals_)
+            if fixed is None:
+                op = "logic" if op in _MOVES else op  # a multiplexer (#767)
+            elif self._loop_genvars(assignment):
+                stands = self._stands_for(assignment, names)
+            index |= fixed or set()
+        index -= locals_
+        self._note_loop_parts(assignment, lvalue, expr, data_t, stands, locals_)
+        index -= self._fixed_genvars(assignment, lvalue, expr, data_t, stands)
         index.discard("")
         return [(lhs, op, tuple(sorted(data)), tuple(sorted(index))) for lhs in lhs_names]
+
+    # -- the variables of a process in an index (#767) -----------------------
+
+    def _fixed_index(
+        self, assignment: TSNode, names: set[str], locals_: set[str]
+    ) -> set[str] | None:
+        """Whether each of *names*, variables of the process in an index of
+        *assignment*, is the iteration of a loop or a constant there: the names it is
+        made of that pass 2 may know as a constant. ``None`` when that is not proven:
+        then the index is a run-time one."""
+        idents: list[TSNode] = []
+        self._collect_signal_idents(assignment, idents)
+        roots = {n.id for n in self._only_written([assignment])[0]}
+        out: set[str] = set()
+        for node in idents:
+            if node.id not in roots and (name := self._hier_root(node)) in names:
+                found = self._fixed_at(node, name, locals_)
+                if found is None:
+                    return None
+                out |= found
+        return out
+
+    def _fixed_at(self, mention: TSNode, name: str, locals_: set[str]) -> set[str] | None:
+        """:meth:`_fixed_index` of the variable *name* of the process at *mention*: what
+        gives it its value there is the head of a loop around it, or a plain assignment
+        in front of it, in the same block or one around it."""
+        out: set[str] = set()
+        maybe: list[Branches] = []
+        inner = mention
+        while (outer := inner.parent) is not None:
+            if outer.type in _UNIT_DECL_TYPES or outer.type == "par_block":
+                return None
+            if outer.type == "loop_statement":
+                start = self._child(outer, "for_initialization")
+                if start is not None and start.id != inner.id:
+                    head = self._loop_head(outer, name, locals_)
+                    if head is not None:
+                        return out | head
+                if self._writes_to(outer, name):
+                    return None  # of an earlier iteration
+            if outer.type in _SEQUENCE_TYPES:
+                before = [c for c in outer.children if c.end_byte <= inner.start_byte]
+                for statement in reversed(before):
+                    if not self._writes_to(statement, name):
+                        continue
+                    value = self._plain_value(statement, name, outer)
+                    found = None if value is None else self._fixed_names(value, locals_)
+                    if found is None:
+                        return None
+                    out |= found
+                    here, there = self._branches(mention), self._branches(statement)
+                    maybe.append(tuple(test for test in there if test not in here))
+                    if covers_every_compile(maybe):
+                        return out
+            inner = outer
+        return None
+
+    def _stands_for(self, site: TSNode, names: Iterable[str]) -> dict[str, str]:
+        """The text of the value that each of *names*, variables of the process that
+        :meth:`_fixed_index` knows, has at *site*, as far as one assignment gives it and
+        it has room for each value of a genvar."""
+        out: dict[str, str] = {}
+        for name in names:
+            if not self._holds_genvar(site, name):
+                continue
+            inner = site
+            while (outer := inner.parent) is not None and outer.type not in _UNIT_DECL_TYPES:
+                before = [c for c in outer.children if c.end_byte <= inner.start_byte]
+                writes = [c for c in before if self._writes_to(c, name)]
+                if outer.type in _SEQUENCE_TYPES and writes:
+                    value = self._plain_value(writes[-1], name, outer)
+                    if value is not None and self._branches(writes[-1]) == self._branches(site):
+                        used = {self._hier_root(n) for n in self._names(value)} - {name}
+                        text = "".join(self._text(value).split())
+                        text = _with_values(text, self._stands_for(writes[-1], used))
+                        cast = _CAST_NAME_RE.fullmatch(text)
+                        out[name.partition("#")[0]] = cast[1] if cast else text
+                    break
+                if outer.type == "loop_statement" and self._writes_to(outer, name):
+                    break
+                inner = outer
+        return out
+
+    def _holds_genvar(self, site: TSNode, name: str) -> bool:
+        """Whether the declaration of the variable *name* seen at *site* is of an
+        ``int``: a shorter one may be the same in two iterations of a generate loop."""
+        around = site.parent
+        while around is not None and around.type not in _UNIT_DECL_TYPES:
+            for child in around.children if around.type in _SEQUENCE_TYPES else ():
+                decls: list[TSNode] = []
+                self._find_all(child, frozenset({"data_declaration"}), decls)
+                for decl in decls:
+                    held: list[TSNode] = []
+                    self._find_all(decl, frozenset({"variable_decl_assignment"}), held)
+                    if any(
+                        name in map(self._local_or_plain, self._children(n, *_IDENTIFIER_TYPES))
+                        for n in held
+                    ):
+                        return _INDEX_DECL_RE.match(self._text(decl).lstrip()) is not None
+            around = around.parent
+        return False
+
+    def _loop_head(self, loop: TSNode, name: str, locals_: set[str]) -> set[str] | None:
+        """The names that the variable *name* of the ``for`` statement *loop* is made of,
+        ``None`` unless only the head of the loop writes it, from constants."""
+        start, steps = self._child(loop, "for_initialization"), self._child(loop, "for_step")
+        if start is None or steps is None:
+            return None
+        out: set[str] = set()
+        begun = False
+        for node in self._writes_to(loop, name):
+            in_start = self._inside(node, [start])
+            if not in_start and not self._inside(node, [steps]):
+                return None
+            begun = begun or in_start
+            if node.type == "inc_or_dec_expression":
+                continue
+            value = self._child(node, "expression")
+            own = "" if in_start else name
+            found = None if value is None else self._fixed_names(value, locals_, own)
+            if found is None:
+                return None
+            out |= found
+        return out - self._loop_genvars(loop) if begun else None
+
+    def _writes_to(self, region: TSNode, name: str) -> list[TSNode]:
+        """The assignments and declarations in *region* that write or hide the variable
+        *name* of the process, and the arguments of the calls that may."""
+        found: list[TSNode] = []
+        self._find_all(region, _ASSIGNMENT_TYPES, found)
+        out = [
+            node
+            for node in found
+            if any(self._root_name(n) == name for n in self._only_written([node])[0])
+        ]
+        found = []
+        self._find_all(
+            region, frozenset({"variable_decl_assignment", "for_variable_declaration"}), found
+        )
+        out += [
+            n
+            for n in found
+            if name in map(self._local_or_plain, self._children(n, *_IDENTIFIER_TYPES))
+        ]
+        found = []
+        self._find_all(region, frozenset({"list_of_arguments"}), found)
+        for node in found:
+            roots = [n for each in self._children(node, "expression") for n in self._outputs(each)]
+            if name in map(self._root_name, roots) and not self._is_pure(node.parent):
+                out.append(node)
+        return out
+
+    def _outputs(self, actual: TSNode) -> list[TSNode]:
+        out: list[TSNode] = []
+        self._expr_lvalue_roots(actual, out)
+        return out
+
+    def _is_pure(self, call: TSNode | None) -> bool:
+        """Whether *call* is of a system function that only its arguments matter to."""
+        name = None if call is None else self._child(call, "system_tf_identifier")
+        return name is not None and self._text(name) in _PURE_FUNCTIONS
+
+    def _plain_value(self, statement: TSNode, name: str, block: TSNode) -> TSNode | None:
+        """What *statement* of *block* gives the variable *name*, if that is all it does:
+        ``name = value;``, or its declaration with a value."""
+        writes = self._writes_to(statement, name)
+        if len(writes) != 1:
+            return None
+        node = writes[0]
+        value = self._child(node, "expression")
+        if node.type == "variable_decl_assignment":
+            # Without ``automatic`` it gets the value once, before all else.
+            each_time = self._text(statement).split(maxsplit=1)[0] == "automatic"
+            return value if each_time or len(self._writes_to(block, name)) == 1 else None
+        lvalue, op = self._target(node), self._child(node, "assignment_operator")
+        if node.type != "operator_assignment" or lvalue is None or op is None:
+            return None
+        at = node
+        while at.id != statement.id and at.parent is not None:
+            at = at.parent
+            if at.type not in _STATEMENT_TYPES and at.type != "blocking_assignment":
+                return None  # in a condition or a loop
+        plain = self._text(op).strip() == "=" and name.partition("#")[0] in self._whole_targets(
+            lvalue
+        )
+        return value if plain else None
+
+    def _fixed_names(self, value: TSNode, locals_: set[str], own: str = "") -> set[str] | None:
+        """The names in the expression *value* that pass 2 may know as a constant, where
+        all others are constants or iterations: ``None`` for a signal, or for a call
+        that may give another value each time. *own* is left out."""
+        doubt: list[TSNode] = []
+        self._find_all(value, _ASSIGNMENT_TYPES | {"tf_call", "system_tf_call"}, doubt)
+        if value.has_error or not all(map(self._is_pure, doubt)):
+            return None
+        idents: list[TSNode] = []
+        self._collect_signal_idents(value, idents)
+        out: set[str] = set()
+        for node in idents:
+            name = self._hier_root(node)
+            if name in locals_:
+                found = set() if name == own else self._fixed_at(node, name, locals_)
+                if found is None:
+                    return None
+                out |= found
+            elif name in self._unit_constants:
+                continue
+            elif name in self._loop_genvars(node):
+                out.add(name)
+            elif not name or name in self._unit_names or is_hier_name(name):
+                return None
+            else:
+                out.add(name)
+        return out
 
     def _rhs_facts(self, expr: TSNode) -> tuple[str, tuple[str, ...], tuple[str, ...]]:
         """``(op, data roots, index roots)`` of a right-hand side (#190)."""
@@ -6048,6 +6416,9 @@ class _Walker(_WalkerBase[_Scope]):
         op, data, index = self._rhs_facts(expr)
         fixed = self._fixed_genvars(decl, None, expr, data)
         proc.attrs["assigns"] = [[name, op, list(data), [n for n in index if n not in fixed]]]
+        self._loop_parts = {name: {""}}
+        self._note_loop_parts(decl, None, expr, data, {}, ())
+        self._loop_index_facts(proc, decl)
         self._copies.process(proc, False, ()).copies.append((name, self._text(expr)))
         proc.attrs["cond_reads"] = []
         picks: dict[tuple[str, str], list[TSNode]] = {}
@@ -6635,6 +7006,30 @@ class _Walker(_WalkerBase[_Scope]):
                 return None
             inverted, expr = not inverted, kids[1]
 
+    def _record_copies(
+        self, proc: Node, assignments: list[TSNode], variable: Container[str]
+    ) -> None:
+        """Record in ``attrs["copies"]`` (``[[lhs, rhs], ...]``) what a combinational
+        process without conditions copies (#664), when a part of a net is among it
+        (``v = {b, a};``): all assignments to the nets that it only copies to. Nothing
+        when a name of them is *variable*, such as a local or the variable of a loop."""
+        facts = [(fact[0], fact[1] in ("copy", "invert")) for fact in proc.attrs["assigns"]]
+        copied = {name for name, plain in facts if plain} - {n for n, plain in facts if not plain}
+        out: list[list[str]] = []
+        for assignment in assignments:
+            lvalue = self._child(assignment, "variable_lvalue", "net_lvalue")
+            expr = self._child(assignment, "expression")
+            if lvalue is None or expr is None:
+                return
+            left = "".join(without_comments(self._text(lvalue)).split())
+            right = " ".join(without_comments(self._text(expr)).split())
+            if any(word in variable for word in _WORD_RE.findall(f"{left} {right}")):
+                return
+            if copied.intersection(fact[0] for fact in self._assign_facts(assignment, set())):
+                out.append([left, right])
+        if any(is_part_copy(left, right) for left, right in out):
+            proc.attrs["copies"] = out
+
     def _move_facts(self, proc: Node, site: TSNode, moves: Iterable[list[Any] | None]) -> None:
         """Record ``attrs["moves"]`` (#428): *moves*, less the whole-net copies
         in ``net_aliases``. One in an ``if``/``case`` generate construct is left
@@ -7127,7 +7522,7 @@ class _Walker(_WalkerBase[_Scope]):
                 ident = self._child(init, *_IDENTIFIER_TYPES) if init is not None else None
                 names.append(self._text(ident).strip() if ident is not None else "")
                 body = parent.children[-1]
-                heads.append(self._text(parent)[: body.start_byte - parent.start_byte])
+                heads.append(self._text_before(body, parent))
             parent = parent.parent
         if not names:
             return None
@@ -7493,7 +7888,7 @@ class SystemVerilogParser:
         source = normalize_sv_source(text).encode()
         rows: Sequence[int] | None = None
         try:
-            source, tree = _fill_leading_blanks(self._parser, source)
+            source, tree = _parsed(self._parser, source)
             if line_map is not None:
                 source, tree = _separate_branches(self._parser, text, line_map, source, tree)
                 if tree.root_node.has_error:
@@ -7520,9 +7915,7 @@ class SystemVerilogParser:
         return ir
 
     def _read(self, text: str) -> tuple[bytes, TSTree]:
-        return _fill_leading_blanks(
-            self._parser, normalize_sv_source(blank_open_attributes(text)).encode()
-        )
+        return _parsed(self._parser, normalize_sv_source(blank_open_attributes(text)).encode())
 
     def _parses(self, text: str, kind: Kind) -> bool:
         """Whether *text* parses as code of the *kind* (:mod:`.branch_statements`)."""
@@ -7546,9 +7939,58 @@ def _rows_of(found: Sequence[tuple[int, int]], rows: Sequence[int]) -> Iterator[
     return (list(rows[first : last + 1] or rows[-1:]) for first, last in found)
 
 
-def _fill_leading_blanks(parser: TSParser, source: bytes) -> tuple[bytes, TSTree]:
-    """Parse *source* with :data:`_OPEN_CONNECTION` in the leading blank of each
-    positional connection list (``cap u(, clk, d)``, #508). Returns the text
+def _decoded(text: bytes) -> str:
+    """The *text* of a node, without what :mod:`.member_lists` put in."""
+    found = text.decode(errors="replace")
+    return member_lists.unmarked(found) if "\v" in found else found
+
+
+def _parsed(parser: TSParser, source: bytes) -> tuple[bytes, TSTree]:
+    """The tree of *source*, and the text that was parsed for it: *source* with what valid
+    code needs to get around faults of the grammar. A text without an error stays as it is."""
+    source, tree = _fill_leading_blanks(parser, source, parser.parse(source))
+    while tree.root_node.has_error:
+        better = _with_members(parser, source, tree)
+        if better is None:
+            break
+        source, tree = _fill_leading_blanks(parser, *better)
+    return source, tree
+
+
+#: How often :func:`_with_members` parses a text again for one step.
+_MAX_TRIES = 20
+
+
+def _with_members(parser: TSParser, source: bytes, tree: TSTree) -> tuple[bytes, TSTree] | None:
+    """*source* with the parentheses of :mod:`.member_lists`, and its tree, if that has fewer
+    errors than *tree* and each of them is where one was (#757). Tried for the lists at all
+    errors, for all lists, as an error can hide the next one, and for those at each error, as
+    another one may be a real one."""
+    lists = member_lists.member_lists(source)
+    if not lists:
+        return None
+    errors = _error_extents(tree.root_node)
+    tried = {source}
+    for some in (errors, [(0, len(source))], *([error] for error in sorted(errors))):
+        changed, added = member_lists.bracketed(source, lists, some)
+        if changed in tried:
+            continue
+        if len(tried) > _MAX_TRIES:
+            break
+        tried.add(changed)
+        new = parser.parse(changed)
+        left = _error_extents(new.root_node)
+        starts = [start - bisect_left(added, start) for start, _end in left]
+        if len(left) < len(errors) and all(
+            any(first <= start <= last for first, last in errors) for start in starts
+        ):
+            return changed, new
+    return None
+
+
+def _fill_leading_blanks(parser: TSParser, source: bytes, tree: TSTree) -> tuple[bytes, TSTree]:
+    """*source*, whose tree is *tree*, parsed with :data:`_OPEN_CONNECTION` in the leading
+    blank of each positional connection list (``cap u(, clk, d)``, #508). Returns the text
     parsed as well.
 
     The grammar has no rule for a list that starts with a blank. How it recovers
@@ -7558,7 +8000,6 @@ def _fill_leading_blanks(parser: TSParser, source: bytes) -> tuple[bytes, TSTree
     The name is inserted within its line, so the line map holds, and holds no
     comma, so :func:`original_column` tells it from the text.
     """
-    tree = parser.parse(source)
     # An insertion can uncover a list that the error before it had swallowed.
     while tree.root_node.has_error:
         blanks = [
@@ -7600,9 +8041,7 @@ def _separate_branches(
         if separated in (text, tried):
             continue
         tried = separated
-        parsed = _fill_leading_blanks(
-            parser, normalize_sv_source(blank_open_attributes(separated)).encode()
-        )
+        parsed = _parsed(parser, normalize_sv_source(blank_open_attributes(separated)).encode())
         found = _count_errors(parsed[1].root_node)
         if found < errors or (strict and found == errors):
             return parsed
@@ -7610,13 +8049,19 @@ def _separate_branches(
 
 
 def _count_errors(root: TSNode) -> int:
-    count, pending = 0, [root]
+    return len(_error_extents(root))
+
+
+def _error_extents(root: TSNode) -> list[tuple[int, int]]:
+    """The first byte, and the one behind the last, of each syntax error."""
+    found, pending = [], [root]
     while pending:
         node = pending.pop()
         if node.has_error:
-            count += node.is_error or node.is_missing
+            if node.is_error or node.is_missing:
+                found.append((node.start_byte, node.end_byte))
             pending.extend(node.children)
-    return count
+    return found
 
 
 def _opens_connections(root: TSNode, paren: int) -> bool:
@@ -7678,6 +8123,20 @@ def _merge_blocking(states: list[_BlockingState]) -> _BlockingState:
                 old = old or entry[1]
         out[name] = (defs, old)
     return out
+
+
+def _with_values(text: str, values: Mapping[str, str]) -> str:
+    """*text* with each name of *values* replaced by its value."""
+
+    def value(match: re.Match[str]) -> str:
+        found = values.get(match[0])
+        lo, hi = match.span()
+        if found is None or text[lo - 1 : lo] == ".":
+            return match[0]
+        alone = text[lo - 1 : lo] + text[hi : hi + 1] in ("[]", "()", "")
+        return found if alone else f"({found})"
+
+    return _WORD_RE.sub(value, text) if values else text
 
 
 def _either(one: _Source, other: _Source) -> _Source:

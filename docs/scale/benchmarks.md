@@ -4158,6 +4158,39 @@ Per task, median of 4 repetitions:
   nested, list the same crossings as the same design with ports or nets of one module in
   place of the variables, and call the same ones synchronized.
 
+  **Lists with a struct member in parentheses (#757).** Base 73a2d7d (the changes joined with #664, and #763),
+  on the whole repository of the design: every node, edge and summary is the same with and without
+  `SYNTHESIS`, as no file of the design has such a list. A text without a syntax error is parsed once, as
+  before. A build takes 51.5 to 61.3 and 47.4 to 48.6 s of CPU time (54.4 to 61.7 and 47.0 to 51.1 s before, on
+  a busy machine), with the same memory. 800 small random designs, 629 of them with a list that the grammar
+  rejects, have the graph of the same text with the parentheses written by hand, and list each of the
+  5,156 pairs of a register and another clock that they were made with. Of the 2,574 of the first 400, 929
+  were missing before.
+
+  **Branches in front of the ports of an instance (#763).** Base d7b7c2d (the changes joined with #664, #737
+  and #760), on the whole repository of the design: the clock summary is the same with and without
+  `SYNTHESIS`. The design has one such instance, whose skipped module is an empty stub; its file no longer
+  falls back. A build takes 50.7 to 52.3 and 45.9 to 50.3 s of CPU time (55.3 to 57.2 and 44.6 to 49.7 s
+  before, on a busy machine), with the same memory. 720 small random designs with such instances list every
+  register that a crossing of one of their compiles ends at. Of 80 designs that were tried before the
+  change, each fell back, and 67 such registers were missing.
+
+  **Macros whose text a branch overrides (#771).** Base b05c432 (#755), on the whole repository of the design:
+  every summary, node and edge is the same with and without `SYNTHESIS`, as the design has no such macro. A
+  build takes 60.6 to 62.1 and 52.3 to 54.2 s of CPU time (59.3 to 61.9 and 52.4 to 53.7 s before; 2 runs side by
+  side on a busy machine). Of the 1,202 crossings that the real compiles of 650 random designs have, with macros
+  of several texts in indexes, ranges, widths and overrides, all are listed; before, 31 were not. 72 rows stand
+  for no compile (157 before).
+
+  **Macros that not every compile has (#755).** Base 7f3b2ec (#737, #664 and the changes joined with them), on
+  the whole repository of the design: every summary, node and edge is the same with and without `SYNTHESIS`,
+  as the design has no such macro. A build takes 55.1 to 65.1 and 53.9 to 57.7 s of CPU time (55.8 to 64.6 and
+  54.6 s before; 2 runs side by side on a busy machine).
+  Of the 1,276 crossings that the real compiles of 600 random designs with such macros have, all are
+  listed; before, 145 were not. 457 rows stand for no compile (327 before): 363 for two conditions that the
+  `` `define `` directives keep apart, 83 for the branches of one macro in two modules, 11 for those of one in
+  one module. 30,000 random texts keep all code that a compile reads; before, 202 of 6,000 did not.
+
   **Copies of vectors bit by bit (#664).** Base 5b593a4 (#723, #586 and the changes joined with them), on the
   whole repository of the design: the clock summary is the same with and without `SYNTHESIS`, with its
   uncapped rows and all counts. A build with the summary takes 53.1 and 43.5 s of CPU time (52.3 and 43.3 s

@@ -4,10 +4,13 @@
 `else
   leaf h (.ca(ca), .cb(cb), .d(d), .q(q));
 `endif
+  case (1)
+    1:
 `ifdef RING
-  fast_leaf r (
+      fast_leaf r (
 `else
-  leaf r (
+      leaf r (
 `endif
-    .ca(ca), .cb(cb), .d(d), .q(q)
-  );
+        .ca(ca), .cb(cb), .d(d), .q(q)
+      );
+  endcase

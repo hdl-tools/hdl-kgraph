@@ -30,7 +30,7 @@ from hdl_kgraph.graph import bounded_link, builder, power
 from hdl_kgraph.graph.summary import power_summary
 from hdl_kgraph.incremental import ChangeSet
 from hdl_kgraph.parser import systemverilog, tcl
-from hdl_kgraph.parser.preprocessor import PreprocessedFile, Preprocessor
+from hdl_kgraph.parser.preprocessor import MacroEvent, PreprocessedFile, Preprocessor
 from hdl_kgraph.parser.systemverilog import SystemVerilogParser
 from hdl_kgraph.pipeline import (
     HEADER_SCOPE_META,
@@ -11980,6 +11980,7 @@ def test_update_whose_database_changes_before_the_write_matches_a_build(
 
 _SD_SKIPPED = "`ifdef FAST\n`define NO_BODY\n`endif\n"
 _SD_SELECTED = "`ifndef FAST\n`define NO_BODY\n`endif\n"
+_SD_ALWAYS = "`define NO_BODY\n"
 _SD_UNDEF = "`define NO_BODY\n`ifdef FAST\n`undef NO_BODY\n`endif\n"
 
 
@@ -12016,22 +12017,33 @@ _SD_ALTERNATIVE = [("b_top.sv", 0.6), ("z_late.sv", 0.6)]
         # Open either way: no other unit reads differently.
         ("", _SD_SKIPPED, _SD_LISTED, None),
         (_SD_SKIPPED, "", _SD_LISTED, None),
-        (_SD_SKIPPED, _SD_SELECTED, [], "`NO_BODY now defined"),
-        (_SD_SELECTED, _SD_SKIPPED, _SD_LISTED, "`NO_BODY no longer defined"),
-        ("", _SD_SELECTED, [], "`NO_BODY now defined"),
-        (_SD_SELECTED, _SD_UNDEF, _SD_ALTERNATIVE, "`NO_BODY changed"),
-        (_SD_UNDEF, _SD_SELECTED, [], "`NO_BODY changed"),
+        (_SD_SKIPPED, _SD_ALWAYS, [], "`NO_BODY now defined"),
+        (_SD_ALWAYS, _SD_SKIPPED, _SD_LISTED, "`NO_BODY no longer defined"),
+        ("", _SD_ALWAYS, [], "`NO_BODY now defined"),
+        (_SD_ALWAYS, _SD_UNDEF, _SD_ALTERNATIVE, "`NO_BODY changed"),
+        (_SD_UNDEF, _SD_ALWAYS, [], "`NO_BODY changed"),
         (_SD_SKIPPED, _SD_UNDEF, _SD_ALTERNATIVE, "`NO_BODY now defined"),
+        # #755: a compile with FAST has the crossing.
+        ("", _SD_SELECTED, _SD_ALTERNATIVE, "`NO_BODY now defined"),
+        (_SD_SELECTED, "", _SD_LISTED, "`NO_BODY no longer defined"),
+        (_SD_SELECTED, _SD_ALWAYS, [], "`NO_BODY changed"),
+        (_SD_ALWAYS, _SD_SELECTED, _SD_ALTERNATIVE, "`NO_BODY changed"),
+        (_SD_SELECTED, _SD_UNDEF, _SD_ALTERNATIVE, "`NO_BODY changed"),
     ],
     ids=[
         "gain",
         "lose",
-        "to-selected",
+        "to-always",
         "to-skipped",
-        "gain-selected",
+        "gain-always",
         "gain-undef",
         "lose-undef",
         "define-to-undef",
+        "gain-selected",
+        "lose-selected",
+        "selected-to-always",
+        "always-to-selected",
+        "selected-to-undef",
     ],
 )
 def test_incremental_matches_full_macro_of_a_skipped_branch(
@@ -12086,14 +12098,14 @@ def test_incremental_matches_full_define_moved_within_the_testing_file(
     (tmp_path / "a_cfg.sv").write_text("")
     run_build(tmp_path)
     for old, new, view in (
-        ("`ifdef FAST", "`ifndef FAST", []),
+        ("`ifdef FAST", "`ifndef FAST", [("plain.sv", 0.6)]),
         ("`ifndef FAST", "`ifdef FAST", [("plain.sv", 1.0)]),
     ):
         _replace(tmp_path, "plain.sv", old, new)
         assert _update_report(tmp_path).full_rebuild_reason is None
         assert _sd_view(tmp_path) == view
         _sd_matches_build(tmp_path)
-    (tmp_path / "a_cfg.sv").write_text(_SD_SELECTED)
+    (tmp_path / "a_cfg.sv").write_text(_SD_ALWAYS)
     assert _update_report(tmp_path).reparsed == {
         "a_cfg.sv": "changed",
         "plain.sv": "`NO_BODY now defined",
@@ -12132,16 +12144,17 @@ def test_update_of_a_database_without_the_branch_of_a_macro_matches_full(
 ) -> None:
     """#493: a database built before misses the crossings and its stored events
     do not say which branch a macro is from: it is rebuilt, once."""
-    note = Preprocessor._note_change
+    change_now = Preprocessor._change
 
-    def old_note(self: Preprocessor, name: str, defined: bool) -> bool:
-        note(self, name, defined)
+    def old_change(self: Preprocessor, op: Any, name: str, macro: Any = None) -> MacroEvent:
+        change_now(self, op, name, macro)
         for frame in self._cond:
             frame.macros.clear()
-        return False
+            frame.names.clear()
+        return MacroEvent(op=op, name=name, macro=macro)
 
     _sd_project(tmp_path, fixtures_dir, _SD_SKIPPED)
-    monkeypatch.setattr(Preprocessor, "_note_change", old_note)
+    monkeypatch.setattr(Preprocessor, "_change", old_change)
     db = run_build(tmp_path).db_path
     monkeypatch.undo()
     assert _sd_view(tmp_path) == []  # missed
@@ -14338,6 +14351,44 @@ def test_incremental_matches_full_branch_ends(
     assert updated == _tables(tmp_path)
 
 
+# -- #763: branches in front of the ports of an instance -----------------------
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
+@pytest.mark.parametrize(
+    ("file", "old", "new"),
+    [
+        ("top.sv", "`ifdef FAST\n  one u_open (", "`ifdef FAST\n  two u_open ("),
+        ("top.sv", "`ifdef FAST\n  one u_open (", "`ifdef WIDE\n  one u_open ("),
+        ("top.sv", "    .c(cb), .d(a), .q(q[0])", "    .c(ca), .d(a), .q(q[0])"),
+        ("top.sv", "`ifdef FAST\n  held\n`else\n  free\n`endif", "  held"),
+        ("cells.sv", "  always_ff @(posedge c) q <= d;\nendmodule\n\nmodule two", "MOVED"),
+        ("cells.sv", "module two ", "module other "),
+    ],
+    ids=["module", "macro", "port", "whole", "cell", "gone"],
+)
+def test_incremental_matches_full_instance_branches(
+    tmp_path: Path, fixtures_dir: Path, file: str, old: str, new: str, back: bool
+) -> None:
+    src = fixtures_dir / "instance_branches"
+    for path in sorted(src.iterdir()):
+        shutil.copy(path, tmp_path / path.name)
+    if new == "MOVED":
+        new = "  logic m;\n  always_ff @(posedge c) {q, m} <= {m, d};\nendmodule\n\nmodule two"
+    text = (src / file).read_text()
+    assert text.count(old) == 1
+    versions = [text, text.replace(old, new)]
+    if back:
+        versions.reverse()
+    (tmp_path / file).write_text(versions[0])
+    run_build(tmp_path)
+    (tmp_path / file).write_text(versions[1])
+    _update(tmp_path)
+    updated = _tables(tmp_path)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
 # -- #723: registers of one instance on the nets of another --------------------
 
 
@@ -16137,6 +16188,34 @@ def test_incremental_matches_full_process_variables(
     assert updated == _tables(tmp_path)
 
 
+@pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
+def test_incremental_matches_full_process_variable_index(tmp_path: Path, back: bool) -> None:
+    """#767: the index in a variable of the process turns from a constant into a net."""
+
+    def kind() -> str | None:
+        (row,) = json.loads(_clock_summary(tmp_path) or "{}")["cdc_suspects"]
+        return (row["synchronizer"] or {}).get("kind")
+
+    text = (
+        "module top(input logic ca, cb, input logic [3:0] d, output logic q);\n"
+        "  logic [3:0] a; logic s;\n  always_ff @(posedge ca) a <= d;\n"
+        "  always_ff @(posedge cb) begin\n    automatic int g; g = 2; s <= a[g]; q <= s;\n"
+        "  end\nendmodule\n"
+    )
+    texts = [(text, "multi_bit_n_flop"), (text.replace("g = 2;", "g = d[1:0];"), None)]
+    if back:
+        texts.reverse()
+    (tmp_path / "top.sv").write_text(texts[0][0])
+    run_build(tmp_path)
+    assert kind() == texts[0][1]
+    (tmp_path / "top.sv").write_text(texts[1][0])
+    _update(tmp_path)
+    updated = _tables(tmp_path)
+    assert kind() == texts[1][1]
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
 @pytest.mark.parametrize("back", [False, True])
 def test_incremental_matches_full_generate_stages(tmp_path: Path, back: bool) -> None:
     """A stage in a generate loop follows an edit of its index (#749)."""
@@ -16163,3 +16242,63 @@ def test_incremental_matches_full_generate_stages(tmp_path: Path, back: bool) ->
     run_build(tmp_path)
     assert updated == _tables(tmp_path)
     assert listed == [("w", "multi_bit_n_flop" if back else "logic_in_chain")]
+
+
+@pytest.mark.parametrize("step", [1, 0])
+def test_incremental_matches_full_generate_index(tmp_path: Path, step: int) -> None:
+    """A stage in a generate loop follows a parameter that another file sets (#773)."""
+    (tmp_path / "leaf.sv").write_text(
+        "module leaf #(parameter K = 1) (input logic ca, cb, input logic [3:0] d,\n"
+        "                                output logic [3:0] o);\n"
+        "  logic [3:0] w, m;\n"
+        "  always_ff @(posedge ca) w <= d;\n"
+        "  for (genvar g = 0; g < 4; g++) begin : l\n"
+        "    always_ff @(posedge cb) begin m[g] <= w[3-K*g]; o[g] <= m[g]; end\n"
+        "  end\n"
+        "endmodule\n"
+    )
+    path = tmp_path / "top.sv"
+    text = (
+        "module top(input logic ca, cb, input logic [3:0] d, output logic [3:0] o);\n"
+        "  leaf #(.K({})) u(.ca, .cb, .d, .o);\n"
+        "endmodule\n"
+    )
+    path.write_text(text.format(1 - step))
+    run_build(tmp_path)
+    path.write_text(text.format(step))
+    _update(tmp_path)
+    updated, listed = _tables(tmp_path), _package_crossings(tmp_path)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+    assert listed == [("w", "multi_bit_n_flop" if step else "logic_in_chain")]
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("({v[1], s.b} == 2'b11)", "({v[1], (s.b)} == 2'b11)"),
+        ("({v[1], s.b} == 2'b11)", "({v[1], s.b} == )"),
+        ("({v[1], s.b} == 2'b11)", "d"),
+        ("sub u_sub (.i(({d, s.a, s.b})), .o(u));", "sub u_sub (.i(({d, d, d})), .o(u));"),
+    ],
+    ids=["by_hand", "wrong", "no_list", "port"],
+)
+@pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
+def test_incremental_matches_full_member_lists(
+    tmp_path: Path, fixtures_dir: Path, old: str, new: str, back: bool
+) -> None:
+    """#757: a statement with a list that the grammar rejects comes or goes."""
+    text = (fixtures_dir / "member_lists" / "top.sv").read_text()
+    assert old in text
+    texts = [text, text.replace(old, new, 1)]
+    if back:
+        texts.reverse()
+    (tmp_path / "top.sv").write_text(texts[0])
+    run_build(tmp_path)
+    before = _tables(tmp_path)
+    (tmp_path / "top.sv").write_text(texts[1])
+    _update(tmp_path)
+    updated = _tables(tmp_path)
+    assert updated != before
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
