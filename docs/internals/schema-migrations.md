@@ -2163,3 +2163,23 @@ A statement with `({v[1], s.b} == 2'b11)` was a syntax error. It now has the nod
 it has with `(s.b)` in its place, with the `expr_text` and the columns of the source. No attr,
 table, column, metadata key or IR encoding changes. `update` rebuilds a database another version of
 the tool wrote (#526); until then these statements are missing.
+
+### The bits of VHDL nets need no bump (#664)
+
+A VHDL PROCESS has the attr `parts` with the keys `r` and `w` of a SystemVerilog one, `r.a(1)`
+written as `.a[1]`, and `loops` where the variable of a generate loop is in a part. The `expr_facts`
+of a CONNECTS edge to a static part of a net (#574) also hold its `parts` and, as `text`, the
+part as SystemVerilog writes it (`v[2:1]`); those of a record field have no `op`. A process has no
+READS edge to a variable of its own or to the parameter of a loop any more, and no undeclared net
+stands for one. No table, column, metadata key or IR encoding changes. `update` rebuilds a
+database another version of the tool wrote (#526).
+
+### VHDL port maps by element need no bump (#789)
+
+The IR has one CONNECTS ref for all elements of a port (`d(0) => a, d(1) => b`), with their selects
+and actuals in the attr `pieces`. In the graph it is one CONNECTS edge to the port with the
+`expr_text` `b & a`, in place of one edge per element to the entity, and READS / DRIVES edges come
+with it. The `expr_facts` of a connection to nets side by side hold `data`, `parts` and `text`
+(`{b,a[1]}`), without an `op`. An instance of an entity with generics by position has their names in
+`param_overrides`. No table, column, metadata key or IR encoding changes. `update` rebuilds a
+database another version of the tool wrote (#526); until then these crossings are missing.

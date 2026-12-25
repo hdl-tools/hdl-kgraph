@@ -70,7 +70,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -615,10 +615,37 @@ class _Walker(_WalkerBase[_Scope]):
             for child in node.children:
                 if child.type == "identifier_list":
                     out.update(map(vhdl_name, self._named_texts(child)))
-                elif child.type != "sequential_block":
+                elif child.type not in ("sequential_block", "subprogram_definition"):
                     walk(child)
 
         walk(process)
+        return out
+
+    def _loop_parameters(self, site: TSNode) -> set[str]:
+        """The parameters of the ``for`` loops around *site* in its process."""
+        out: set[str] = set()
+        parent = site.parent
+        while parent is not None and parent.type != "process_statement":
+            if parent.type == "loop_statement":
+                loop = self._child(parent, "for_loop")
+                spec = self._child(loop, "parameter_specification") if loop else None
+                name = self._child(spec, "identifier") if spec else None
+                if name is not None:
+                    out.add(self._norm(name).strip())
+            parent = parent.parent
+        return out
+
+    def _block_constants(self, site: TSNode) -> set[str]:
+        """What the generate and ``block`` statements around *site* declare as constants;
+        one may hide a generic of the entity."""
+        out: set[str] = set()
+        parent = site.parent
+        while parent is not None and parent.type not in _SCOPE_STOP:
+            for head in parent.children:
+                for declared in self._children(head, "constant_declaration"):
+                    names = self._child(declared, "identifier_list")
+                    out.update(map(vhdl_name, self._named_texts(names)) if names else ())
+            parent = parent.parent
         return out
 
     # -- dataflow (M5) ------------------------------------------------------------
@@ -749,6 +776,15 @@ class _Walker(_WalkerBase[_Scope]):
         target_ids = {t.id for t in (*targets, *released)}
         names: list[tuple[str, TSNode]] = []
         self._collect_names(body, names)
+        # A variable, or the parameter of a loop, is no net (#664): its process reads what
+        # it is made of. One with the name of a net may be that net, behind an alias.
+        names = [
+            (name, ref)
+            for name, ref in names
+            if name in self._nets
+            or name not in variables
+            and name not in self._loop_parameters(ref)
+        ]
 
         emitted: set[tuple[EdgeKind, str]] = set()
 
@@ -798,6 +834,9 @@ class _Walker(_WalkerBase[_Scope]):
                     confidence=CONFIDENCE_HEURISTIC,
                     evidence="name",
                 )
+        roots = [(self._target_root(target), target) for target in targets]
+        reads_ = [(name, ref) for name, ref in names if ref.id not in target_ids]
+        self._data_parts(proc, body, reads_, roots, variables)
         if targets and unclear and not clock_names:
             proc.attrs["unclear_clock"] = sorted(unclear)
         reads = {name for kind, name in emitted if kind is EdgeKind.READS}
@@ -810,6 +849,13 @@ class _Walker(_WalkerBase[_Scope]):
                     confidence=CONFIDENCE_HEURISTIC,
                     evidence="name",
                 )
+
+    def _select_text(self, ref: TSNode, name: str) -> str:
+        """What the ``name`` node *ref* has behind the *name* of its net, without an
+        attribute: ``(3 downto 2)`` of ``v(3 downto 2)``."""
+        steps = [c for c in ref.children if c.is_named and c.type != "attribute"]
+        taken = 3 if name.startswith("work.") else 1
+        return " ".join(self._text(step) for step in steps[taken:])
 
     def _clock_text(self, site: TSNode) -> str:
         """The net on whose edge the clock *site* waits, as it is written: ``ck(0)``
@@ -838,11 +884,49 @@ class _Walker(_WalkerBase[_Scope]):
         reads: dict[str, set[str]] = {name: set() for name in found if any(found[name])}
         for name, ref in names:
             if name in reads:
-                reads[name].add(vhdl_select(net_text(ref)[len(name) :]))
+                reads[name].add(vhdl_select(self._select_text(ref, name)))
         if reads:
             proc.attrs["parts"]["r"] = {name: sorted(held) for name, held in sorted(reads.items())}
         if loops:
             proc.attrs["loops"] = loops
+
+    def _data_parts(
+        self,
+        proc: Node,
+        site: TSNode,
+        reads: Iterable[tuple[str, TSNode]],
+        writes: Iterable[tuple[str, TSNode]],
+        variables: Collection[str] = (),
+    ) -> None:
+        """``attrs["parts"]`` with the parts of nets that the process *proc* reads (``r``)
+        and writes (``w``), as the SystemVerilog parser records them (#664): ``v(0)`` and
+        ``r.a`` for the nets that it never names whole. A select that names one of the
+        *variables* of the process, or the parameter of a loop, stands for all of the net.
+        With the ``attrs["loops"]`` that the selects need."""
+        parts = proc.attrs.get("parts") or {}
+        every: dict[str, set[str]] = {}
+        for key, names in (("r", reads), ("w", writes)):
+            found: dict[str, set[str]] = {}
+            for name, ref in names:
+                select = vhdl_select(self._select_text(ref, name))
+                words = set(map(vhdl_name, vhdl_identifiers(select)))
+                if words and not words.isdisjoint(
+                    {*variables, *self._loop_parameters(ref), *self._block_constants(ref)}
+                ):
+                    select = ""
+                found.setdefault(name, set()).add(select)
+            known = {n: sorted(texts) for n, texts in sorted(found.items()) if "" not in texts}
+            if known:
+                parts[key] = {**known, **parts.get(key, {})}
+                for name, texts in known.items():
+                    every.setdefault(name, set()).update(texts)
+        if not every:
+            return
+        proc.attrs["parts"] = parts
+        if loops := self._loop_facts(site, every):
+            held = proc.attrs.get("loops") or {}
+            nets = {**loops.get("nets", {}), **held.get("nets", {})}
+            proc.attrs["loops"] = {**loops, **({"nets": nets} if nets else {})}
 
     def _loop_facts(self, site: TSNode, nets: Mapping[str, Iterable[str]]) -> dict[str, Any] | None:
         """The ``for ... generate`` loops around *site*, as the SystemVerilog parser's
@@ -903,8 +987,11 @@ class _Walker(_WalkerBase[_Scope]):
                 self._dataflow_ref(EdgeKind.READS, proc, name, site, role="rhs")
         if register is not None:
             self._register_refs(proc, register, seen, node)
-        elif len(targets) == 1 and guard is None:
+        sites = register.clock_sites if register is not None else ()
+        reads = [(n, ref) for n, ref in names if ref.id not in target_ids and ref.id not in sites]
+        if register is None and len(targets) == 1 and guard is None:
             self._part_copy(proc, node, targets[0])
+        self._data_parts(proc, node, reads, driven)
 
     def _part_copy(self, proc: Node, node: TSNode, target: TSNode) -> None:
         """``attrs["part_copies"]`` of a concurrent assignment that copies or gates
@@ -1368,6 +1455,8 @@ class _Walker(_WalkerBase[_Scope]):
         value_key = "expr_text" if kind is EdgeKind.CONNECTS else "value_text"
         position = 0
         genvars = self._loop_vars(node) if kind is EdgeKind.CONNECTS else set()
+        pieces: dict[str, list[list[str]]] = {}
+        found: list[tuple[TSNode, dict[str, Any]]] = []
         for element in self._children(assoc_list, "association_element"):
             # Named ``formal => actual`` has a direct ``name`` child for the
             # formal; a positional actual's expression is the only child.
@@ -1382,11 +1471,43 @@ class _Walker(_WalkerBase[_Scope]):
                 attrs["position"] = position
                 position += 1
             if kind is EdgeKind.CONNECTS:
+                port, select = self._formal(formal) if formal is not None else ("", "")
+                if select:  # one connection for all pieces of a port (#789)
+                    attrs[name_key] = port
+                    if port in pieces:
+                        pieces[port].append([select, attrs[value_key]])
+                        continue
+                    attrs["pieces"] = pieces[port] = [[select, attrs[value_key]]]
+                elif port:
+                    attrs[name_key] = port
                 attrs["wildcard"] = False
-                used = genvars.intersection(map(vhdl_name, vhdl_identifiers(attrs["expr_text"])))
-                if used:
-                    attrs["genvars"] = sorted(used)
+            found.append((element, attrs))
+        for element, attrs in found:
+            if kind is EdgeKind.CONNECTS:
+                texts = [attrs["expr_text"], *(actual for _at, actual in attrs.get("pieces", ()))]
+                used = {vhdl_name(word) for text in texts for word in vhdl_identifiers(text)}
+                if used & genvars:
+                    attrs["genvars"] = sorted(used & genvars)
             self._ref(kind, inst.id, target, element, **attrs)
+
+    def _formal(self, formal: TSNode) -> tuple[str, str]:
+        """``(name, what stands behind it)`` of a formal in a port map (#789): ``("d",
+        "(0)")`` of ``d(0)``, and of ``std_logic_vector(d(0))``, too. ``to_x(q)`` with a
+        function of the design looks like an element, so the link tells them apart."""
+        first = next((c for c in formal.children if c.is_named), None)
+        while first is not None and is_library_name(first):
+            names: list[tuple[str, TSNode]] = []
+            for child in formal.children:
+                if child.is_named and child.id != first.id:
+                    self._collect_names(child, names)
+            if len(names) != 1:
+                return "", ""
+            formal = names[0][1]
+            first = next((c for c in formal.children if c.is_named), None)
+        if first is None:
+            return "", ""
+        name = vhdl_name(self._text(first))
+        return name, self._select_text(formal, "")
 
     # -- configurations ------------------------------------------------------------
 

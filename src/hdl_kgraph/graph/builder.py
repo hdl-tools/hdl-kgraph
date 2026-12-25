@@ -92,7 +92,7 @@ from collections import defaultdict
 from collections.abc import Callable, Collection, Container, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from functools import partial
-from itertools import product, repeat
+from itertools import pairwise, product, repeat
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 
@@ -146,7 +146,14 @@ from hdl_kgraph.graph.provenance import (
     plan_provenance,
     superseded_refs,
 )
-from hdl_kgraph.graph.selects import vhdl_select
+from hdl_kgraph.graph.selects import (
+    UNKNOWN,
+    moved_parts,
+    nets_in,
+    read_net_expr,
+    vhdl_net_text,
+    vhdl_select,
+)
 from hdl_kgraph.graph.synchronizers import multi_bit
 from hdl_kgraph.graph.uvm import derive_test_covers
 from hdl_kgraph.graph.vhdl_bindings import Binding, Target, added, covered, governing
@@ -863,7 +870,16 @@ def _select_shape(expr_text: str) -> tuple[str, str] | None:
     return head.group(1), rest
 
 
-_VHDL_SELECT_RE = re.compile(rf"({EXTENDED_ID}|[A-Za-z]\w*)\s*\(")
+_VHDL_SELECT_RE = re.compile(rf"({EXTENDED_ID}|[A-Za-z]\w*)\s*(?=[(.])")
+_VHDL_FIELD_RE = re.compile(rf"\s*\.\s*({EXTENDED_ID}|[A-Za-z]\w*)")
+#: ``(q(0))`` behind the name of a function: the port, and what is behind it.
+_PIECE_RE = re.compile(rf"\(\s*({EXTENDED_ID}|[A-Za-z]\w*)\s*((?:[(.].*)?)\)", re.DOTALL)
+#: A select with numbers for one place of a vector, or a range of it.
+_PLACE_RE = re.compile(r"\[(\d+)(?::(\d+))?\]")
+#: The direction of the vector that a VHDL type says it is.
+_DIRECTION_RE = re.compile(r"\s(downto|to)\s", re.IGNORECASE)
+#: What needs no parentheses beside a ``&``.
+_VHDL_TERM_RE = re.compile(rf"(?:{EXTENDED_ID}|[A-Za-z]\w*)(?:\([^()]*\)|\.\w+)*|'.'|\"[^\"]*\"")
 #: One index: no range, no list, no attribute, nothing nested.
 _VHDL_ELEMENT_RE = re.compile(
     r"\(((?:(?!\b(?:downto|to|range)\b)[^(),'])+)\)", re.IGNORECASE | re.DOTALL
@@ -889,18 +905,49 @@ def _own_path(expr_text: str, paths: Collection[str]) -> str:
 
 
 def _vhdl_select(expr_text: str) -> tuple[str, str] | None:
-    """``(base, index text)`` when the VHDL *expr_text* is ``base(...)...``: one
-    name followed only by parentheses (#574), else ``None``. A call and a type
-    conversion look the same."""
+    """``(base, select)`` when the VHDL *expr_text* is ``base(...)...``: one name
+    followed only by parentheses (#574) and fields (#664), else ``None``. A call and
+    a type conversion look the same."""
     head = _VHDL_SELECT_RE.match(expr_text)
     if head is None:
         return None
-    rest, depth = _LITERAL_RE.sub("0", expr_text[head.end() - 1 :]).rstrip(), 0
-    for ch in rest:
+    rest, depth = _LITERAL_RE.sub("0", expr_text[head.end() :]).rstrip(), 0
+    for ch in _outside_fields(rest):
         depth += (ch == "(") - (ch == ")")
         if depth < 0 or (depth == 0 and ch != ")" and not ch.isspace()):
-            return None  # ``q(1) and y``, ``m(1).f``: not a plain select
+            return None  # ``q(1) and y``: not a plain select
     return (head.group(1), rest) if depth == 0 else None
+
+
+def _concat_facts(
+    text: str, is_part: Callable[[str, str], bool], genvars: set[str]
+) -> dict[str, Any] | None:
+    """The ``expr_facts`` of a VHDL connection to nets side by side, ``b & a(1)`` or ``(b,
+    a(1))`` (#789), each of them a part that *is_part* knows. Without an ``op``: how many
+    bits the port takes is not known here."""
+    joined = vhdl_net_text(text)
+    expr = UNKNOWN if joined is None else read_net_expr(joined)
+    if expr[0] != "cat" or moved_parts(expr) is None:
+        return None
+    parts: dict[str, set[str]] = {}
+    for name, select in nets_in(expr):
+        if not is_part(name, select):
+            return None
+        parts.setdefault(name, set()).add(select)
+    if not parts:
+        return None
+    known = {
+        name: sorted(held)
+        for name, held in sorted(parts.items())
+        if "" not in held and genvars.isdisjoint(w for t in held for w in _lex_identifiers(t, True))
+    }
+    facts: dict[str, Any] = {"data": sorted(parts), "index": [], "text": joined}
+    return {**facts, "parts": {"r": known}} if known else facts
+
+
+def _outside_fields(select: str) -> str:
+    """The VHDL *select* without the names of fields: ``(1)`` of ``(1).f``."""
+    return _VHDL_FIELD_RE.sub("", select)
 
 
 #: The units whose object aliases pass 1 may have read with a range it did not know.
@@ -5051,7 +5098,7 @@ class _Linker:
     def _vhdl_select_facts(self, ref: UnresolvedRef) -> dict[str, Any] | None:
         """The ``expr_facts`` (#520) of a VHDL connection to a static part of a
         net (#574): ``q(1)``, ``q(K)``, ``q(i)`` in a ``for ... generate``,
-        ``q(2 downto 1)``. It copies ``q``; the parser cannot tell, as ``f(x)``
+        ``q(2 downto 1)``, a field ``r.a``. It copies ``q``; the parser cannot tell, as ``f(x)``
         looks the same.
 
         *q* has to be declared in the unit, and no name of the index may be a net
@@ -5059,27 +5106,42 @@ class _Linker:
         without a loop parameter is the ``elements`` entry of ``q`` (#548)."""
         if ref.edge_kind is not EdgeKind.CONNECTS or self._src_language(ref) is not Language.VHDL:
             return None
-        shape = _vhdl_select(str(ref.attrs.get("expr_text") or "").strip())
+        text = str(ref.attrs.get("expr_text") or "").strip()
+        shape = _vhdl_select(text)
         unit_id = self._enclosing_unit_id(ref.src_id)
-        if shape is None or unit_id is None:
+        if unit_id is None:
             return None
-        base, index = vhdl_name(shape[0]), shape[1]
         declared = self._scope_index_for(unit_id)
 
         def nets(name: str) -> list[Node]:
             found = [n for n in declared.get(name, []) if n.kind in _SIGNAL_KINDS]
             return self._seen_from(unit_id, found, ref.src_id, None, 0)[0]
 
-        if not nets(base) or any(n.attrs.get("unresolved") for n in nets(base)):
-            return None
         genvars = set(ref.attrs.get("genvars") or ())
-        names = [vhdl_name(name) for name in _lex_identifiers(index, vhdl=True)]
-        if any(n not in genvars and (nets(n) or not declared.get(n)) for n in names):
+
+        def is_part(net: str, select: str) -> bool:
+            """Whether *net* is declared, and the *select* of it is static."""
+            if not nets(net) or any(n.attrs.get("unresolved") for n in nets(net)):
+                return False
+            names = [vhdl_name(n) for n in _lex_identifiers(_outside_fields(select), vhdl=True)]
+            return all(n in genvars or not nets(n) and declared.get(n) for n in names)
+
+        if shape is None:
+            return _concat_facts(text, is_part, genvars)
+        base, index = vhdl_name(shape[0]), shape[1]
+        if not is_part(base, index):
             return None
+        names = [vhdl_name(n) for n in _lex_identifiers(_outside_fields(index), vhdl=True)]
         facts: dict[str, Any] = {"op": "copy", "data": [base], "index": []}
+        if _outside_fields(index) != index:
+            del facts["op"]  # how many bits a field has is not known
         one = _VHDL_ELEMENT_RE.fullmatch(index)
         if one is not None and genvars.isdisjoint(names):
             facts["elements"] = {base: [one.group(1).strip().lower()]}
+        select = vhdl_select(index)
+        facts["text"] = base + select
+        if genvars.isdisjoint(names):
+            facts["parts"] = {"r": {base: [select]}}
         return facts
 
     def _emit_edge(
@@ -5121,8 +5183,10 @@ class _Linker:
                 continue
             child_kind = NodeKind.PORT if ref.edge_kind is EdgeKind.CONNECTS else NodeKind.PARAMETER
             for target in targets:
-                for bound in self._mapped(ref, named, target, binding):
-                    self._resolve_binding(bound, target, confidence, child_kind, extra)
+                for each in self._converted(ref, target):
+                    by_name = named if each is ref else self._by_component(each)
+                    for bound in self._mapped(each, by_name, target, binding):
+                        self._resolve_binding(bound, target, confidence, child_kind, extra)
 
     def _component_of(self, inst: Node) -> tuple[dict[str, Any], str | None] | None:
         """The declaration of the component that *inst* names (#696), and the package that
@@ -5202,7 +5266,7 @@ class _Linker:
             if by_component:
                 maps = (binding.generic_map, binding.rebound) if binding else (None, ())
                 found = generic_values(component, defaults, given, *maps, list(kids))
-            elif self.node_obj[unit].language is Language.VHDL and [None, "open"] not in given:
+            elif self.node_obj[unit].language is Language.VHDL and all(e[0] for e in given):
                 return None  # it is written that way
             else:
                 found = generic_values(component, {}, given, given, (), list(kids))
@@ -5276,6 +5340,56 @@ class _Linker:
             for to, text in found
             if given or name not in kids
         ]
+
+    def _converted(self, ref: UnresolvedRef, target: str) -> list[UnresolvedRef]:
+        """The connection *ref* of the pieces of a port (``pieces``, #789), ``f(q) => v``,
+        as those of the ports that a function converts, if ``f`` is no port."""
+        pieces = ref.attrs.get("pieces")
+        inst = self.node_obj.get(ref.src_id)
+        if not pieces or inst is None:
+            return [ref]
+        held = self._component_of(inst)
+        ports = {n.name for n in self.children.get(target, ()) if n.kind is NodeKind.PORT}
+        names = {vhdl_name(str(name)) for name in (*ports, *(held[0]["ports"] if held else ()))}
+        if ref.attrs["port_name"] in names:
+            return [ref]
+        found: dict[str, list[list[str]]] = {}
+        for select, actual in pieces:
+            inner = _PIECE_RE.fullmatch(select)
+            if inner is None or vhdl_name(inner[1]) not in names:
+                return [ref]
+            found.setdefault(vhdl_name(inner[1]), []).append([inner[2].strip(), actual])
+        out: list[UnresolvedRef] = []
+        for port, held_by in found.items():
+            attrs = {**ref.attrs, "port_name": port, "pieces": held_by}
+            if held_by[0][0] == "":  # all of the port
+                attrs["expr_text"] = held_by[0][1]
+                del attrs["pieces"]
+            out.append(replace(ref, attrs=attrs))
+        return out
+
+    def _joined(self, ref: UnresolvedRef, port: Node) -> tuple[UnresolvedRef, bool]:
+        """The connection *ref* of the pieces of *port* (#789) as one of all of it, ``d(0) =>
+        a, d(1) => b`` as ``b & a``, and whether they are in the order of its bits."""
+        pieces = ref.attrs.get("pieces")
+        if not pieces:
+            return ref, True
+        places = [_PLACE_RE.fullmatch(vhdl_select(select)) for select, _actual in pieces]
+        head = _DIRECTION_RE.search(str(port.attrs.get("type_text") or ""))
+        ordered = head is not None and None not in places
+        if head is not None and ordered:
+            falls = head[1].lower() == "downto"
+            spans = [(int(m[1]), int(m[2] or m[1])) for m in places if m is not None]
+            order = sorted(range(len(spans)), key=lambda n: -spans[n][0] if falls else spans[n][0])
+            pieces = [pieces[n] for n in order]
+            step = -1 if falls else 1
+            ordered = all(spans[a][1] + step == spans[b][0] for a, b in pairwise(order))
+        texts = [actual for _select, actual in pieces if actual]
+        if len(texts) > 1:
+            texts = [t if _VHDL_TERM_RE.fullmatch(t) else f"({t})" for t in texts]
+        attrs = {k: v for k, v in ref.attrs.items() if k != "pieces"}
+        attrs["expr_text"] = " & ".join(texts)
+        return replace(ref, attrs=attrs), ordered
 
     def _by_component(self, ref: UnresolvedRef) -> UnresolvedRef:
         """The connection *ref* of a VHDL component by position as one by the name of the
@@ -5397,7 +5511,8 @@ class _Linker:
         else:
             if self._any_alias and ref.edge_kind is EdgeKind.CONNECTS:
                 ref = self._unaliased(ref)
-            if facts := self._vhdl_select_facts(ref):
+            ref, ordered = self._joined(ref, self.node_obj[dst])
+            if facts := self._vhdl_select_facts(ref) if ordered else None:
                 extra = {**(extra or {}), "expr_facts": facts}
             self._emit(ref, dst, confidence, extra=extra)
             port = self.node_obj.get(dst)

@@ -80,14 +80,14 @@ def closing(text: str, at: int) -> int:
     return -1
 
 
+_VHDL_MEMBER_RE = re.compile(r"(?:\s*\.\s*[A-Za-z]\w*)+")
 _VHDL_RANGE_RE = re.compile(r"\s+(?:downto|to)\s+", re.IGNORECASE)
 
 
 def vhdl_select(text: str) -> str:
     """A VHDL select in the form of a SystemVerilog one: ``(1)`` -> ``[1]``,
     ``(3 downto 2)`` -> ``[3:2]``, ``(1, 0).a`` -> ``[1][0].a``."""
-    out = ""
-    text = text.strip()
+    out, text = _member(_VHDL_COMMENT_RE.sub(" ", text).strip())
     while text.startswith("("):
         end = closing(text, 0)
         if end < 0:
@@ -101,11 +101,16 @@ def vhdl_select(text: str) -> str:
                 at = i + 1
         for part in [*parts, inner[at:]]:
             out += f"[{''.join(_VHDL_RANGE_RE.sub(':', part).split()).lower()}]"
-        text = text[end:].strip()
-        if member := re.match(r"\.\s*[A-Za-z]\w*", text):
-            out += "".join(member.group().split()).lower()
-            text = text[member.end() :].strip()
+        member, text = _member(text[end:].strip())
+        out += member
     return out + "".join(text.split()).lower()
+
+
+def _member(text: str) -> tuple[str, str]:
+    """The members, ``.r.a``, at the start of the VHDL select *text*, and the rest."""
+    found = _VHDL_MEMBER_RE.match(text)
+    end = found.end() if found else 0
+    return "".join(text[:end].split()).lower(), text[end:].strip()
 
 
 def range_bounds(step: str) -> tuple[str, str, str]:

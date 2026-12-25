@@ -359,6 +359,17 @@ class Declarations:
             self._named[name] = self._design.named(name)
         return self._named[name]
 
+    def is_alone(self, decl: Decl) -> bool:
+        """Whether the generate block of the net *decl*, or its unit, has no other net of
+        the name. The architectures of many entities may be called ``rtl``, those of one
+        file as well: each has nets of its own (#664)."""
+        same = [d for d in self.lookup(decl.name) if d.kind in _NETS and d.beside(decl)]
+        if decl.language is not Language.VHDL:
+            return len(same) == 1
+        here = [d for d in same if d.file == decl.file]
+        units = [d for d in self.lookup(decl.scope) if d.kind is NodeKind.ARCHITECTURE]
+        return len(here) <= max(1, len([unit for unit in units if unit.file == decl.file]))
+
     def _nets_named(self, name: str, scope: str = "") -> set[str]:
         """The nets *name* of *scope*, or of any unit."""
         return {
@@ -384,17 +395,14 @@ class Declarations:
         if len(decls) != 1:
             return None
         decl = decls[0]
-        if len(self._nets_named(name, decl.scope)) != 1 and not (
-            by_block
-            and [d for d in self.lookup(name) if d.kind in _NETS and d.beside(decl)] == [decl]
-        ):
+        if len(self._nets_named(name, decl.scope)) != 1 and not (by_block and self.is_alone(decl)):
             return None  # an `ifdef branch, or a generate block's own
         if decl.attrs.get("other_type"):
             return None  # a port of another type in a skipped `ifdef branch
         dims = self._dimensions(decl.attrs, decl, 0)
         if dims is None:
             return None
-        if shared or decl.kind is NodeKind.PORT:
+        if shared or (decl.kind is NodeKind.PORT and not by_block):
             for dim in dims:
                 _msb, colon, lsb = range_bounds(f"[{dim}]")
                 if colon and lsb.strip() != "0" and _NAME_RE.search(dim):

@@ -140,14 +140,15 @@ def port_expressions(
 
 def _process_facts(facts: dict[str, Any], port: str, outward: bool, expr: str) -> ProcFacts:
     """What the assign of *expr* that stands for the connection would record."""
-    op, data, index = facts["op"], facts["data"], facts["index"]
+    op, data, index = facts.get("op"), facts["data"], facts["index"]
     parts = facts.get("parts")
+    expr = facts.get("text", expr)  # of VHDL, as SystemVerilog writes it
     assigns = [[name, op, [port], index] for name in data] if outward else [[port, op, data, index]]
     return proc_facts_from(
         "systemverilog",
         {
             "cut": facts.get("cut"),  # of the instance (#664)
-            "assigns": assigns,
+            "assigns": None if op is None else assigns,
             "copies": [[expr, port] if outward else [port, expr]],
             "elements": {} if outward else facts.get("elements"),
             "select_drops": () if outward else facts.get("select_drops"),

@@ -34,7 +34,7 @@ from itertools import product, takewhile
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from hdl_kgraph.graph import clocks
-from hdl_kgraph.graph.bits import BitFacts, PortRow, split_bit_id
+from hdl_kgraph.graph.bits import BitFacts, PortRow, port_expr, split_bit_id
 from hdl_kgraph.graph.elements import Decl, is_cut
 from hdl_kgraph.graph.layout import Layout, Step, Steps, indexes
 from hdl_kgraph.graph.selects import (
@@ -137,8 +137,6 @@ class BitReach(Shapes):
         self._index, self._view = index, view
         self._fixed: dict[str, frozenset[str]] = {}
         index.fixed_genvars = self.fixed_genvars
-        #: The nets of which bits are clocks: a VHDL process names its bits of them.
-        self._clocked = frozenset(view.bits.parts if view.bits is not None else ())
         self._nets = {lid: (src, dst) for lid, src, dst, _conf in view.links}
         self._ends: dict[str, list[_End]] = {}
         self._selects: dict[str, tuple[str, bool]] = {}
@@ -195,15 +193,7 @@ class BitReach(Shapes):
         decl = self._declared(net)
         if decl is None or decl.attrs.get("other_type"):
             return None
-        if decl.language is Language.VHDL and net not in self._clocked:
-            return None
-        name = self._name(net)
-        same = [
-            d
-            for d in self._decls.lookup(name)
-            if d.beside(decl) and d.kind in (NodeKind.PORT, NodeKind.SIGNAL)
-        ]
-        return decl if len(same) == 1 else None
+        return decl if self._decls.is_alone(decl) else None
 
     def _index_value(self, decl: Decl, net: str, text: str, env: Env) -> int | None:
         """The value of an index. A name in it is one of the unit that uses the net,
@@ -250,7 +240,8 @@ class BitReach(Shapes):
             if not found and len(words) == 1:
                 kinds = self._decls.lookup(words[0].rpartition("::")[2])
                 found = len(kinds) == 1 and kinds[0].attrs.get("fields") == "struct"
-            self._structs[net] = found or self._decls.struct(net) is not None
+            record = decl is not None and decl.language is Language.VHDL  # which has no union
+            self._structs[net] = found or record or self._decls.struct(net) is not None
         return self._structs[net]
 
     def _is_one_struct(self, root: str) -> bool:
@@ -348,7 +339,7 @@ class BitReach(Shapes):
     def _select(row: PortRow) -> str | None:
         """The select that *row* connects its net with, ``""`` for all of it; ``None``
         for more than a net. A net of another unit has a hierarchical name (#571)."""
-        expr = read_net_expr(row.expr)
+        expr = port_expr(row.expr, {row.name: row.net})
         text = expr[1] + expr[2] if expr[0] == "net" else ""
         rest = text.removeprefix(row.name)
         return rest if text != rest and rest[:1] in ("", "[", ".") else None
@@ -1153,7 +1144,7 @@ class BitReach(Shapes):
         """Whether *net* is an input of a top module; ``None`` if it is neither that
         nor an input whose instances all connect it to a net."""
         decl = self._declared(clocks.base_id(net))
-        if decl is None or decl.attrs.get("direction") != "input":
+        if decl is None or decl.attrs.get("direction") not in ("input", "in"):
             return None
         path = clocks.ctx_path(net)
         if decl.scope not in self._copies:
