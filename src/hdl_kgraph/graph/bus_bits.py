@@ -54,10 +54,12 @@ class BusBits:
     def one_bit(self, register: str, launch: str, capture: str) -> bool:
         """Whether one bit of the net *register*, and it is known which, gets from the
         clock *launch* into *capture*, and nothing reads it there beside other bits
-        (#752)."""
+        (#752). Not a register without a range, which is wide for its type name: a one-bit
+        type stays a bus, on the safe side (#514)."""
         parts = {bits.part for bits in self._bits_of(register, launch, capture)}
         return (
             self._is_one(register, parts)
+            and all(map(self._reach.box, parts))
             and register not in self._beside[launch, capture]
             and not self._reach.is_shared_out(register)
         )
