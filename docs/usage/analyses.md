@@ -2342,8 +2342,16 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     as the name, from where the alias is declared, also in the package or entity of another file. The
     graph calls the net `\<<u.q>>\`; a crossing is listed under the name of the signal it leads to.
     An `<<variable ...>>` gives the warning, as the graph has no variables.
-  - Not followed: a net of an interface *port* (`bus.q`, #572), and a name
-    through a class or a `virtual interface`. An SDC object names the net of the instance
+  - <a id="interface-ports"></a>**A net of an interface port (#572)**, `b.q` of `bif b`, `bif.m b`
+    or `interface b`, is a port, too, connected to `bus.q` where an instance has `.b(bus)` or
+    `.b(bus.m)`. It is part of the design and counts as any port does, also as a clock or a reset, or
+    where a unit hands `b` on to one below. `.x(q)` of a modport makes `b.x` the net `q`, and
+    `.y(w[2])` a part of `w`, whose synchronizer reads `multi_bit_n_flop`. Two instances of an interface have nets of
+    their own; the elements of an array of them are not told apart, so `bus[0]` and `bus[1]` on
+    different clocks can give a row too many. Not followed: a clocking block of the interface
+    (`b.cb.q`), and what its tasks read and write (`b.send(d)`). If the build does not hold the
+    interface, nothing is known of its nets, and there is no warning.
+  - Not followed: a name through a class or a `virtual interface`. An SDC object names the net of the instance
     (`u/q`), not the name in the code. One bit of a wide register that is read by name
     (`u.w[3]`) counts as the whole register, so its synchronizer reads `multi_bit_n_flop`.
 - **A synchronizer in a package task of another file (#284).** The same

@@ -39,10 +39,11 @@
 - **Hierarchical names (#571):** `u.q` in a unit is a `SIGNAL` of that name without a file, too
   (`attrs["hier"]`), with a `REFERS_TO` edge to `q` of the instance's unit, or to the
   like net of the next unit on the way. The edge says which instance (`inst`) and
-  whether it leads into it (`down`) or out of it. An external name of VHDL is one, too: before the
+  whether it leads into it (`down`) or out of it. `b.q` of an interface port `b` is one, tied
+  to `bus.q` for each instance with `.b(bus)` (#572). An external name of VHDL is one, too: before the
   file is parsed, `<<signal .tb.u.q : t>>` becomes the extended identifier `\<<.tb.u.q>>\`
 - **Interfaces / protocols (#170):** SV `modport`s → `MODPORT` nodes
-  (`attrs["ports"]`: name + direction); per-unit port groups matching the
+  (`attrs["ports"]`: name + direction, and `nets` of an expression); per-unit port groups matching the
   `axi`/`axi-lite`/`apb`/`ahb`/`valid-ready` name families → `PROTOCOL` nodes
   with a `SPEAKS_PROTOCOL` edge from the unit, recognised in pass 1 from the
   unit's own ports (an interface's signals and modports). Confidence is a

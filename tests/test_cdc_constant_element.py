@@ -390,7 +390,6 @@ _ON_BUS = "bus_if b(.ca, .cb, .d); cap a(.clk(cb), .bus(b), .o(o[0]));"
 @pytest.mark.parametrize(
     "text",
     [
-        _BUS.format(_W, "") + _CAP.format("q[2]") + _top(_ON_BUS),
         _BUS.format(_W, "modport m(input .x(q[2]));") + _CAP.format("x") + _top(_ON_BUS),
         _top(f"{_W} clocking cbk @(posedge cb); input x = q[2]; endclocking {_TAKE}cbk.x;"),
         _top(f"{_W} let x = q[2]; {_TAKE}x;"),
@@ -399,11 +398,17 @@ _ON_BUS = "bus_if b(.ca, .cb, .d); cap a(.clk(cb), .bus(b), .o(o[0]));"
         "checker ck(logic x, c); logic y; always_ff @(posedge c) y <= x; endchecker\n"
         + _top(f"{_W} ck a(q[2], cb);"),
     ],
-    ids=["interface_member", "modport_expression", "clocking_block", "let", "force", "initial",
+    ids=["modport_expression", "clocking_block", "let", "force", "initial",
          "checker"],
 )  # fmt: skip
 def test_a_second_read_in_a_construct_without_edges(tmp_path: Path, text: str) -> None:
     assert _build(tmp_path, text) == {_MANY}
+
+
+def test_a_second_read_through_an_interface_port(tmp_path: Path) -> None:
+    """It is a crossing of its own (#572)."""
+    text = _BUS.format(_W, "") + _CAP.format("q[2]") + _top(_ON_BUS)
+    assert _build(tmp_path, text) == {_MANY, "no_synchronizer"}
 
 
 def test_a_name_in_code_that_does_not_parse(tmp_path: Path) -> None:

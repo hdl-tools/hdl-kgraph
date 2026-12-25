@@ -411,6 +411,14 @@ _FORMALS_PREFIX = "// hdl-kgraph arguments: "
 #: (#575); with more, for each branch that declares one.
 _MAX_CALL_CONDITIONS = 6
 
+#: The types of one word that are no interface (:meth:`_Walker._may_be_bus`).
+_BUILT_IN_TYPES = frozenset(
+    {
+        *("bit", "byte", "int", "integer", "logic", "longint", "real", "realtime", "reg"),
+        *("shortint", "shortreal", "string", "time", "chandle", "event", "supply0", "supply1"),
+        *("tri", "tri0", "tri1", "triand", "trior", "trireg", "uwire", "wand", "wire", "wor"),
+    }
+)
 _SUBROUTINE_TYPES = frozenset({"function_declaration", "task_declaration"})
 #: Design-unit declarations: the upward climb for a generate ancestor stops here.
 _UNIT_DECL_TYPES = frozenset(
@@ -1579,14 +1587,25 @@ class _Walker(_WalkerBase[_Scope]):
         self._new_port(name, node)
 
     def _on_port_declaration(self, node: TSNode) -> None:
-        decl = self._child(node, "input_declaration", "output_declaration", "inout_declaration")
+        decl = self._child(
+            node,
+            "input_declaration",
+            "output_declaration",
+            "inout_declaration",
+            "interface_port_declaration",
+        )
         if decl is None:
             return
         direction = decl.type.split("_", 1)[0]  # input | output | inout
-        names = self._child(decl, *_PORT_NAME_LISTS)
+        names = self._child(decl, *_PORT_NAME_LISTS, "list_of_interface_identifiers")
         if names is None:
             return
         type_text, net_type = self._port_type(decl)
+        if direction == "interface":  # ``bif.m b;`` has none
+            direction = ""
+            type_text = "".join(
+                self._text(c) for c in decl.children if c.end_byte <= names.start_byte
+            )
         for ident in self._children(names, *_IDENTIFIER_TYPES):
             name = self._text(ident)
             unpacked = ""
@@ -3138,6 +3157,10 @@ class _Walker(_WalkerBase[_Scope]):
 
     # -- instantiations ------------------------------------------------------------------
 
+    def _on_interface_instantiation(self, node: TSNode) -> None:
+        """An instance in an interface (#572), which the grammar has two nodes for."""
+        self._on_instantiation(self._child(node, "interface_instantiation") or node)
+
     def _on_instantiation(self, node: TSNode) -> None:
         self._count_subtree_errors(node)
         target = self._identifier(node)
@@ -3919,7 +3942,7 @@ class _Walker(_WalkerBase[_Scope]):
                 if at.type in _HOLDER_TYPES:
                     continue
                 todo += at.children
-                if at.type in _NAMING_TYPES:
+                if at.type in _NAMING_TYPES and not self._may_be_bus(at):
                     idents = self._children(at, *_IDENTIFIER_TYPES)
                     if at.type in _LAST_NAME_TYPES:  # behind the name of its type
                         idents = idents[-1:]
@@ -3927,6 +3950,43 @@ class _Walker(_WalkerBase[_Scope]):
             # With the node, whose id another one may get when it goes.
             self._declared_in[holder.id] = holder, frozenset(names)
         return self._declared_in[holder.id][1]
+
+    def _may_be_bus(self, port: TSNode) -> bool:
+        """Whether the declaration *port* may be of an interface port (#572): it has a
+        type that is one name (``bif``, ``bif.m``, ``interface``) and no direction. The
+        link knows what the name means."""
+        if port.type == "net_decl_assignment":  # ``bif b;`` of a port in the header
+            names = port.parent
+            if names is None or names.parent is None or port.child_count > 1:
+                return False
+            return (
+                names.parent.type == "net_declaration"
+                and self._child(names.parent, *_IDENTIFIER_TYPES) is not None
+                and self._text(port) in self._listed_ports(port)
+            )
+        if port.type != "ansi_port_declaration":
+            return False
+        if self._child(port, "interface_port_header") is not None:
+            return True
+        header = self._child(port, "variable_port_header", "net_port_header")
+        if header is None and self._child(port, "port_direction") is None:
+            before = port.prev_named_sibling  # ``bif.m a, b``
+            while before is not None and before.type != "ansi_port_declaration":
+                before = before.prev_named_sibling
+            return before is not None and self._may_be_bus(before)
+        return (
+            header is not None
+            and self._child(header, "port_direction") is None
+            and _WORD_RE.fullmatch(text := self._text(header).strip()) is not None
+            and text not in _BUILT_IN_TYPES
+        )
+
+    def _listed_ports(self, node: TSNode) -> set[str]:
+        """The names in the port list of a non-ANSI header of the unit of *node*."""
+        unit = self._holder(node)
+        header = next((c for c in unit.children if c.type.endswith("_nonansi_header")), None)
+        ports = self._child(header, "list_of_ports") if header is not None else None
+        return {self._identifier(p) for p in self._children(ports, "port")} if ports else set()
 
     @staticmethod
     def _holder(node: TSNode) -> TSNode:
@@ -6214,6 +6274,8 @@ class _Walker(_WalkerBase[_Scope]):
 
         ``attrs["ports"]`` lists ``{"name", "direction"}`` in declaration order
         (a direction carries over to the following names, as in the LRM).
+        One with an expression, ``.x(q[3:0])``, has the ``nets`` that this names, and
+        ``part`` if it is not just a net (#572).
         Clocking and task/function modport entries are not recorded. The
         protocol recogniser (:mod:`hdl_kgraph.graph.protocols`) reads these
         to confirm a port group and to assign per-modport roles.
@@ -6222,7 +6284,7 @@ class _Walker(_WalkerBase[_Scope]):
             name = self._identifier(item)
             if not name:
                 continue
-            ports: list[dict[str, str]] = []
+            ports: list[dict[str, Any]] = []
             for decl in self._children(item, "modport_ports_declaration"):
                 simple = self._child(decl, "modport_simple_ports_declaration")
                 if simple is None:
@@ -6233,6 +6295,12 @@ class _Walker(_WalkerBase[_Scope]):
                     port_name = self._identifier(port)
                     if port_name:
                         ports.append({"name": port_name, "direction": direction})
+                        if (expr := self._child(port, "expression")) is not None:
+                            idents: list[TSNode] = []
+                            self._collect_signal_idents(expr, idents)
+                            ports[-1]["nets"] = sorted({self._hier_root(i) for i in idents})
+                            if not self._bare_name(expr):
+                                ports[-1]["part"] = True
             self._new_node(NodeKind.MODPORT, name, item, ports=ports)
 
     _DISPATCH = {
@@ -6253,6 +6321,7 @@ class _Walker(_WalkerBase[_Scope]):
         "class_constructor_declaration": _on_constructor,
         "dpi_import_export": _on_dpi,
         "module_instantiation": _on_instantiation,
+        "interface_instantiation": _on_interface_instantiation,
         # As a primitive's first terminal is an lvalue, the grammar takes an
         # instance of a module that starts with a bit select for one (#569). The
         # link tells which it is: either may be declared in another file (#629).

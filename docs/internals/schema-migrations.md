@@ -1754,6 +1754,12 @@ Entries of `clock_domains` may have `read_by_name` and `read_by_name_count`, las
 added, so `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put, and the first `update` after an
 upgrade is a full build anyway (#526).
 
+`b.q` of an interface port (#572) is such a net as well. Its edges go to `bus.q` of the parent, with
+the `inst` that connects `bus` to `b`, and it has no `peek`. A net that leads into an interface with
+several instances has `buses`, the ids of these interfaces: the analysis tells their instances
+apart. A port of a `MODPORT` node has `nets` for `.x(q)`, and `part` if that is not a whole net. In
+the graph, an instance in an interface is new.
+
 An external name of VHDL is a net of the same kind. The parser stores it as an extended
 identifier, `\<<.tb.u.q>>\`, `\<<^.u.q>>\` or `\<<u.q>>\` (`\<<~u.q>>\` for the path of an alias,
 which starts at the architecture), and that is the name in all facts and of the net.
