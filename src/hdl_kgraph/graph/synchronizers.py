@@ -1146,7 +1146,10 @@ class _Classifier:
         itself, or one reached back through at most *comb* combinational processes
         and *regs* registers of *domain*, with no combinational process behind a
         register. Behind a register (*behind*) only the single-bit requests in
-        *bits* count; in front of one, any synchronized net."""
+        *bits* count; in front of one, any synchronized net. A bit that is a constant is
+        no request, whatever stands beside it (#786)."""
+        if self._bits is not None and self._bits.is_tied(reader, net):
+            return
         if net in qualifiers and (not behind or net in bits) and self._drives_all(by, net, reader):
             self.ask(net, "net")
             found[net] = max(found.get(net, 0.0), qualifiers[net])

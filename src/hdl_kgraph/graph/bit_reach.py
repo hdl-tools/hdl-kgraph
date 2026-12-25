@@ -739,9 +739,9 @@ class BitReach(Shapes):
 
     def _copied(self, proc: str, root: str, want: Part) -> set[Demand] | None:
         """The bits that *proc* copies to the bits *want* of the net *root*: ``assign v =
-        {b, a};`` makes ``v[0]`` of ``a`` only. ``None`` when that is not certain, or all
-        are constants: only for a copy or an inversion of parts side by side, both sides
-        as wide."""
+        {b, a};`` makes ``v[0]`` of ``a`` only, and none of the nets if constants stand at
+        all of them. ``None`` when that is not certain: only for a copy or an inversion of
+        parts side by side, both sides as wide."""
         if not self._moves(proc):
             return None
         drives: dict[str, set[str]] = defaultdict(set)
@@ -767,6 +767,7 @@ class BitReach(Shapes):
             net = min(onto) if outward else min(set().union(*reads.values()))
             envs = [None] if attrs.get("array") else self._elements(attrs, net) or [None]
         out: set[Demand] = set()
+        constant: set[int] = set()  # the bits asked for that are one (#786)
         for to, of in self._moves(proc):
             if of[0] == "constant" or here.isdisjoint(name for name, _select in nets_in(to)):
                 continue
@@ -782,8 +783,10 @@ class BitReach(Shapes):
                     if sig in onto and a <= b:
                         sources = self._at(right, place + a - first, place + b - first)
                         out.update((roots[part[0]], part) for part in sources)
+                        if not sources:
+                            constant.update(range(a, b + 1))
                     place += width
-        return out or None
+        return out if out or len(constant) == high - low + 1 else None
 
     def _at(self, parts: list[tuple[str, int, int]], low: int, high: int) -> list[Part]:
         """What stands at the places *low* to *high* of *parts* (:meth:`_laid_out`), less
@@ -956,6 +959,29 @@ class BitReach(Shapes):
         ``None`` when it is no such copy."""
         found = [self._copied(proc, root, part) for part in self.demands(reader, root)]
         return None if None in found else {net for held in found for net, _part in held or ()}
+
+    def is_tied(self, proc: str, root: str) -> bool:
+        """Whether every bit of the net *root* that *proc* reads is a constant in a copy or a
+        concatenation (#786): ``w[0]`` behind ``assign w = {s, 1'b1};``, also through ports
+        and further copies."""
+        todo = [(root, part) for part in self.demands(proc, root)]
+        seen = set(todo)
+        tied = bool(todo)
+        while todo and tied:
+            net, want = todo.pop()
+            writers = [w for w in self._writers(net) if self._writes(w, net, want)]
+            tied = bool(writers)
+            for writer in writers:
+                if writer in self._index.proc_domain or writer in self._index.ambiguous:
+                    return False
+                behind = self._before(writer, net, want)
+                if not behind and (
+                    writer in self._index.links or self._copied(writer, net, want) is None
+                ):
+                    return False
+                todo += sorted(behind - seen)
+                seen |= behind
+        return tied
 
     def is_unplaced_copy(self, proc: str, root: str, reader: str) -> bool:
         """Whether *proc* only puts nets side by side in the net *root*, and which of them

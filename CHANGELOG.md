@@ -84,6 +84,10 @@ the major version, and schema changes ship with a migration.
   crossings of these forms. Behind a copy whose bits are not known (a `union`, a `struct` without a
   `typedef`), every net in it has to be a synchronized request; that can be a false alarm. No schema
   or IR version change.
+- **An enable that is a constant bit of a concatenation is no handshake (#786).** With `assign w =
+  {s, 1'b1};` and a synchronized request `s`, the crossing that `if (w[0])` lets through was a
+  `handshake`. It is `UNSYNCHRONIZED(no_synchronizer)` now, as with `assign w[0] = 1'b1;`. No
+  schema or IR version change.
 - **An unsafe crossing behind a copied vector no longer passes as synchronized (#664).** With
   `assign w = v;` (or `~v`, `{v[1], v[0]}`, a module between them), all bits of `w` counted as
   one. New rows appear, as `UNSYNCHRONIZED(no_synchronizer)`:

@@ -2230,6 +2230,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     synchronizer. If it is a copy or a concatenation all the same (`{ack, u.v}` with a union
     `u`), every net in it has to be such a request (#765), as the enable may be any of them;
     with an operator (`en = ack & valid;`) one of them is enough.
+    A bit that is a constant (`w[0]` behind `assign w = {ack, 1'b1};`) is no request (#786).
     What stands in front of a synchronizer is judged for the bits it takes, too (#751): with
     `sy u (cb, w[0], q);`, a flop on another clock or logic that makes `w[1]` is no
     `logic_before_sync`. One process that makes several bits of a net is judged as a whole.

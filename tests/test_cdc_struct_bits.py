@@ -110,6 +110,41 @@ def test_a_width_that_is_not_known_makes_every_part_count(
     assert _verdict(tmp_path / "s", whole.replace("s.p", "s")) == "handshake"
 
 
+@pytest.mark.parametrize(
+    ("copy", "enables"),
+    [
+        ("assign w = {s, 1'b1, y.b};", {"w[2]": True, "w[1]": False}),
+        ("assign w = {s, 2'b10};", {"w[2]": True, "w[1]": False, "w[0]": False}),
+        ("assign w = {1'b1, ~s, 1'b0};", {"w[2]": False, "w[1]": True, "w[0]": False}),
+        ("always_comb w = {s, 1'b1, y.b};", {"w[2]": True, "w[1]": False}),
+        ("copy u (.d({s, 1'b1, y.b}), .q(w));", {"w[2]": True, "w[1]": False}),
+        (
+            "logic [2:0] v; assign v = {1'b1, s, 1'b1}; assign w = {v[1:0], v[2]};",
+            {"w[2]": True, "w[1]": False, "w[0]": False},
+        ),
+        ("assign w[2] = s; assign w[1] = 1'b1;", {"w[2]": True, "w[1]": False}),
+        # A constant beside a request that the enable reads, too.
+        ("assign w = {s, 1'b1, y.b};", {"w[2] & w[1]": True, "s & 1'b1": True, "1'b1": False}),
+    ],
+)
+def test_a_constant_is_no_request(
+    tmp_path: Path, fixtures_dir: Path, copy: str, enables: dict[str, bool]
+) -> None:
+    """A bit that is tied to a constant lets everything through (#786)."""
+    test_an_enable_is_the_part_that_it_reads(tmp_path, fixtures_dir, copy, enables)
+
+
+def test_update_sees_a_constant(tmp_path: Path, fixtures_dir: Path) -> None:
+    for text, kind in (("{s, y.a, s}", "handshake"), ("{s, y.a, 1'b1}", None)):
+        design = _design(fixtures_dir, f"assign w = {text};", "w[0]")
+        if kind is None:
+            (tmp_path / "top.sv").write_text(design)
+            run_update(tmp_path)
+            updated = json.dumps(_payload(tmp_path))
+        assert _verdict(tmp_path, design) == kind
+    assert json.dumps(_payload(tmp_path)) == updated
+
+
 def test_update_sees_another_type(tmp_path: Path, fixtures_dir: Path) -> None:
     """The order of the members decides which bit is which."""
     text = _design(fixtures_dir, "pair_t z; assign z = {s, y.a};", "z.a")
