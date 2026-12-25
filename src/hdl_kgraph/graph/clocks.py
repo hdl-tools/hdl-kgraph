@@ -188,6 +188,7 @@ from hdl_kgraph.graph.elements import (
     decl_from,
     decl_scope,
     odd_connection,
+    overrides_of,
     port_read_from,
 )
 from hdl_kgraph.graph.pin_flops import PinNote, pin_direction_notes, pin_hint
@@ -14703,20 +14704,18 @@ class GraphDesign:
         }
 
     def overrides(self, unit: str) -> list[list[Any]]:
-        return [
-            list(self._g.nodes[u]["attrs"].get("param_overrides") or ())
-            for u in self.instances(unit)
-        ]
+        held = [self._g.nodes[u]["attrs"] for u in self.instances(unit)]
+        return [overrides_of(attrs.get("param_overrides"), attrs.get("cut")) for attrs in held]
 
     def port_reads(self) -> Iterator[PortRead]:
         for inst, net, d in _edges(self._g, EdgeKind.READS):
             attrs = d["attrs"]
             if attrs.get("derived") == "connects":
-                array = self._g.nodes[inst]["attrs"].get("array")
+                held = self._g.nodes[inst]["attrs"]
                 name = str(self._g.nodes[net]["name"])
-                rest = (attrs.get("expr_text"), attrs.get("select"), array)
+                rest = (attrs.get("expr_text"), attrs.get("select"), held.get("array"))
                 for formal in _formal_ports(self._g, inst, str(attrs.get("via_port", ""))):
-                    yield port_read_from(inst, formal, net, name, *rest)
+                    yield port_read_from(inst, formal, net, name, *rest, held.get("cut"))
 
     def odd_connections(self) -> Iterator[tuple[str, str]]:
         for inst, port, d in _edges(self._g, EdgeKind.CONNECTS):
