@@ -6747,7 +6747,9 @@ class _Walker(_WalkerBase[_Scope]):
         """``modport m(output a, b, input c)`` -> one MODPORT node per item.
 
         ``attrs["ports"]`` lists ``{"name", "direction"}`` in declaration order
-        (a direction carries over to the following names, as in the LRM).
+        (a direction carries over to the following names, as in the LRM), each name
+        once: as the compile that reads the modport has it. One that only a branch has
+        which that compile skips is ``conditional`` (#541).
         One with an expression, ``.x(q[3:0])``, has the ``nets`` that this names, and
         ``part`` if it is not just a net (#572).
         Clocking and task/function modport entries are not recorded. The
@@ -6758,19 +6760,40 @@ class _Walker(_WalkerBase[_Scope]):
             name = self._identifier(item)
             if not name:
                 continue
-            ports: list[dict[str, Any]] = []
-            for decl in self._children(item, "modport_ports_declaration"):
-                simple = self._child(decl, "modport_simple_ports_declaration")
-                if simple is None:
+            self._new_node(NodeKind.MODPORT, name, item, ports=self._modport_ports(item))
+
+    def _modport_ports(self, item: TSNode) -> list[dict[str, Any]]:
+        """The ``ports`` of the ``modport_item`` *item*. A name continues the direction of
+        the one before it in the same compile, as an ANSI port does (:meth:`_previous_port`,
+        #488): one of a branch that the compile skips is none."""
+        held: dict[str, dict[str, Any]] = {}
+        read: list[tuple[tuple[BranchTest, ...], str, bool]] = []
+        for decl in self._children(item, "modport_ports_declaration"):
+            simple = self._child(decl, "modport_simple_ports_declaration")
+            if simple is None:
+                continue
+            way = self._child(simple, "port_direction")
+            for port in self._children(simple, "modport_simple_port"):
+                here = self._branches(port)
+                own, way = way, None
+                direction = self._text(own) if own is not None else ""
+                for branches, before, stated in reversed(read) if own is None else ():
+                    if branches == here or (stated and same_compile(here, branches)):
+                        direction = before
+                        break
+                else:
+                    direction = direction or (read[-1][1] if read else "")
+                read.append((here, direction, own is not None))
+                name = self._identifier(port)
+                conditional = not same_compile(self._branches(item), here)
+                if not name or (name in held and (conditional or "conditional" not in held[name])):
                     continue
-                direction_node = self._child(simple, "port_direction")
-                direction = self._text(direction_node) if direction_node is not None else ""
-                for port in self._children(simple, "modport_simple_port"):
-                    port_name = self._identifier(port)
-                    if port_name:
-                        held = {"name": port_name, "direction": direction}
-                        ports.append(self._view_port(held, self._child(port, "expression")))
-            self._new_node(NodeKind.MODPORT, name, item, ports=ports)
+                held.pop(name, None)
+                entry: dict[str, Any] = {"name": name, "direction": direction}
+                if conditional:
+                    entry["conditional"] = True
+                held[name] = self._view_port(entry, self._child(port, "expression"))
+        return list(held.values())
 
     def _view_port(self, port: dict[str, Any], expr: TSNode | None) -> dict[str, Any]:
         """*port* of a modport or clocking block, with what the *expr* behind it names."""

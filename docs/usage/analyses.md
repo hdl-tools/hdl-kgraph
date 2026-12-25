@@ -3453,7 +3453,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   directions unknown), **0.6** the complete required-signal set, **0.8**
   complete *and* confirmed by a declared SV `modport` that lists every member
   with consistent directions (an interface's per-modport roles are in
-  `modports`). `_i`/`_o`/`_in`/`_out` suffixes and `i_`/`o_` prefixes are
+  `modports`). A name of a modport has the direction that it has in the compile that reads the
+  modport; one that only a skipped `` `ifdef `` branch has is kept, but no name continues its direction (#541). `_i`/`_o`/`_in`/`_out` suffixes and `i_`/`o_` prefixes are
   ignored. Not modelled: a module whose port is an interface *type*
   (`axi_if.master m`) — follow the interface's own `PROTOCOL` node — and any
   protocol whose signals do not follow these names.

@@ -15602,3 +15602,25 @@ def test_incremental_matches_full_interface_calls(
     run_build(tmp_path)
     assert updated == _tables(tmp_path)
     assert [n for n, _why in listed] == (["a_q", "d", "d", "d"] if back else rows)
+
+
+@pytest.mark.parametrize("inside", [True, False], ids=["leaves", "enters"])
+def test_incremental_matches_full_modport_branch(tmp_path: Path, inside: bool) -> None:
+    """An entry of a modport that moves into a branch or out of one (#541)."""
+
+    def text(branch: bool) -> str:
+        entry = "`ifdef S\n input dbg,\n`endif\n" if branch else " input dbg,\n"
+        return (
+            "interface axis_if; logic tvalid, tready, dbg; logic [7:0] tdata;\n"
+            f"modport master (output\n tvalid,\n{entry} tdata, input tready);\nendinterface\n"
+        )
+
+    path = tmp_path / "bus.sv"
+    path.write_text(text(inside))
+    (tmp_path / "top.sv").write_text("module top; axis_if b(); endmodule\n")
+    run_build(tmp_path)
+    path.write_text(text(not inside))
+    _update(tmp_path)
+    updated = _tables(tmp_path)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
