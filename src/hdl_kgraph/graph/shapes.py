@@ -63,6 +63,10 @@ class Shapes:
     def net_name(self, net: str) -> str:
         return self._name(net)
 
+    def is_vhdl(self, net: str) -> bool:
+        decl = self._declared(net)
+        return decl is not None and decl.language is Language.VHDL
+
     def dimensions(self, net: str) -> list[tuple[int | None, int | None]] | None:
         """:meth:`_dimensions`."""
         return self._dimensions(net)
