@@ -73,10 +73,12 @@ def test_crossing_behind_a_skipped_define_is_listed(
 
 
 @pytest.mark.parametrize("defines", [(), ("OTHER",)], ids=["none", "OTHER"])
-def test_define_in_the_selected_branch_still_counts(
+def test_define_in_the_selected_branch_leaves_the_other_side(
     tmp_path: Path, fixtures_dir: Path, defines: tuple[str, ...]
 ) -> None:
-    assert _crossings(tmp_path, fixtures_dir, ["selected.sv"], *defines) == ([], [])
+    """A build with FAST has the crossing (#755); one with OTHER has not."""
+    rows, _kept = _crossings(tmp_path, fixtures_dir, ["selected.sv"], *defines)
+    assert rows == ([] if defines else [("a_q", "no_synchronizer", 0.6)])
 
 
 def test_lint_reads_the_code_behind_a_skipped_define(tmp_path: Path, fixtures_dir: Path) -> None:
@@ -125,7 +127,8 @@ _CASES = {
     # Selected code settles it, before or after, whatever the skipped one does.
     "selected-after": (_SKIPPED + "`define A 2\n" + _TEST, "yes"),
     "selected-before": ("`define A 2\n" + _SKIPPED + _TEST, "yes"),
-    "selected-else": ("`ifdef FAST\n`else\n`define A\n`endif\n" + _TEST, "yes"),
+    # ... if every compile reads it (#755; test_preproc_open_define.py).
+    "selected-else": ("`ifdef FAST\n`else\n`define A\n`endif\n" + _TEST, "yes [no]"),
     "selected-undef": (_SKIPPED + "`undef A\n" + _TEST, "[yes] no"),
     "skipped-both": ("`ifdef FAST\n`define A\n`undef A\n`endif\n" + _TEST, "[yes] no"),
     # The other way round: a skipped `undef leaves a compile without defines
@@ -218,8 +221,10 @@ def test_macro_from_a_skipped_branch_of_an_earlier_file(tmp_path: Path) -> None:
         (True, False),
         (False, None),
     ]
-    # Only the events of a skipped branch say so.
-    assert [event.get("skipped") for event in json.loads(stored)] == [True, None, True]
+    # Only the events of a skipped branch say so. The last one: B is open (#755).
+    events = json.loads(stored)
+    assert [event.get("skipped") for event in events] == [True, None, True, None]
+    assert (events[-1]["op"], events[-1]["names"]) == ("open", ["B"])
 
 
 def test_recorded_state_of_a_macro_a_skipped_branch_sets(tmp_path: Path) -> None:

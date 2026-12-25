@@ -767,21 +767,24 @@ def _process_branches(conn: sqlite3.Connection) -> dict[str, Branches]:
     return {node: read_branches(json.loads(branches)) for node, branches in rows}
 
 
-def _changed_macros(conn: sqlite3.Connection) -> set[str]:
+def _changed_macros(conn: sqlite3.Connection) -> tuple[set[str], set[str]]:
     """SQL twin of ``clocks._changed_macros`` (#737)."""
     found: set[str] = set()
-    for kind, name, unresolved, undefines in conn.execute(
+    behind: set[str] = set()
+    for kind, name, unresolved, undefines, retested in conn.execute(
         "SELECT kind, name, json_extract(attrs,'$.unresolved'), "
-        "json_extract(attrs,'$.undefines') FROM nodes WHERE kind IN (?, ?, ?)",
+        "json_extract(attrs,'$.undefines'), json_extract(attrs,'$.retested') "
+        "FROM nodes WHERE kind IN (?, ?, ?)",
         (NodeKind.MACRO.value, NodeKind.INCLUDE_FILE.value, NodeKind.FILE.value),
     ):
         if kind == NodeKind.MACRO.value:
             found |= set() if unresolved else {name}
         elif kind == NodeKind.INCLUDE_FILE.value:
             found |= {"*"} if unresolved else set()
-        elif undefines:
-            found.update(json.loads(undefines))
-    return found
+        else:
+            found.update(json.loads(undefines or "[]"))
+            behind.update(json.loads(retested or "[]"))
+    return found, behind
 
 
 def _apart_branches(conn: sqlite3.Connection) -> clocks.ApartBranches:

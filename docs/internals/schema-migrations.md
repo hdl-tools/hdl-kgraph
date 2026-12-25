@@ -2041,6 +2041,24 @@ unit has one. The `clock_domains` payload loses the crossings between two proces
 has together. No table, column, metadata key or IR encoding changes. `update` rebuilds a database
 another version of the tool wrote (#526).
 
+### Macros that not every compile has need no bump (#755)
+
+#755 keeps both sides of a test of a macro that another compile may not have. Two stored columns
+gain optional values:
+
+- a `macro_events` entry of a `` `define ``, `` `undef `` or `` `undefineall `` that a compile
+  without defines reads, but another may not, has `under`: what the branches around it test
+  (`[["X", false]]`). Two new ops with `names` stand behind a conditional: `settle`, if every
+  compile has these macros there, and `open`, if one may have them undefined. A replay gives the
+  table a build has;
+- a name in the `tested` part of `macro_deps` can be a string, the conditions under which the
+  macro is defined, as a unit that tests it under the same ones reads one side only.
+
+A FILE node gains the attr `retested`: the macros that the unit sets behind a test of them, sorted,
+`"*"` for any; it is there only if there is one. No table, column, metadata key or IR encoding
+changes, so `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put. A stored unit of an older database may
+lack a side; `update` rebuilds a database another version of the tool wrote (#526).
+
 ### Named overrides in branches need no bump (#539)
 
 #539 gives a named parameter override in an `` `ifdef `` branch the third element that

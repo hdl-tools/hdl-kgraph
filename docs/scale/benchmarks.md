@@ -4158,6 +4158,13 @@ Per task, median of 4 repetitions:
   nested, list the same crossings as the same design with ports or nets of one module in
   place of the variables, and call the same ones synchronized.
 
+  **Macros that not every compile has (#755).** Base 7e987a2, on the whole repository of the design: every
+  summary is the same with and without `SYNTHESIS`; the design has no such macro. TIMES
+  Of the 1062 crossings that the real compiles of 500 random designs with such macros have, all are
+  listed; before, 117 were not. 384 rows stand for no compile (276 before): 310 for two conditions that the
+  `` `define `` directives keep apart, 67 for the branches of one macro in two modules, 7 for others.
+  20 000 random texts keep all code that a compile reads; before, 51 of 1500 did not.
+
   **Branches inside a statement (#737).** Base e1ef76e, on the whole repository of the design: every
   summary is the same with and without `SYNTHESIS`, as no statement of the design has a branch inside. A
   build takes 56.6 and 52.1 s of CPU time (56.8 and 49.8 s before, side by side on a busy machine). Of the

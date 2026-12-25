@@ -30,7 +30,7 @@ from hdl_kgraph.graph import bounded_link, builder, power
 from hdl_kgraph.graph.summary import power_summary
 from hdl_kgraph.incremental import ChangeSet
 from hdl_kgraph.parser import systemverilog, tcl
-from hdl_kgraph.parser.preprocessor import PreprocessedFile, Preprocessor
+from hdl_kgraph.parser.preprocessor import MacroDef, PreprocessedFile, Preprocessor
 from hdl_kgraph.parser.systemverilog import SystemVerilogParser
 from hdl_kgraph.pipeline import (
     HEADER_SCOPE_META,
@@ -11980,6 +11980,7 @@ def test_update_whose_database_changes_before_the_write_matches_a_build(
 
 _SD_SKIPPED = "`ifdef FAST\n`define NO_BODY\n`endif\n"
 _SD_SELECTED = "`ifndef FAST\n`define NO_BODY\n`endif\n"
+_SD_ALWAYS = "`define NO_BODY\n"
 _SD_UNDEF = "`define NO_BODY\n`ifdef FAST\n`undef NO_BODY\n`endif\n"
 
 
@@ -12016,22 +12017,33 @@ _SD_ALTERNATIVE = [("b_top.sv", 0.6), ("z_late.sv", 0.6)]
         # Open either way: no other unit reads differently.
         ("", _SD_SKIPPED, _SD_LISTED, None),
         (_SD_SKIPPED, "", _SD_LISTED, None),
-        (_SD_SKIPPED, _SD_SELECTED, [], "`NO_BODY now defined"),
-        (_SD_SELECTED, _SD_SKIPPED, _SD_LISTED, "`NO_BODY no longer defined"),
-        ("", _SD_SELECTED, [], "`NO_BODY now defined"),
-        (_SD_SELECTED, _SD_UNDEF, _SD_ALTERNATIVE, "`NO_BODY changed"),
-        (_SD_UNDEF, _SD_SELECTED, [], "`NO_BODY changed"),
+        (_SD_SKIPPED, _SD_ALWAYS, [], "`NO_BODY now defined"),
+        (_SD_ALWAYS, _SD_SKIPPED, _SD_LISTED, "`NO_BODY no longer defined"),
+        ("", _SD_ALWAYS, [], "`NO_BODY now defined"),
+        (_SD_ALWAYS, _SD_UNDEF, _SD_ALTERNATIVE, "`NO_BODY changed"),
+        (_SD_UNDEF, _SD_ALWAYS, [], "`NO_BODY changed"),
         (_SD_SKIPPED, _SD_UNDEF, _SD_ALTERNATIVE, "`NO_BODY now defined"),
+        # #755: a compile with FAST has the crossing.
+        ("", _SD_SELECTED, _SD_ALTERNATIVE, "`NO_BODY now defined"),
+        (_SD_SELECTED, "", _SD_LISTED, "`NO_BODY no longer defined"),
+        (_SD_SELECTED, _SD_ALWAYS, [], "`NO_BODY changed"),
+        (_SD_ALWAYS, _SD_SELECTED, _SD_ALTERNATIVE, "`NO_BODY changed"),
+        (_SD_SELECTED, _SD_UNDEF, _SD_ALTERNATIVE, "`NO_BODY changed"),
     ],
     ids=[
         "gain",
         "lose",
-        "to-selected",
+        "to-always",
         "to-skipped",
-        "gain-selected",
+        "gain-always",
         "gain-undef",
         "lose-undef",
         "define-to-undef",
+        "gain-selected",
+        "lose-selected",
+        "selected-to-always",
+        "always-to-selected",
+        "selected-to-undef",
     ],
 )
 def test_incremental_matches_full_macro_of_a_skipped_branch(
@@ -12086,14 +12098,14 @@ def test_incremental_matches_full_define_moved_within_the_testing_file(
     (tmp_path / "a_cfg.sv").write_text("")
     run_build(tmp_path)
     for old, new, view in (
-        ("`ifdef FAST", "`ifndef FAST", []),
+        ("`ifdef FAST", "`ifndef FAST", [("plain.sv", 0.6)]),
         ("`ifndef FAST", "`ifdef FAST", [("plain.sv", 1.0)]),
     ):
         _replace(tmp_path, "plain.sv", old, new)
         assert _update_report(tmp_path).full_rebuild_reason is None
         assert _sd_view(tmp_path) == view
         _sd_matches_build(tmp_path)
-    (tmp_path / "a_cfg.sv").write_text(_SD_SELECTED)
+    (tmp_path / "a_cfg.sv").write_text(_SD_ALWAYS)
     assert _update_report(tmp_path).reparsed == {
         "a_cfg.sv": "changed",
         "plain.sv": "`NO_BODY now defined",
@@ -12134,11 +12146,12 @@ def test_update_of_a_database_without_the_branch_of_a_macro_matches_full(
     do not say which branch a macro is from: it is rebuilt, once."""
     note = Preprocessor._note_change
 
-    def old_note(self: Preprocessor, name: str, defined: bool) -> bool:
-        note(self, name, defined)
+    def old_note(self: Preprocessor, name: str, macro: MacroDef | None) -> tuple[bool, None]:
+        note(self, name, macro)
         for frame in self._cond:
             frame.macros.clear()
-        return False
+            frame.names.clear()
+        return False, None
 
     _sd_project(tmp_path, fixtures_dir, _SD_SKIPPED)
     monkeypatch.setattr(Preprocessor, "_note_change", old_note)

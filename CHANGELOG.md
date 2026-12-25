@@ -11,6 +11,15 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **A macro that a source defines only without another one no longer counts as always defined (#755).
+  Crossings that were hidden come back.** With `` `ifndef SYNTHESIS `define USE_MODEL `endif ``, the
+  build without defines dropped the `` `else `` of each `` `ifdef USE_MODEL ``, which a compile with
+  `SYNTHESIS` reads, and said nothing. It is kept now, at 0.6. A default, the macros of an include
+  guard, and a macro that all branches define still decide the test, as does the same condition
+  around it. In return, two flops of one module that stand in opposite branches of a macro give no
+  row any more if a source defines the macro in front of the module, not only if none does. No
+  schema or IR version change; needs a rebuild, which `update` does.
+
 - **`` `ifdef `` branches inside a statement are followed (#737). Crossings that were hidden come
   back.** The build without defines dropped a skipped branch that is only a part of an expression, a
   condition, the event of a process, the inside of a port connection, or the only statement of a
