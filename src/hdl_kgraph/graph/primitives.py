@@ -221,6 +221,7 @@ class _Maker:
         for key, value in (
             ("instance", inst.name if named else None),
             ("conditional", inst.attrs.get("conditional")),
+            ("cut", inst.attrs.get("cut")),
             ("generate", inst.attrs.get("generate")),
             ("implicit_blocks", inst.attrs.get("implicit_blocks")),
             ("blocks", inst.attrs.get("blocks")),
