@@ -13233,6 +13233,7 @@ def timed_launchers(
     resets: Container[tuple[str, str]],
     launchers_of: Callable[[str], Mapping[str, Mapping[str, int]] | None],
     undecided: set[str],
+    bits: BitReach | None = None,
 ) -> tuple[list[Crossing], dict[_Key, list[str]]]:
     """*crossings* with, for one whose launching register the false paths of
     *safe* waive while another of the same clock still reaches it, that other
@@ -13246,7 +13247,9 @@ def timed_launchers(
     and :func:`sdc_verdict` waives it), else the nearest of the rest launches
     it, at that path's confidence. The registers are those the bridge carries
     (:func:`bridged_launchers`) and the assignment facts do not refute
-    (*launchers_of*, the cone walk of ``synchronizers.refine_crossings``).
+    (*launchers_of*, the cone walk of ``synchronizers.refine_crossings``), and
+    where *bits* knows them only those that write a bit the reader takes (#722):
+    ``a0`` in ``w[0]`` does not take the place of a waived ``a1`` in ``w[1]``.
     *undecided* collects the false paths the graph cannot match, as in
     :meth:`FalsePaths.waives`. Shared by both builders, before the crossings
     are classified."""
@@ -13271,6 +13274,12 @@ def timed_launchers(
                 }
             reach[net] = bridged
         regs = reach[net].get(root, {})
+        if regs.keys() - {driver} and bits is not None:
+            # As `refine_crossings` read them, when it chose *driver*.
+            held = bits.reached(proc, net, data=True)
+            if held is not None:
+                near = held.get(root, {})
+                regs = {reg: at for reg, at in regs.items() if reg in near}
         waived: set[str] = set()
         if regs.keys() - {driver}:
             for reg in sorted(regs.keys() | {driver}):
@@ -13306,6 +13315,7 @@ def waived_by_ports(
     resets: Container[tuple[str, str]],
     launchers_of: Callable[[str], Mapping[str, Mapping[str, int]] | None],
     async_groups: str,
+    bits: BitReach | None = None,
 ) -> list[str]:
     """The nets of the *waived* crossings (each with whether it counts as
     unsynchronized) that *safe*, the declarations without the sub-module
@@ -13315,7 +13325,7 @@ def waived_by_ports(
     :func:`timed_launchers` finds it. Shared by both builders."""
     rows = list(waived)
     again, _taken = timed_launchers(
-        index, [crossing for crossing, _unsync in rows], safe, resets, launchers_of, set()
+        index, [crossing for crossing, _unsync in rows], safe, resets, launchers_of, set(), bits
     )
     out: list[str] = []
     for (net, driver, root, proc, reader_root, _conf), (_crossing, unsynchronized) in zip(
@@ -14697,7 +14707,9 @@ def cdc_report(
     )
     undecided = UnsettledPaths()
     cones = synchronizers.launch_cones(index, facts, base_id)
-    crossings, waived = timed_launchers(index, crossings, safe, resets, cones, undecided)
+    crossings, waived = timed_launchers(
+        index, crossings, safe, resets, cones, undecided, found.bits
+    )
     sites = CrossingSites(view, qual_of, name_of, tops)
     generated = graph_generated_objects(sdc, black_box)
     declared = sdc_same_clock(
@@ -14875,7 +14887,9 @@ def cdc_report(
     generated_miss = graph_generated_misses(sdc, view, sources, inactive)
     readings = flat_ambiguous_readings([*constraints, *graph_clock_rows(sdc)])
     by_ports = (
-        waived_by_ports(index, all_waived, sub_safe, resets, cones, async_groups) if mixed else []
+        waived_by_ports(index, all_waived, sub_safe, resets, cones, async_groups, found.bits)
+        if mixed
+        else []
     )
     index.unmatched = unmatched_names(
         static,
