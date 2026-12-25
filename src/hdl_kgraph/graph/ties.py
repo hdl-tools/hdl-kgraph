@@ -18,9 +18,16 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Callable, Container, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from types import MappingProxyType
+from typing import TYPE_CHECKING
 
 from hdl_kgraph.graph import clocks
+
+if TYPE_CHECKING:
+    from hdl_kgraph.graph.bit_reach import BitReach
+    from hdl_kgraph.graph.tie_bits import TiedBits
+    from hdl_kgraph.graph.tie_copies import OpenNets
 
 #: How a constraint names a tied net: ``(constraint id, query, pattern, instance
 #: chain)``.
@@ -37,13 +44,15 @@ class TieScope:
     the port connections on the way (*bindings*, with those of a part of a net,
     of an expression and of nothing). *needs* are the modules without which the
     net of an instance path stands for other instances, too; *inputs* are the
-    input ports named by the constraints."""
+    input ports named by the constraints, *opens* the nets that an instance without
+    source may drive."""
 
     modules: tuple[str, ...] = ()
     mixed: frozenset[str] = frozenset()
     bindings: list[clocks.Binding] = field(default_factory=list)
     needs: dict[str, frozenset[str]] = field(default_factory=dict)
     inputs: frozenset[str] = frozenset()
+    opens: OpenNets | None = None
 
     def pin(self, net: str, namings: Iterable[Naming]) -> bool:
         """Whether *net* is an input port that the constraints name as a pin."""
@@ -56,21 +65,38 @@ class TieScope:
 class TiedNets:
     """The ties in the ids of one view: alias-root -> value, and for a tied input
     pin each net behind it, as read there -> value (``""`` if unknown). *nets* are
-    the tied nets for which one of the two holds."""
+    the tied nets for which one of the two holds, or one of *bits*: alias root -> the
+    tied bits of its nets, where not all have one value (#693)."""
 
     roots: dict[str, str]
     reads: dict[str, str]
     nets: frozenset[str] = frozenset()
+    bits: dict[str, list[TiedBits]] = field(default_factory=dict)
+    opens: OpenNets | None = None
 
 
 class Ties(dict[str, str]):
     """The tied nets, each with its value (:func:`~hdl_kgraph.graph.clocks.
-    case_analysis_ties`), the input *pins* among them and their *scope*."""
+    case_analysis_ties`), the input *pins* among them and their *scope*. *bits* are
+    those tied bit by bit (#693); *reach* tells the bits that a process reads, for the
+    index and the view of one analysis. *unread* are the objects of which no bit is
+    known (``(constraint id, pattern)``)."""
 
-    def __init__(self, values: Mapping[str, str], pins: Iterable[str], scope: TieScope) -> None:
+    def __init__(
+        self,
+        values: Mapping[str, str],
+        pins: Iterable[str],
+        scope: TieScope,
+        bits: Mapping[str, TiedBits] = MappingProxyType({}),
+        reach: Callable[[clocks.CdcIndex, clocks.AliasView], BitReach] | None = None,
+        unread: Iterable[tuple[str, str]] = (),
+    ) -> None:
         super().__init__(sorted(values.items()))
         self.pins = frozenset(pins)
         self.scope = scope
+        self.bits = bits
+        self.reach = reach
+        self.unread = frozenset(unread)
 
     def held(self, view: clocks.AliasView) -> TiedNets:
         """The ties that hold in *view*."""
@@ -82,32 +108,51 @@ class Ties(dict[str, str]):
         roots: dict[str, str] = {}
         reads: dict[str, str] = {}
         nets: set[str] = set()
+        bits: dict[str, list[TiedBits]] = defaultdict(list)
         for net, value in self.items():
+            part = self.bits.get(net)
+            if part is not None and not part.bits:
+                continue
             if clocks.ctx_path(net) is None and scope.needs.get(net, frozenset()) - split:
                 continue  # also the net of an instance that the path does not name
             if net in self.pins:
                 nets.add(net)
-                for copy in view.standing(net):
-                    _join(reads, copy, value)
+                copies = view.standing(net)
+                if part is None or part.whole:
+                    for copy in copies:
+                        _join(reads, copy, value)
+                if part is not None:
+                    below = frozenset(_behind(dict.fromkeys(copies, ""), bindings))
+                    for root in sorted({view.find(copy) for copy in copies}):
+                        bits[root].append(replace(part, reads=below))
                 continue
             for root in view.roots_of(net):
                 if root not in unsure:
                     nets.add(net)
-                    _join(roots, root, value)
-        return TiedNets(roots, _behind(reads, bindings) if reads else reads, frozenset(nets))
+                    if part is None or part.whole:
+                        _join(roots, root, value)
+                    if part is not None:
+                        bits[root].append(part)
+        behind = _behind(reads, bindings) if reads else reads
+        return TiedNets(roots, behind, frozenset(nets), dict(bits), scope.opens)
 
 
 def not_held(
-    named: Mapping[str, Iterable[Naming]], nets: Container[str], matched: set[tuple[str, str]]
-) -> set[tuple[str, str]]:
+    named: Mapping[str, Iterable[Naming]], index: clocks.CdcIndex, matched: set[tuple[str, str]]
+) -> dict[tuple[str, str], str]:
     """The ``(constraint id, pattern)`` of the objects that tie none of the nets they
-    name (*named*: net -> how) as none is in *nets* (:attr:`TiedNets.nets`), no
-    longer in *matched*."""
+    name (*named*: net -> how), no longer in *matched*, each with the key that says so
+    in its ``unmatched_names`` entry: ``not_apart`` when none is in
+    :attr:`~hdl_kgraph.graph.clocks.CdcIndex.static_nets` (:attr:`TiedNets.nets`), or
+    ``bits_unknown`` (:attr:`Ties.unread`)."""
+    nets, ties = index.static_nets, index.static_values
     objects: dict[bool, set[tuple[str, str]]] = {True: set(), False: set()}
     for net, namings in named.items():
         objects[net in nets].update((tc, pattern) for tc, _query, pattern, _via in namings)
-    out = objects[False] - objects[True]
-    matched -= out
+    out = dict.fromkeys(objects[False] - objects[True], "not_apart")
+    if isinstance(ties, Ties):
+        out.update(dict.fromkeys(ties.unread, "bits_unknown"))
+    matched.difference_update(out)
     return out
 
 
@@ -173,21 +218,27 @@ def tie_scope(
     hierarchy: Callable[[], clocks.Hierarchy],
     name_of: Callable[[str], str],
     directions: Callable[[], Mapping[str, str]],
+    bits: Iterable[str] = (),
+    opens: OpenNets | None = None,
 ) -> TieScope:
     """The :class:`TieScope` of the *named* nets (net -> how the constraints name
     it). *bindings* are the ports connected to a net, *linked* those connected to
-    a part of one or an expression. Shared by both builders."""
+    a part of one or an expression. *bits* are the nets that are not tied as a whole
+    (#693): the instances on other parts of them are told apart, too. Shared by both
+    builders."""
     if not named:
         return TieScope()
     ways = directions()
     scope = TieScope(
-        inputs=frozenset(n for n in named if ways.get(n, "").lower() in clocks.INPUT_DIRECTIONS)
+        inputs=frozenset(n for n in named if ways.get(n, "").lower() in clocks.INPUT_DIRECTIONS),
+        opens=opens,
     )
     chains = clocks._SdcChains(hierarchy, name_of)
     for net, namings in sorted(named.items()):
         needs = [_needs(chains, net, naming) for naming in sorted(namings)]
         if all(needs):  # no object names the net in every instance
             scope.needs[net] = frozenset().union(*needs)
+    linked = list(linked)
     every = clocks.with_links(bindings, linked)
     actuals, formals = _connections(every)
     pins = {net for net, namings in named.items() if scope.pin(net, namings)}
@@ -211,7 +262,18 @@ def tie_scope(
         always |= fresh
     scope.mixed = frozenset(p for p in ports - always if len(actuals.get(p, ())) > 1)
     scope.bindings = [b for b in (*every, *opened) if b[1] in ports]
-    declarers = hierarchy().declarers(sorted(set(map(clocks.whole_net, scope.mixed))))
+    parted: dict[str, set[str]] = defaultdict(set)
+    some = {clocks.base_id(net) for net in bits}
+    grown = bool(some)
+    while grown:  # also the ports on a part of a port on a part
+        some = _spread(_spread(some, actuals), formals)
+        for inst, formal, net, _conf, _outward in linked:
+            if net in some:
+                parted[formal].add(inst)
+        grown = not parted.keys() <= some
+        some |= parted.keys()
+    several = {formal for formal, insts in parted.items() if len(insts) > 1}
+    declarers = hierarchy().declarers(sorted({*map(clocks.whole_net, scope.mixed), *several}))
     scope.modules = tuple(
         sorted(
             {

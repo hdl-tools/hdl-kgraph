@@ -337,6 +337,7 @@ class ProcFacts:
     conditional: bool = False
     #: ``(select, value, names)``: the names the process no longer reads when
     #: the net *select* is tied to *value* (``attrs["select_drops"]``, #236).
+    #: The value may be :data:`~hdl_kgraph.graph.selects.SOME_BIT` (#693).
     select_drops: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
     #: The names an edge-sensitive process assigns with a blocking assignment
     #: (``attrs["blocking"]``, #261); ``assigns`` already resolves its reads.
@@ -373,6 +374,8 @@ class NetFacts:
     port: bool = False
     #: An output port: nothing outside its unit drives it.
     output: bool = False
+    #: An ``inout`` port: driven from both sides.
+    inout: bool = False
     unpacked_dims: str = ""
     #: The numbers of the generate blocks it is declared in (#476).
     blocks: tuple[int, ...] = ()
@@ -435,6 +438,7 @@ def net_facts_from(name: str, attrs: Mapping[str, Any]) -> NetFacts:
         conditional=bool(attrs.get("conditional")),
         port=attrs.get("direction") is not None,
         output=str(attrs.get("direction")).lower() in ("output", "out", "buffer"),
+        inout=str(attrs.get("direction")).lower() == "inout",
         unpacked_dims=str(attrs.get("unpacked_dims") or ""),
         blocks=tuple(attrs.get("blocks") or ()),
     )

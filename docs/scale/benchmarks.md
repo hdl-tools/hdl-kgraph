@@ -4085,6 +4085,24 @@ Per task, median of 4 repetitions:
   nearly all are in modules analysed per instance already, for their clocks. The clock-domains
   summary takes the same CPU time within the noise (the new code itself about 0.1 s of 4 to 6 s).
 
+  **False paths on some bits of a vector (#692).** The clock summary is the same in the four runs:
+  the false paths of the SDC name whole nets, or all bits of a port (`sw[*]`). In 600 small random
+  designs (vectors of one to four bits with any range, copies, slices, loops, conditions,
+  buffers; one to four commands on bits, ranges, register cells and Design Compiler names, with
+  one or several options, for setup and hold apart) none of 775 crossings with a bit that no
+  command waives is hidden; 59 of 830 that are waived bit by bit stay listed. In 200 more with
+  arrays of vectors and ports on parts of them, two levels deep, none of 402 is hidden and 64 of
+  487 stay listed; before, 44 of 211 were hidden in the first 100 designs. The reference follows
+  each bit in the generator's own table.
+
+  **Ties on some bits of a vector (#693).** The clock summary is the same in the four runs: the SDC
+  ties ports of one bit only. In 800 small random designs (vectors of one to four bits with any
+  range, ties on random bits as nets, ranges, register pins and Design Compiler names, conditions
+  on the vector, reads of bits, gates, instances and generate loops) no crossing is hidden that can
+  toggle, by an evaluation of each flop's input over all free bits; before, 141 of 495 such
+  crossings in the first 200 designs were. In 300 more with ports on parts of vectors, two levels
+  deep and used several times, none of 534 is.
+
   **Ties behind copies and inversions (#428).** No crossing changes in the four runs. The two with
   the SDC gain `static_derived` with 16 nets, among them the four outputs of `dft_ctrl_ports`
   (`assign test_en_o = scan_mode_i;`); the nets that `dft_ctrl` makes of them with the TAP's

@@ -24,6 +24,10 @@ from typing import Any
 NetExpr = tuple[Any, ...]
 UNKNOWN: NetExpr = ("unknown",)
 
+#: The value, in ``attrs["select_drops"]``, of a select of several bits of which one is
+#: 1 (#693): true as a condition, but not in ``~s`` or ``s == 1'b1``.
+SOME_BIT = "some"
+
 _TOKEN_RE = re.compile(
     r"\s*(?:(?P<sized>\d*\s*'\s*[sS]?[bodhBODH]\s*[0-9a-fA-FxXzZ?_]+)|(?P<fill>'[01xXzZ])"
     r"|(?P<number>\d[\d_]*)|(?P<name>[A-Za-z_$][\w$]*)|(?P<op>&&|\|\||~&|~\||~\^|\^~|<<|>>|[=!<>]=|::|.))"
