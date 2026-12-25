@@ -70,12 +70,16 @@ def _build(tmp_path: Path, files: dict[str, str]) -> Any:
 _BY_POSITION = "u : {} port map (a, cb, q);"
 _BY_NAME = "u : entity work.ea port map (d => a, ck => cb, q => q);"
 _BOUND = "for all : c use entity work.ea{};"
+_BOUND_GE = "for all : ge use entity work.ea;"
 
 #: Files next to the leaf, each with an instance whose component has another order.
 _CASES = {
     "in the architecture": {"t.vhd": _top(_BY_POSITION.format("ea"), _component())},
     "the order of the entity": {
         "t.vhd": _top("u : ea port map (cb, a, q);", _component("ck, d : in bit; q : out bit"))
+    },
+    "a name that a library has, too": {
+        "t.vhd": _top(_BY_POSITION.format("ge"), _component(name="ge") + _BOUND_GE),
     },
     "partly by name": {
         "t.vhd": _top("u : ea port map (a, q => q, ck => cb);", _component()),

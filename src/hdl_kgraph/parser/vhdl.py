@@ -520,7 +520,8 @@ class _Walker(_WalkerBase[_Scope]):
         #
         # The unit has the names of its ports in order (its ``components`` attr):
         # what an instance connects by position goes by them (#696).
-        name = self._child(node, "identifier")
+        # The first name: the grammar has another type for one that a library uses (``ge``).
+        name = next((c for c in node.children if c.is_named and c.type != "component_body"), None)
         unit = next((n for n in self.ir.nodes if n.id == self.scope.node_id), None)
         if name is None or unit is None:
             return
