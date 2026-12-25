@@ -26,6 +26,7 @@ from math import prod
 from typing import TYPE_CHECKING
 
 from hdl_kgraph.graph import clocks
+from hdl_kgraph.graph.name_globs import IndexBox, glob_bits
 from hdl_kgraph.graph.selects import range_bounds, split_select
 
 if TYPE_CHECKING:
@@ -40,7 +41,7 @@ Bit = tuple[int, ...]
 _MAX_BITS = 4096
 _WHOLE_RE = re.compile(r"(?:\[\*\])*")
 #: What may be a select in a constraint.
-_SELECT_RE = re.compile(r"\[|_\d+_")
+_SELECT_RE = re.compile(r"[\[?*]|_\d+_")
 _DC_BIT_RE = re.compile(r"_(\d+)_")
 #: What names a register's bits: the select, or Design Compiler's, behind ``_reg``. Any
 #: character that a name cannot have may be the separator behind it (#373).
@@ -121,11 +122,15 @@ def tie_bits(
         name, dims = shapes().net_name(base), shapes().dimensions(base)
         bits: dict[Bit, str] = {}
         for tc, query, pattern, _via in namings:
-            select = named_select(query, pattern, name)
-            if select is not None and _WHOLE_RE.fullmatch(select):
+            if (fit := glob_bits(query, pattern, base, shapes)) is not None:  # #705
+                every, found = fit.whole, _bits_in(fit.boxes)
+            else:
+                select = named_select(query, pattern, name)
+                every = select is not None and _WHOLE_RE.fullmatch(select) is not None
+                found = [] if every else _named_bits(select, dims)
+            if every:
                 certain.add((tc, pattern))
                 break
-            found = _named_bits(select, dims)
             (certain if found else unsure).add((tc, pattern))
             for bit in found:
                 bits[bit] = values[tc] if bits.get(bit, values[tc]) == values[tc] else ""
@@ -140,6 +145,17 @@ def tie_bits(
                 out[net] = TiedBits(net, bits, inside, whole)
     if unread is not None:
         unread |= unsure - certain
+    return out
+
+
+def _bits_in(boxes: Iterable[IndexBox] | None) -> list[Bit]:
+    """The bits in *boxes*; none when they are not known or too many."""
+    out: list[Bit] = []
+    for box in boxes or ():
+        ranges = [range(low, high + 1) for low, high in box]
+        if len(out) + prod(map(len, ranges)) > _MAX_BITS:
+            return []
+        out += product(*ranges)
     return out
 
 
