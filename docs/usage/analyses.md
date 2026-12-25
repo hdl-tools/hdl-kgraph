@@ -1613,6 +1613,14 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   or a `force` of `i`, or calls a function or task that uses `i`. What the bounds, the step or
   another write give to `i` counts as a condition of all that the process loads.
 
+  <a id="cdc-generate-stages"></a>**Flops in place in a generate loop (#749).** In
+  `for (genvar g = 0; g < 4; g++) always_ff @(posedge cb) begin m[g] <= q[g]; o[g] <= m[g]; end`
+  the genvar is one constant per iteration, so the two flops are stages, as in `m <= q; o <= m;`.
+  Each iteration has to read a part of its own: `[g]`, the select that is written
+  (`m[g*8+:8] <= q[g*8+:8]`), or a net that the loop declares. What several iterations may read
+  (`o[g] <= m;`, `m[0]`, `m[g/2]`), and any other index of the genvar (`m[3-g]`), stays
+  `logic_in_chain`, as does a run-time index.
+
   <a id="cdc-bit-synchronizers"></a>**A bus through one synchronizer per bit (#570).** In
   `for (genvar g = 0; g < 4; g++) sync1 u(.clk(cb), .d(q[g]), .q(r[g]));` the port of `sync1`
   has one bit, but its copies resolve in different cycles, so the crossing is judged like `q`
@@ -2175,6 +2183,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     over constants, or the last assignment in front of it, in the same block or one around it, sets
     it to a constant or an iteration. Any other index is a multiplexer (`logic_in_chain`), and so is
     the counter of a `repeat` or `while` loop.
+    In a generate loop, a copy of the genvar in an `int` (`automatic int k = g;`) counts as the
+    genvar; a shorter variable may be the same in two iterations and does not.
   - **A bit without a writer in the graph keeps its rows.** Something may write it in a way
     that the graph does not record: a black box. A constant
     (`assign v[1] = 1'b0;`) looks the same and keeps them, too. A value in the
@@ -2188,6 +2198,18 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     replication, `{<<{x}}`, a sign or zero extension, an unknown width, a range against the
     direction of its net, a run-time index, or a target that the same statement or block also
     writes in another way.
+  - **An `` `ifdef `` inside a statement (#664)** may give a compile other bits than the text that
+    is read. Where the statement is not read once per branch (#737), all bits count: in a copy,
+    in what a process or a port takes of a vector, and behind a range, a type or a parameter with
+    such a branch in it. This is so for an optional element (`` {a, `ifdef X b, `endif c} ``),
+    an index in a generate loop without `begin` (`` x[`ifdef X g `else 1-g `endif] ``), more than
+    8 choices in one statement, and a branch around the name or the parameters of an instance. A
+    synchronizer beside such a read is `multi_bit_n_flop`, as another bit may cross, too.
+  - **A macro with another text per branch (#664)**, as `` `define IDX 0 `` in an `` `ifdef `` and
+    `` `define IDX 1 `` in its `` `else ``, counts in the same way: behind `` x[`IDX] ``, a
+    parameter `` K = `IDX `` or `` #(.I(`IDX)) `` all bits are listed. The kind of a synchronizer
+    goes by the text that a compile without defines has. A macro that names another net per branch
+    still stands for [the one net](build-inputs.md) of that compile.
   - The verdict on a synchronizer follows the same bits. With `assign w = v;`, a flop that
     reads `w[1]` is no second stage of a synchronizer that ends in `v[0]`: the crossing is
     `no_synchronizer`, not `n_flop`. An enable `w[1]` is no `handshake` through that
@@ -3286,8 +3308,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     so is any module whose instances share a net with a register that reaches the crossing
     in none of them (#723): it would go in by a port of one instance and out by that of another,
     stand for the register that a hierarchical name (`u0.rb`) means in another instance, or
-    drive an input of the design that goes into the same port. No other
-    module is: a cell stays one whose uses differ only where no verdict looks,
+    drive an input of the design that goes into the same port. A constant, an open port, an input
+    of the design, a register on the reader's clock, or one that reaches the crossing on another
+    way, too, is no reason. No other module is: a cell stays one whose uses differ only where no verdict looks,
     or where none has a second flop, so that each is unsafe whatever drives it
     (`why` is then the reason of any of them). The report has
     - **one entry for the equal safe uses**: same process, clocks, kind and

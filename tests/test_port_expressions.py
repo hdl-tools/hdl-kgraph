@@ -231,7 +231,7 @@ def test_a_range_of_one_bit_on_a_port(tmp_path: Path, fixtures_dir: Path, index:
     ("cell", "verdict", "in_front"),
     [
         ("cap", "no_synchronizer", "no_synchronizer"),
-        ("sync", "n_flop/2", "multi_bit_n_flop/2"),  # stays wide behind an `assign` to a part
+        ("sync", "n_flop/2", "n_flop/2"),
     ],
 )
 def test_an_output_selected_by_a_package_constant(

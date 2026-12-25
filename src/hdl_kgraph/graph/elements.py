@@ -132,6 +132,7 @@ class PortRead:
     expr: str
     select: bool
     arrayed: bool  # of an instance array
+    cut: bool = False  # of an instance that lost an `ifdef branch (#664)
 
 
 class Design(Protocol):
@@ -200,12 +201,26 @@ def decl_from(
     return Decl(node_id, NodeKind(kind), name, scope, file, Language(language), attrs, unit)
 
 
+def is_cut(attrs: Mapping[str, Any]) -> bool:
+    """Whether the graph lacks a part of the declaration, process or instance with *attrs*
+    that a compile without defines may read (#664). It does not for ``"macro"``."""
+    return attrs.get("cut") not in (None, "macro")
+
+
+def overrides_of(held: Iterable[Any] | None, cut: Any) -> list[Any]:
+    """The ``param_overrides`` *held* of an instance. One that lost an `ifdef branch
+    (*cut*, #664) has a value more that is not known, as that of no parameter's place."""
+    return [*(held or ()), *([[None, "", ""]] if cut else ())]
+
+
 def port_read_from(
-    inst: str, formal: str, net: str, net_name: str, expr: Any, select: Any, array: Any
+    inst: str, formal: str, net: str, net_name: str, expr: Any, select: Any, array: Any, cut: Any
 ) -> PortRead:
     """The :class:`PortRead` of one edge's columns."""
     text = str(expr or "").strip()
-    return PortRead(inst, formal, net, net_name, text, select == "static", bool(array))
+    return PortRead(
+        inst, formal, net, net_name, text, select == "static", bool(array), is_cut({"cut": cut})
+    )
 
 
 def odd_connection(
@@ -386,6 +401,8 @@ class Declarations:
         return decl.scope, dims
 
     def _dimensions(self, attrs: dict[str, Any], user: Decl, depth: int) -> list[str] | None:
+        if is_cut(attrs):
+            return None
         found = bit_dimensions(
             str(attrs.get("type_text") or ""), str(attrs.get("unpacked_dims") or "")
         )
@@ -401,6 +418,21 @@ class Declarations:
             return None
         below = self._dimensions(inner.attrs, inner, depth + 1)
         return None if below is None else dims + below
+
+    def is_fixed(self, decl: Decl) -> bool:
+        """Whether the graph holds what every compile reads of the type of *decl*: no
+        `ifdef branch and no macro with another text gives it another width (#664)."""
+        for _ in range(_MAX_DEPTH):
+            if decl.attrs.get("cut"):
+                return False
+            found = bit_dimensions(
+                str(decl.attrs.get("type_text") or ""), str(decl.attrs.get("unpacked_dims") or "")
+            )
+            inner = self._typedef(found[1], decl) if found is not None and found[1] else None
+            if inner is None:
+                return True
+            decl = inner
+        return False
 
     def _typedef(self, named: str, user: Decl, kind: NodeKind = NodeKind.TYPEDEF) -> Decl | None:
         """The one typedef (or type of another *kind*) the type *named* of *user* can
@@ -433,14 +465,16 @@ class Declarations:
         """The ``typedef struct`` that is the type of the net *net*, by its id; ``None``
         for any other type, an array of structs included."""
         decls = [d for d in self.lookup(self._name_of(net)) if d.id == net]
-        if len(decls) != 1 or decls[0].attrs.get("other_type"):
+        if len(decls) != 1 or decls[0].attrs.get("other_type") or is_cut(decls[0].attrs):
             return None
         attrs = decls[0].attrs
         dims, named = bit_dimensions(
             str(attrs.get("type_text") or ""), str(attrs.get("unpacked_dims") or "")
         ) or ([], "")
         found = self._typedef(named, decls[0], NodeKind.STRUCT) if named and not dims else None
-        return found.id if found is not None and found.attrs.get("fields") == "struct" else None
+        if found is None or is_cut(found.attrs) or found.attrs.get("fields") != "struct":
+            return None
+        return found.id
 
     def is_package(self, scope: str) -> bool:
         """Whether a package of the design has the name *scope*."""
@@ -706,6 +740,8 @@ class Declarations:
         default = decl.attrs.get("default")
         if default is None or decl.kind not in _CONSTANTS:
             return None
+        if is_cut(decl.attrs) or (decl.attrs.get("cut") and not selected):
+            return None
         scope = self._home(decl)
         found = self.values(scope, str(default), depth + 1, selected)
         names = _ITEM_RE.findall(str(default))
@@ -773,7 +809,7 @@ class ElementReads(Declarations):
         #: The gated clocks with a hidden net.
         self._hidden_gates: set[str] = set()
         #: Nets a port of an instance array reads: its elements may each take
-        #: another part.
+        #: another part. As with an instance of which an `ifdef branch is not read.
         self._split: set[str] = set()
         #: net -> the ports an expression on them reads it into, and back.
         self._flows: dict[_Net, set[_Net]] = defaultdict(set)
@@ -1080,6 +1116,8 @@ class ElementReads(Declarations):
             if read.net.startswith("unresolved:"):  # a `bind` in another unit
                 nets.update(self._nets_named(read.net_name))
                 continue
+            if read.cut:  # another compile may connect or read another element
+                self._split.update(self._roots_of(read.net))
             if read.select:
                 pairs = self._pairs(read.inst, read.formal, read.net)
                 if all((self._find(net), self._find(port)) in linked for port, net in pairs):

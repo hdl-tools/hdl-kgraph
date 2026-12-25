@@ -315,3 +315,34 @@ def test_a_task_in_place_with_a_variable_that_taps(tmp_path: Path) -> None:
     )
     (row,) = _payload(tmp_path, text)["cdc_suspects"]
     assert row["synchronizer"] is None
+
+
+@pytest.mark.parametrize(
+    ("body", "kind"),
+    [
+        ("s[g] <= a[g]; o[g] <= s[g];", "multi_bit_n_flop"),
+        ("automatic int k = g; s[k] <= a[k]; o[k] <= s[k];", "multi_bit_n_flop"),
+        ("automatic int h, k; h = g; k = int'(h); s[g] <= a[k]; o[k] <= s[g];",)
+        + ("multi_bit_n_flop",),
+        ("for (int i = g; i < g + 1; i++) begin s[i] <= a[i]; o[i] <= s[i]; end",)
+        + ("multi_bit_n_flop",),
+        ("automatic int k; k = d[1:0]; s[g] <= a[k]; o[g] <= s[g];", None),
+        ("automatic int k; k = g ^ d[1:0]; s[g] <= a[k]; o[g] <= s[g];", None),
+        # All iterations take the same bit, in place and through a variable.
+        ("s[g] <= r; o[g] <= s[g];", None),
+        ("automatic int k = g; s[k] <= r; o[k] <= s[k];", None),
+        # Two iterations may have the same `k`.
+        ("automatic logic k = g; s[g] <= a[k]; o[g] <= s[g];", None),
+    ],
+)
+def test_a_variable_in_a_generate_loop(tmp_path: Path, body: str, kind: str | None) -> None:
+    """#749: the variable stands for the genvar that it is a copy of."""
+    text = (
+        "module top(input logic ca, cb, x, input logic [3:0] d, output logic [3:0] o);\n"
+        "  logic [3:0] a, s; logic r;\n"
+        "  always_ff @(posedge ca) begin a <= d; r <= x; end\n"
+        "  for (genvar g = 0; g < 4; g++) begin : l\n"
+        f"    always_ff @(posedge cb) begin {body} end\n  end\nendmodule\n"
+    )
+    (row,) = _payload(tmp_path, text)["cdc_suspects"]
+    assert (row["synchronizer"] or {}).get("kind") == kind

@@ -55,7 +55,12 @@ the major version, and schema changes ship with a migration.
   in the crossings, the resets and the waivers of an SDC file (`waived_launchers`). It needs a
   plain copy, `~` or a concatenation, with the same, known width on both sides; all else keeps
   every source. The members of a `typedef struct` behind a port are told apart as well.
-  `byte`, `shortint` and `longint` have their own widths; they counted as 32 bits. Not yet: concatenations on a port, VHDL and
+  `byte`, `shortint` and `longint` have their own widths; they counted as 32 bits. Where an
+  `` `ifdef `` changes a part of the expression, the range or the parameter that says which bits
+  (`` {a, `ifdef X b, `endif c} ``), every source stays, too. So it does for an instance whose unit
+  or parameters are in such a branch, and where a macro with another text per branch is in there
+  (`` x[`IDX] ``). Such a macro in an index or an override hid the crossing of the other branch
+  before, too; it is listed now. Not yet: concatenations on a port, VHDL and
   `always_comb v = {b, a};`.
   See [analyses](docs/usage/analyses.md#vector-bits). No schema or IR version change.
 
@@ -618,6 +623,13 @@ the major version, and schema changes ship with a migration.
   behind an `output` were stored as outputs, so `lint` reported `output port 'b' is never driven`. They
   have no direction now, as the first port of a list has none. A port of a `typedef` (`output logic a, byte_t
   b`) keeps that of the port before it. No schema or IR version change.
+
+- **Two flops per bit written in place in a generate loop are a synchronizer (#749).** `m[g] <= w[g];
+  o[g] <= m[g];` read as `logic_in_chain`, because the genvar counted as a run-time index. It is
+  now `multi_bit_n_flop`, as without the loop, also through a net that the loop declares. The
+  crossing stays listed as unsynchronized; data that a synchronized request enables in such a
+  loop (`if (req_s) o[g] <= w[g];`) is a `handshake`. A run-time index, and a first flop that several
+  iterations read, stay `logic_in_chain`. No schema or IR version change.
 
 - **`power_domains` reads the same after an `update` as after a `build` (#592).** The keys of a
   strategy came in the order of the UPF parser after a build and sorted after an update. Now they
