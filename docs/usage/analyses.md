@@ -3171,7 +3171,10 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `create_power_domain` with its resolved element instances and its
   isolation/retention strategies — the power-intent analogue of the
   clock-domain report. A `.upf` element the design lacks (or the `.`
-  design-root element) is reported unresolved rather than invented.
+  design-root element) is reported unresolved rather than invented. An element is
+  written as an instance is in SDC: `u1[0]` or `u1[*]` for an instance array (`u1`
+  names none of its instances), `g[0].w` or `g[0]/w` in a generate loop (#528). It
+  starts below the top-level unit, so `top/u2` is unresolved; write `u2`.
 - **Protocols** (`query protocols`, #170) are recognised from port-name
   families, never from behaviour: `axi`/`axi-lite` (the `aw`/`w`/`b`/`ar`/`r`
   channels sharing a prefix, `axi` when burst/ID signals are present), `apb`
