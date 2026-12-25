@@ -190,3 +190,35 @@ def test_a_gray_pointer_through_a_variable(tmp_path: Path, body: str, kinds: str
     assert row["synchronizer"]["kind"] == kinds
     fifo = [r["synchronizer"] for r in rows if r["signal_name"] == "mem"]
     assert [each and each["kind"] for each in fifo] == ["async_fifo" if kinds == "gray" else None]
+
+
+@pytest.mark.parametrize(
+    ("body", "kind"),
+    [
+        # A multiplexer of the bits of `w`, by a port, a register or another variable.
+        ("t = w[e]; y = t;", None),
+        ("t = w[c]; y = t;", None),
+        ("g = e; t = w[g]; y = t;", None),
+        ("g = e; y = w[g];", None),
+        ("v = w; y = v[e];", None),
+        ("v[e] = w[0]; y = v[1];", None),
+        ("g = 0; if (e[0]) g = 1; y = w[g];", None),
+        ("t = w[0] & e[0]; y = t;", None),
+        # One bit.
+        ("t = w[2]; y = t;", "n_flop"),
+        ("t = ~w[2]; u = t; y = u;", "n_flop"),
+        ("g = 2; t = w[g]; y = t;", "multi_bit_n_flop"),
+    ],
+)
+def test_the_verdict_behind_a_variable(tmp_path: Path, body: str, kind: str | None) -> None:
+    text = (
+        "module top(input logic ca, cb, input logic [3:0] d, input logic [1:0] e,\n"
+        "  output logic q);\n"
+        "  logic [3:0] w; logic [1:0] c; logic y, s;\n"
+        "  always_ff @(posedge ca) w <= d;\n  always_ff @(posedge cb) c <= e;\n"
+        "  always_comb begin\n    automatic logic t, u; automatic logic [1:0] g;\n"
+        f"    automatic logic [3:0] v;\n    {body}\n  end\n"
+        "  always_ff @(posedge cb) begin s <= y; q <= s; end\nendmodule\n"
+    )
+    (row,) = _payload(tmp_path, text)["cdc_suspects"]
+    assert (row["synchronizer"] or {}).get("kind") == kind

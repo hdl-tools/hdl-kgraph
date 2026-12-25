@@ -616,10 +616,10 @@ _LOOP_HEAD_RE = re.compile(
 
 #: Net name -> the selects it is named with, ``""`` for all of the net (#632).
 _Parts = dict[str, set[str]]
-#: What a variable of a process holds: the ``op`` that moves it there, and the parts of
-#: the nets that it is made of (#767).
-_Source = tuple[str, _Parts]
-_NOTHING: _Source = ("copy", {})
+#: What a variable of a process holds: the ``op`` that moves it there, the parts of the
+#: nets that it is made of, and which of them are in an index (#767).
+_Source = tuple[str, _Parts, frozenset[str]]
+_NOTHING: _Source = ("copy", {}, frozenset())
 
 
 def _known_parts(parts: _Parts) -> dict[str, list[str]]:
@@ -5192,13 +5192,14 @@ class _Walker(_WalkerBase[_Scope]):
         variable: Container[str],
     ) -> dict[str, _Source]:
         """What each variable of the process *body* may hold a value of, through the
-        others, too: whether it is a plain copy, and the parts of the nets. All that
-        *body* assigns to it anywhere counts, whatever the order."""
+        others, too. All that *body* assigns to it anywhere counts, whatever the order."""
         direct: dict[str, _Source] = {}
+        values: dict[str, set[str]] = {}  # what each takes other than as an index
 
-        def add(names: Iterable[str], op: str, parts: _Parts) -> None:
+        def add(names: Iterable[str], source: _Source, data: Iterable[str]) -> None:
             for name in names:
-                direct[name] = _either(direct.get(name, _NOTHING), (op, parts))
+                direct[name] = _either(direct.get(name, _NOTHING), source)
+                values.setdefault(name, set()).update(data)
 
         own = locals_ - self._own_loops
         if not own:
@@ -5216,37 +5217,49 @@ class _Walker(_WalkerBase[_Scope]):
             for ident in self._names(node):
                 if ident.id not in written:
                     self._add_part(parts, self._hier_root(ident), ident, variable)
-            expr, op = self._child(node, "expression"), self._child(node, "assignment_operator")
-            plain = expr is not None and (op is None or self._text(op).strip() == "=")
-            add(names, self._rhs_facts(expr)[0] if plain and expr is not None else "logic", parts)
+            if node.type == "variable_decl_assignment":
+                expr = self._child(node, "expression")
+                facts = [("", *self._rhs_facts(expr))] if expr is not None else []
+            else:
+                facts = self._assign_facts(node, set())
+            # The same for each target.
+            _lhs, op, data, index = facts[0] if facts else ("", "logic", tuple(parts), ())
+            add(names, (op, parts, frozenset(index)), data)
         for _call, _callee, flow in calls:
             taken = flow.data | flow.selects | flow.effects.reads
             add(
                 {self._root_name(n) for n in flow.driven} & own,
-                "logic",
-                {name: {""} for name in taken},
+                ("logic", {name: {""} for name in taken}, frozenset()),
+                taken,
             )
         moved: dict[str, str] = {}
 
         def by(name: str) -> str:
             if name not in moved:
                 moved[name] = "logic"  # one that is made of itself
-                op, parts = direct.get(name, _NOTHING)
-                moved[name] = _chained(op, (by(n) if n in own else "copy" for n in sorted(parts)))
+                taken = sorted(values.get(name, ()))
+                op = direct.get(name, _NOTHING)[0]
+                moved[name] = _chained(op, (by(n) if n in own else "copy" for n in taken))
             return moved[name]
 
         out: dict[str, _Source] = {}
         for name in direct:
             seen, todo = {name}, [name]
             held: _Parts = {}
+            picks: set[str] = set()
             while todo:
-                each = direct.get(todo.pop(), _NOTHING)[1]
+                _op, each, selects = direct.get(todo.pop(), _NOTHING)
+                picks |= selects
                 held = _merged(held, {n: p for n, p in each.items() if n not in locals_})
                 more = (each.keys() & locals_) - seen
                 seen |= more
                 todo += sorted(more)
-            out[name] = by(name), held
-        return out
+            out[name] = by(name), held, frozenset(picks)
+        # An index that is a variable itself is what that is made of.
+        return {
+            name: (op, held, frozenset(_through(picks, out).keys() - locals_))
+            for name, (op, held, picks) in out.items()
+        }
 
     def _local_or_plain(self, ident: TSNode) -> str:
         name = self._text(ident)
@@ -5266,6 +5279,7 @@ class _Walker(_WalkerBase[_Scope]):
                 continue
             sources = _through(data, made)
             picks = _through(index, made).keys() - locals_
+            picks |= {n for each in data if each in made for n in made[each][2]}
             op = _chained(op, (made.get(n, _NOTHING)[0] for n in data))
             data = tuple(sorted(sources.keys() - locals_))
             out.append((lhs, op, data, tuple(sorted(picks))))
@@ -7597,13 +7611,13 @@ def _merge_blocking(states: list[_BlockingState]) -> _BlockingState:
 
 def _either(one: _Source, other: _Source) -> _Source:
     """What is given the value of *one* or of *other*, or a part of each."""
-    parts = _merged(one[1], other[1])
+    parts, index = _merged(one[1], other[1]), one[2] | other[2]
     if one[0] in _MOVES and other[0] in _MOVES:
-        return max(one[0], other[0], key=_MOVES.index), parts
+        return max(one[0], other[0], key=_MOVES.index), parts, index
     for each, rest in ((one, other), (other, one)):
         if rest[0] == "copy" and not rest[1]:  # constants
-            return each[0], parts
-    return "logic", parts
+            return each[0], parts, index
+    return "logic", parts, index
 
 
 def _chained(op: str, by: Iterable[str]) -> str:
