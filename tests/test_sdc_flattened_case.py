@@ -90,7 +90,7 @@ def _name(line: str) -> str:
         ("base.sv", "-to [get_cells m_u]"),
         ("base.sv", "-to [get_cells m/u]"),
         ("base.sv", "-to [get_cells M/u]"),
-        ("base.sv", "-to [get_cells {m_*}]"),
+        ("base.sv", "-to [get_cells {m_?}]"),
         ("base.sv", "-through [get_nets {m_?/a_q}]"),
         ("base.sv", "-through [get_nets m_u_a_q]"),  # as since #417
         ("base.sv", "-through [get_nets {m_u:a_q}]"),
