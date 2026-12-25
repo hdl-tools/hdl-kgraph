@@ -332,8 +332,8 @@ _DATAFLOW_SCOPE_KINDS = frozenset({NodeKind.MODULE, NodeKind.INTERFACE, NodeKind
 
 #: Procedural/continuous assignment node types (lvalue child + RHS).
 #: ``s++`` is one (#660), also inside an expression. A ``variable_assignment`` is
-#: one only in an ``assign`` (:meth:`_Walker._is_assignment`): the grammar has
-#: it for a streaming target there, and for the start of a ``for`` loop.
+#: one only in an ``assign`` or a ``force`` (:meth:`_Walker._is_assignment`): the
+#: grammar has it for a streaming target there, and for the start of a ``for`` loop.
 _ASSIGNMENT_TYPES = frozenset(
     {
         "nonblocking_assignment",
@@ -345,6 +345,9 @@ _ASSIGNMENT_TYPES = frozenset(
 )
 #: Those whose value a later statement of the same process sees.
 _BLOCKING_TYPES = frozenset({"operator_assignment", "inc_or_dec_expression"})
+
+#: ``force``, ``release`` and the ``assign`` and ``deassign`` of a process.
+_FORCE_TYPE = "procedural_continuous_assignment"
 
 _STEP_RE = re.compile(r"\+\+|--")
 
@@ -3949,6 +3952,8 @@ class _Walker(_WalkerBase[_Scope]):
         """
         if node.type in skip:
             return
+        if node.type == _FORCE_TYPE and self._child(node, "release", "deassign") is not None:
+            return  # neither a read nor a write
         if node.type == "hierarchical_identifier":
             out.append(node)
             for child in self._children(node, "constant_bit_select"):
@@ -4092,7 +4097,7 @@ class _Walker(_WalkerBase[_Scope]):
             return (
                 parent is not None
                 and parent.parent is not None
-                and parent.parent.type == "continuous_assign"
+                and (parent.type == _FORCE_TYPE or parent.parent.type == "continuous_assign")
             )
         if node.type != "inc_or_dec_expression" or parent is None or parent.type != "for_step":
             return True
@@ -4728,6 +4733,8 @@ class _Walker(_WalkerBase[_Scope]):
         self._find_all(lvalue, frozenset({"streaming_concatenation"}), streams)
         if streams:
             op = "logic"  # as on the right-hand side: the bits change places
+        if data_t and assignment.parent is not None and assignment.parent.type == _FORCE_TYPE:
+            op = "logic"  # it follows its value until the release: no stage of flops
         data = set(data_t) - locals_
         index = (index | set(index_t)) - locals_
         index.discard("")

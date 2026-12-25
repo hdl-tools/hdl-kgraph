@@ -29,6 +29,10 @@ _WORDS_RE = re.compile(
 )
 
 
+#: Reserved since VHDL-2008, and names before it.
+_NEW_WORDS = frozenset({"force", "release"})
+
+
 def is_extended(name: str) -> bool:
     """Whether *name* is one VHDL extended identifier (``\\N\\``)."""
     return _EXTENDED_RE.fullmatch(name) is not None
@@ -37,10 +41,17 @@ def is_extended(name: str) -> bool:
 def vhdl_name(text: str) -> str:
     """The VHDL name *text* as the graph stores it: basic identifiers in
     lower case, extended ones as written. *text* may join several
-    (``rec.\\F\\(3)`` keeps ``\\F\\``)."""
+    (``rec.\\F\\(3)`` keeps ``\\F\\``). ``\\force\\`` is ``force``, the only way to write
+    that name since VHDL-2008 (:func:`read_new_words`)."""
     if "\\" not in text:
         return text.lower()
-    return _FOLD_RE.sub(lambda m: m[0] if len(m[0]) > 2 and m[0][0] == "\\" else m[0].lower(), text)
+    return _FOLD_RE.sub(_folded, text)
+
+
+def _folded(part: re.Match[str]) -> str:
+    if len(part[0]) > 2 and part[0][0] == "\\":
+        return part[0][1:-1] if part[0][1:-1] in _NEW_WORDS else part[0]
+    return part[0].lower()
 
 
 def vhdl_identifiers(text: str) -> list[str]:
@@ -281,3 +292,48 @@ def read_external_names(source: str) -> str:
         return out + "\n" * found[0].count("\n") if out else found[0]
 
     return _EXTERNAL_RE.sub(stored, source) if "<<" in source else source
+
+
+_TOKEN_RE = re.compile(
+    rf"""(?P<blank>\s+|--[^\n]*|/\*.*?\*/)|"[^"\n]*"|'.'|{EXTENDED_ID}|(?P<word>[A-Za-z]\w*)"""
+    r"""|<=|>=|/=|=>|:=|\*\*|\?\?|.""",
+    re.DOTALL,
+)
+#: The words that go on with an expression or end it, and start none.
+_BEHIND_A_VALUE = frozenset(
+    {
+        *("after", "downto", "else", "generate", "is", "loop", "mod", "range", "rem", "rol"),
+        *("ror", "sla", "sll", "sra", "srl", "then", "to", "when"),
+    }
+)
+
+
+def read_new_words(source: str) -> str:
+    """The VHDL *source* with its names ``force`` and ``release`` as extended identifiers,
+    which the grammar reads: they are names in a file of VHDL-93, all of them or none.
+    One use where the statements ``a <= force d;`` and ``a <= release;`` have no such word
+    shows it. ``a <= release;`` alone may be either and is taken for the statement."""
+    if re.search(r"\b(?:force|release)\b", source, re.IGNORECASE) is None:
+        return source
+    tokens = [m for m in _TOKEN_RE.finditer(source) if m["blank"] is None]
+    texts = ["", *(m[0].lower() for m in tokens), "", "", ""]
+    found = [i for i, m in enumerate(tokens, 1) if m["word"] and texts[i] in _NEW_WORDS]
+    if all(_is_statement(texts, i) for i in found):
+        return source
+    out, end = [], 0
+    for at in (tokens[i - 1] for i in found):
+        out += [source[end : at.start()], f"\\{at[0].lower()}\\"]
+        end = at.end()
+    return "".join(out) + source[end:]
+
+
+def _is_statement(texts: list[str], at: int) -> bool:
+    """Whether the word *at* may be that of a force or a release assignment."""
+    if texts[at - 1] != "<=":
+        return False
+    behind = texts[at + 1]
+    if texts[at] == "release":
+        return behind == ";" or (behind in ("in", "out") and texts[at + 2] == ";")
+    starts = behind[:1].isalnum() or behind[:1] in ("\\", '"', "(", "+", "-", "?")
+    # ``'1'`` is a value, the tick alone that of an attribute.
+    return (starts or len(behind) == 3) and behind not in _BEHIND_A_VALUE

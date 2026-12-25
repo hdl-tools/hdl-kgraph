@@ -2324,6 +2324,11 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     `query cdc` says `[first stage also read by tb by name]`. Within the design such a read
     counts as any other. A flop of the testbench that reads a net of another clock by name has
     a row of its own.
+  - A `force` writes its target and reads its value, as an assignment does, and a `release` does
+    neither, so a testbench that forces a register of another clock is not its reader. A forced
+    net is no stage of a synchronizer. The same holds for `<= force` and `<= release` in VHDL. A
+    VHDL file that uses `force` or `release` as a name anywhere uses it as one everywhere;
+    `a <= release;` on its own is taken for the statement.
   - A net that somebody waits for by name (`@(posedge u_dut.q)`) or puts on a clock pin of a
     testbench is a clock there; that does not make it a clock of the design.
   - A name that leads to no net gives one warning per unit (`` `p.zz` in `top`: no such net in

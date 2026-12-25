@@ -430,6 +430,13 @@ the major version, and schema changes ship with a migration.
   of a process. **More crossings are listed.** Arguments, locals and
   constants of that name are no variables. No schema or IR version change.
 
+- **Whoever forces a net is no longer listed as its reader (#571).** `a <= force d;` and
+  `a <= release;` in VHDL, `force u.a = d;`, `release u.a;` and the `assign` and `deassign` of a process
+  in SystemVerilog counted as reads of `a`, so a testbench that forces a register of another
+  clock had a row for it. A force now writes its target and reads its value; a release does neither.
+  **Such rows go; a crossing from a forced net to its readers can appear.** A VHDL-93 file with a
+  signal or port called `force` or `release` gave syntax errors and is now read.
+
 - **A crossing through an external name of VHDL is listed (#571).** `<<signal .tb.u.q :
   std_logic>>`, `<<signal u.q : ...>>`, `<<signal ^.u.q : ...>>` and `<<signal @work.pk.v : ...>>`,
   also by an alias, had no net, so a crossing through one was hidden without a warning. It now
