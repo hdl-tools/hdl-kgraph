@@ -478,6 +478,14 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A name of a modport continues no direction of a skipped `` `ifdef `` branch (#541).** In `modport
+  master (output tlast,` then `` `ifdef S `` with `input dbg,`, then `tvalid, tdata, ...)` the names behind the
+  branch were inputs in a build without `S`, so `query protocols` lost the role of the bus (0.4 instead of
+  0.8, `missing: direction`). They now continue the entry before them in the same compile, as ANSI ports
+  do (#488). A name that stands in both branches is stored once, as the compile has it: with `.x(a)` in the
+  skipped branch and `.x(b)` in the other one, `p.x` was the net `a`, which could hide a crossing.
+  No schema or IR version change.
+
 - **`power_domains` reads the same after an `update` as after a `build` (#592).** The keys of a
   strategy came in the order of the UPF parser after a build and sorted after an update. Now they
   have one order in both. No schema or IR version change.

@@ -1027,6 +1027,12 @@ port looks like one that is spelled out, so a database with any
 SystemVerilog/Verilog port is rebuilt. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
 stay put.
 
+### Modport names continued per branch need no bump (#541)
+
+The same rule holds for the names of a `MODPORT`. Its `ports` have each name once, and an entry
+that only a skipped branch has gets `conditional: true`. The key is added, so `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put, and the first `update` after an upgrade is a full build anyway (#526).
+
 ### Macros of a skipped branch need no bump, but one rebuild (#493)
 
 #493 makes a macro that only a skipped `` `ifdef `` branch defines open for a
