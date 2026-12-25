@@ -4179,6 +4179,12 @@ Per task, median of 4 repetitions:
   RDC counts are the same. The build with `SYNTHESIS` takes 25.0 to 30.0 s of CPU time (26.9 to 34.9 s before; 3 alternating runs on a busy
   machine). 1500 loops of eight one-bit synchronizers take 12.0 s (18.2 s before).
 
+  **Constant indices of hierarchical names (#727).** Base: the changes of #721 and those joined with it. The
+  clock summary is the same with and without `SYNTHESIS`, warnings included; the SoC names no
+  element of an array or a loop. Small random designs name interfaces, instances and nets of arrays and
+  loops by constants, parameters and genvars, inside a unit, from above and from below: 958 of them list
+  the 1,967 crossings that an elaboration of their own expects, none missing and none too many.
+
   **Calls into an interface or a module (#721).** Base: the change for bound instances. The rows of the
   clock summary are the same with and without `SYNTHESIS`, and there is no new warning; the SoC has
   no interface. 1,081 small random designs whose modules use an interface by its tasks, functions and

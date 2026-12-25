@@ -492,6 +492,15 @@ the major version, and schema changes ship with a migration.
   of a process. **More crossings are listed.** Arguments, locals and
   constants of that name are no variables. No schema or IR version change.
 
+- **A constant index of a hierarchical name means that element only (#727).** `i[1].d` of an array of
+  interfaces, `g[1].r` of a net in a generate loop and `g[1].u.q` of an instance in one were read as
+  every element, so a driver of `i[0].d` on another clock was listed as a crossing into a reader of
+  `i[1].d`. **Fewer false crossings are listed.** The index may be a number or an expression of
+  parameters, and `.b(i[j])` in a loop is another interface in each iteration. An index that is not
+  known (a variable, the genvar of the reader's own loop) still means every element, so that no
+  crossing is lost; one that does not exist gives a warning. No schema or IR version change. See
+  [the rules](docs/usage/analyses.md#path-index).
+
 - **A crossing through a task, a function or a clocking block of an interface is listed (#721).**
   `b.put(x)` drove nothing, and `b.get()`, `u.f()` of a module instance and `b.cb.d` read
   nothing, so a crossing through one was hidden without a warning. The caller now reads and drives

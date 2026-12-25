@@ -2416,8 +2416,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     `.b(bus.m)`. It is part of the design and counts as any port does, also as a clock or a reset, or
     where a unit hands `b` on to one below. `.x(q)` of a modport makes `b.x` the net `q`, and
     `.y(w[2])` a part of `w`, whose synchronizer reads `multi_bit_n_flop`. Two instances of an interface have nets of
-    their own; the elements of an array of them are not told apart, so `bus[0]` and `bus[1]` on
-    different clocks can give a row too many. If the build does not hold the
+    their own, and so have [the elements](#path-index) of an array of them. If the build does not hold the
     interface, nothing is known of its nets, and the build warns (`` `nob` (of `b.d` in `rx`) is not
     in the build: a crossing through it is not listed ``).
   - <a id="interface-calls"></a>**A task or function of an interface or a module (#721)**, called as
@@ -2430,9 +2429,23 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     process. A process that waits for the block itself (`always @(b.cb)`, `@(i.cb)`, `@(cb)`) is on the
     clock of the block's event. Not followed, with a warning: a call or such a wait through
     several instances (`x.u.f()`), upwards (`top.f()` in a unit below) or through a port of type `interface`.
+  - <a id="path-index"></a>**An index in a name (#727)** says which element is meant, for a read and a
+    write: `bus[1].d` of an array of interfaces, `g[1].u.q` of an instance in a generate loop or
+    `u[1].q` of an array of instances is that of element 1 only, and `.b(bus[j])` in a loop over `j` is
+    another interface in each iteration. The index is a number or a constant expression of parameters
+    (generics in VHDL) that have one value in all instances of the unit. An element that does not exist gives the
+    warning for a net that is not in the design. Any other index means every element, so that
+    no crossing is lost, but one too many can be listed: a variable, a function (`$clog2(N)`), a
+    parameter of a package or a constant of an architecture, a genvar of the reader's own loop (`g[k].q`), a
+    parameter that a block, a loop or a subroutine hides, and any index of more than 64 elements. A
+    net or variable that a loop declares is one for each iteration if it is only used by names with a
+    constant index; if the loop itself uses it, it is one net for all of them.
   - Not followed: a name through a class or a `virtual interface`. An SDC object names the net of the instance
     (`u/q`), not the name in the code. One bit of a wide register that is read by name
     (`u.w[3]`) counts as the whole register, so its synchronizer reads `multi_bit_n_flop`.
+- **Limits.** Three forms that are rare in design code are not followed, so a crossing through one is not
+  listed: a process whose clock event stands in its body (`always begin @(posedge clk); q <= a; end`,
+  `initial forever @(posedge clk) ...`), a net `alias` (`alias a = b;`) and a `let`.
 - **A synchronizer in a package task of another file (#284).** The same
   inlining covers a package task called as `pkg::t()` or by the name an
   `import pkg::*` / `import pkg::t` (in the module or at file scope)

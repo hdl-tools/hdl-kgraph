@@ -196,6 +196,21 @@ def is_hier_name(name: str) -> bool:
     return "." in name and len(hier_steps(name)) > 1
 
 
+def any_element(name: str) -> str:
+    """The hierarchical *name* as another unit has to read it: ``*`` for each index that
+    is no number, as a parameter of that name is another one there (#727)."""
+    steps = hier_steps(name.removeprefix("."))
+    if not any(step.selects for step in steps):
+        return name
+    held = [
+        step._replace(
+            selects=re.sub(r"\[(?!\d+\])(?:[^\[\]]|\[[^\[\]]*\])*\]", "[*]", step.selects)
+        )
+        for step in steps
+    ]
+    return "." * name.startswith(".") + hier_name(held)
+
+
 # -- external names of VHDL (#571) ---------------------------------------------------
 
 

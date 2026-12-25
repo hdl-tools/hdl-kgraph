@@ -1790,6 +1790,17 @@ so `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put, and the first `update` afte
 upgrade is a full build anyway (#526). An `update` parses the callers again when
 the subroutine or the block's event changes.
 
+### Elements of hierarchical names need no bump (#727)
+
+The `REFERS_TO` edge of a hierarchical name can have two more attrs: `elem`, the element of `inst` that
+the name means (`[1]`, `[*][0]`), and `apart`, for a net in a generate loop whose elements are
+nets of their own. The net of such a name can have `inst_elements`: for each instance the
+`ranges` of its indices, those of the loops first, and the index tuples that exist (`valid`). A
+design unit gets `index_locals`, the names in an index that something inside the unit hides. All
+of this is added, so `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put, and the first `update` after an
+upgrade is a full build anyway (#526). In `through` there are now also the units that may give a
+parameter in an index its value.
+
 ### Hierarchical names need no bump (#571)
 
 For `u.q` in a unit the link adds a `SIGNAL` without a file, as for `pk::v` (#573): its id is
