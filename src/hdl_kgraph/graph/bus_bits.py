@@ -23,7 +23,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from hdl_kgraph.graph.bit_reach import BitReach, Launched
+    from hdl_kgraph.graph.bit_reach import BitReach, Launched, Part
 
 
 class BusBits:
@@ -40,6 +40,8 @@ class BusBits:
             self._readers[launch, capture].add((proc, net))
         self._taken: dict[tuple[str, str], dict[str, set[Launched]]] = {}
         self._several: dict[tuple[str, str, str], bool] = {}
+        #: The registers of :attr:`_taken` that a process reads through more than one bit.
+        self._beside: dict[tuple[str, str], set[str]] = defaultdict(set)
 
     def several(self, register: str, launch: str, capture: str) -> bool:
         """Whether more than one bit of the net *register*, or bits that are not
@@ -51,21 +53,33 @@ class BusBits:
 
     def one_bit(self, register: str, launch: str, capture: str) -> bool:
         """Whether one bit of the net *register*, and it is known which, gets from the
-        clock *launch* into *capture* (#752)."""
+        clock *launch* into *capture*, and nothing reads it there beside other bits
+        (#752)."""
         parts = {bits.part for bits in self._bits_of(register, launch, capture)}
+        return (
+            self._is_one(register, parts)
+            and register not in self._beside[launch, capture]
+            and not self._reach.is_shared_out(register)
+        )
+
+    def _is_one(self, net: str, parts: set[Part]) -> bool:
+        """Whether *parts* of *net* are one bit, and it is known which."""
         boxes = {self._reach.box(part) for part in parts}
         box = next(iter(boxes)) if len(boxes) == 1 else None
-        if box is None or (len(parts) > 1 and not self._reach.is_even(register)):
+        if box is None or (len(parts) > 1 and not self._reach.is_even(net)):
             return False
-        return all(low == high for low, high in box) and not self._reach.is_shared_out(register)
+        return all(low == high for low, high in box)
 
     def _bits_of(self, register: str, launch: str, capture: str) -> set[Launched]:
         key = launch, capture
         if key not in self._taken:
             taken: dict[str, set[Launched]] = defaultdict(set)
             for proc, net in sorted(self._readers[key]):
-                for bits in self._reach.launched(proc, net, launch):
+                found = self._reach.launched(proc, net, launch)
+                for bits in found:
                     taken[bits.net].add(bits)
+                if not self._is_one(net, self._reach.demands(proc, net)):
+                    self._beside[key].update(bits.net for bits in found)
             self._taken[key] = taken
         return self._taken[key].get(register, set())
 
