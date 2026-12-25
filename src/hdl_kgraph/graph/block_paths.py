@@ -52,6 +52,7 @@ from hdl_kgraph.graph.clocks import (
     register_any_case,
     register_cell,
     register_net,
+    register_of_vector,
     register_role,
     sdc_step_matches,
     split_sdc_path,
@@ -208,7 +209,11 @@ class BlockPaths:
             net.id
             for net in block.nets
             if sdc_step_matches(net.name, leaf, block.vhdl)
-            and (obj.cell is None or not obj.cell["dc"] or _is_vector(net.attrs, obj.role))
+            and (
+                obj.cell is None
+                or not register_of_vector(obj.cell)
+                or _is_vector(net.attrs, obj.role)
+            )
         ]
 
     def _pairs(self, obj: _Object, steps: _Steps, leaf: str | None = None) -> list[_Bound]:

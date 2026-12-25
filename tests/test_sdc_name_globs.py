@@ -222,7 +222,8 @@ def fitting(pattern: str) -> list[str]:
 
 @pytest.mark.parametrize(
     "pattern",
-    ["*", "?*[13]_", "*_reg_*1*", "[!vw]*", "w_reg[?]", "w_reg_[!3]_", "*[ab]*", "*_1__1_", "k*1*"],
+    ["*", "?*[13]_", "*_reg_*1*", "[!vw]*", "w_reg[?]", "w_reg_[!3]_", "*[ab]*", "*_1__1_", "k*1*"]
+    + ["*_reg[*]", "[!k]*_reg[1]", "[!k]*_reg_1_", "[av]*_reg[*]"],
 )
 def test_a_pattern_is_its_list(pattern: str, tmp_path: Path, fixtures_dir: Path) -> None:
     text = _text(fixtures_dir)
@@ -258,6 +259,22 @@ def test_the_note_of_other_bits(command: str, notes: list[str] | None, tmp_path:
     payload = _build(tmp_path, text, f"set_false_path {command}")
     assert _listed(tmp_path, payload) == (set() if notes is None else {"x"})
     assert _notes(payload) == (notes or [])
+
+
+@pytest.mark.parametrize("names", ["*_reg[0]", "*_reg_0_", "*_reg[?]", "*_reg[*]", "x*_reg[0]"])
+def test_an_index_behind_a_glob_names_no_one_bit_flop(names: str, tmp_path: Path) -> None:
+    """`x0_reg` has no index, so `*_reg[0]` does not name it."""
+    text = """module top(input logic ca, cb, input logic [1:0] i, output logic x0, x1);
+  logic [1:0] w;
+  always_ff @(posedge ca) w <= i;
+  always_ff @(posedge cb) x0 <= w[0];
+  always_ff @(posedge cb) x1 <= w[1];
+endmodule
+"""
+    payload = _build(tmp_path, text, f"set_false_path -to [get_cells {{{names}}}]")
+    assert _listed(tmp_path, payload) == {"x0", "x1"}
+    payload = _build(tmp_path, text, "set_false_path -to [get_cells {x*_reg}]")
+    assert _listed(tmp_path, payload) == set()
 
 
 def test_some_bits_of_one_register_and_all_of_another(tmp_path: Path) -> None:

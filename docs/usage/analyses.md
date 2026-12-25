@@ -539,7 +539,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     - `ab_reg*` names a register `ab_reg2` too, `a*` every one that starts with an `a`, and both
       name the instances that they fit, too. A `*` does not cross a `/`.
     - Brackets with digits, `?` and `*` behind the `_reg` or at the end are an index, not a
-      class of characters. `v_reg_[12]_` is a class: the bits 1 and 2.
+      class of characters. `v_reg_[12]_` is a class: the bits 1 and 2. An index behind a glob
+      (`*_reg[0]`, `*_reg[*]`) names no register of one bit, as its flop has none.
     - In the flattened name of an instance only a glob for the bits is looked for (`u_v_reg*`,
       `{u_v_reg[1?]}`), not `u_v*`.
     - A `set_case_analysis` on `get_pins {s_reg*/Q}` reads it so, too. `get_nets {v[?]}` and

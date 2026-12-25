@@ -17,8 +17,10 @@ the major version, and schema changes ship with a migration.
   fits (`v_reg`, or `v_reg[3]` and `v_reg_3_` for a vector), also for `get_pins {v_reg*/Q}` and
   for `set_case_analysis`: `{w_reg[1?]}` names the bits 10 to 19 only, `ab_reg*` a register
   `ab_reg2` as well. So do the bits of a net (`get_nets {v[?]}`). A cell glob (`u/a*`) still
-  names the instances that it fits, too. A clock takes only a glob for a whole register. No schema
-  or IR version change.
+  names the instances that it fits, too. A clock takes only a glob for a whole register. In turn
+  `*_reg[0]` and `*_reg[*]` no longer name one-bit registers, whose flops have no index: they
+  waived all of their crossings. No schema or IR version change.
+
 - **The generics of the unit behind a VHDL component are read (#697). More crossings are listed
   where SDC names one iteration of a generate loop.** A value comes from the `generic map` of the
   binding, the instance, the default of the component and that of the entity, in this order; only

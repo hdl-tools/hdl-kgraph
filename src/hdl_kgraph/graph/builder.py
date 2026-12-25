@@ -108,6 +108,7 @@ from hdl_kgraph.graph.clocks import (
     register_any_case,
     register_cell,
     register_net,
+    register_of_vector,
     register_pin_first,
     register_role,
     sdc_flat_name_matches,
@@ -2644,10 +2645,10 @@ class _Linker:
 
     def _register_signals(self, leaf: str, match: re.Match[str], role: str | None) -> list[str]:
         """The nets a register cell *match* (:func:`register_cell`) of the
-        signal *leaf* can name: a vector for Design Compiler's bits (#328),
+        signal *leaf* can name: a vector for some bits (:func:`register_of_vector`, #328),
         a VHDL net for a ``_REG`` suffix in another case (#423)."""
         signals = self._leaf_signals(_SIGNAL_KINDS, leaf)
-        if match["dc"]:
+        if register_of_vector(match):
             signals = [t for t in signals if _is_vector(self.node_obj[t].attrs, role)]
         if register_any_case(match):
             signals = [t for t in signals if self._is_vhdl(t)]

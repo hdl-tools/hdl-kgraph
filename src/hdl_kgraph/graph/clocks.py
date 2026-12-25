@@ -4061,6 +4061,14 @@ def names_register_pin(leaf: str) -> bool:
     return register_cell(leaf) is None and bool(register_pin_name(leaf))
 
 
+def register_of_vector(match: re.Match[str]) -> bool:
+    """Whether a :func:`register_cell` *match* names flops of vectors only: with Design
+    Compiler's bits, and with an index behind a glob, as a one-bit register that
+    ``*_reg[0]`` or ``*_reg[*]`` would name has no index (#705)."""
+    indexed = match.end() > match.end("reg")
+    return bool(match["dc"]) or (indexed and any(ch in match["stem"] for ch in "*?["))
+
+
 def register_any_case(match: re.Match[str]) -> bool:
     """Whether the :func:`register_cell` *match* spells its ``_reg`` suffix
     in another case (``N_REG``): the cell of a VHDL signal named in any case
