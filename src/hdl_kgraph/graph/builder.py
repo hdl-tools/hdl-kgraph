@@ -3177,7 +3177,7 @@ class _Linker:
         if not raw:
             return {}
         entries = [e for e in raw if isinstance(e, list) and len(e) in (2, 3)]
-        # The third element: the `ifdef branches of a positional one (#487, #579).
+        # The third element: the `ifdef branches it is in (#487, #579, #539).
         branches = [read_branches(e[2]) if len(e) == 3 else () for e in entries]
         positional = [
             (here, str(e[1])) for here, e in zip(branches, entries, strict=True) if e[0] is None
@@ -3198,10 +3198,13 @@ class _Linker:
                 name = params[at].name if at is not None else None
             if name is not None:
                 key = vhdl_name(str(name)) if vhdl else str(name)
-                # Branches may each declare the parameter: the selected one counts.
+                # Branches may each override the parameter: the selected one counts.
                 into = skipped if is_skipped(here) else out
                 into[key] = eval_const_int(str(entry[1]), caller_env, ci=vhdl)
-        return {**skipped, **out}
+        # One of a skipped branch only counts where the parameter is of one, too:
+        # otherwise a compile without defines has the default (#539).
+        own = {p.name for p in params if p.attrs.get("conditional")}
+        return {**{key: value for key, value in skipped.items() if key in own}, **out}
 
     def _unit_param_env(
         self,

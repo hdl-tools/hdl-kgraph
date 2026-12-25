@@ -51,6 +51,7 @@ from typing import Any, Protocol
 
 from hdl_kgraph.graph.const_expr import eval_const_int, may_wrap, split_array_dims
 from hdl_kgraph.names import vhdl_name
+from hdl_kgraph.parser.positional import is_skipped, read_branches
 from hdl_kgraph.schema import Language, NodeKind
 
 _NAME_RE = re.compile(r"(?<![\w$'])[A-Za-z_]\w*")
@@ -465,9 +466,9 @@ class Declarations:
         values: set[int] = set()
         instances = self._design.overrides(scope)
         for entries in instances:
-            if any(len(e) != 2 or e[0] is None for e in entries):
-                return None  # by position, or in a skipped `ifdef branch
-            given = [str(e[1]) for e in entries if e[0] == name]
+            if any(e[0] is None for e in entries):
+                return None  # by position
+            given = [str(e[1]) for e in entries if e[0] == name and self._counts(e, decl)]
             if len(given) > 1 or (given and _NAME_RE.search(given[0])):
                 return None
             if given and "'" in given[0]:
@@ -477,6 +478,13 @@ class Declarations:
                 return None
             values |= held
         return frozenset(values) if instances else self._default(decl, depth, key)
+
+    @staticmethod
+    def _counts(entry: list[Any], decl: Decl) -> bool:
+        """Whether the override *entry* gives the parameter *decl* its value: one of a
+        skipped `ifdef branch does so only if the parameter is of one, too (#539)."""
+        skipped = len(entry) > 2 and is_skipped(read_branches(entry[2]))
+        return not skipped or bool(decl.attrs.get("conditional"))
 
     def _default(self, decl: Decl, depth: int, key: tuple[str, str]) -> frozenset[int] | None:
         """The values of the default of *decl*, the parameter *key* reads."""

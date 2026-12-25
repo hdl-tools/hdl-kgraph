@@ -3566,7 +3566,7 @@ class _Walker(_WalkerBase[_Scope]):
         loop_exprs = self._loop_exprs(node) if generate else None
         loop_vars, loop_conds = self._loop_conds(node) if generate else (None, None)
         inst_params = [
-            # A positional one also has its `ifdef branches (#487, #579).
+            # And the `ifdef branches it is in (#487, #579, #539).
             [
                 attrs["param_name"],
                 str(attrs["value_text"]),
@@ -3631,16 +3631,18 @@ class _Walker(_WalkerBase[_Scope]):
 
     def _collect_param_overrides(self, node: TSNode) -> list[tuple[dict[str, object], bool]]:
         """The attrs of each parameter override of an instantiation, and whether
-        it is a positional one in a skipped `` `ifdef `` branch (#487)."""
+        it is in a skipped `` `ifdef `` branch (#487, #539)."""
         outer = self._branches(node)
 
-        def ordered(position: int, value: TSNode) -> tuple[dict[str, object], bool]:
+        def override(
+            name: str | None, position: int | None, value: str, at: TSNode
+        ) -> tuple[dict[str, object], bool]:
             attrs: dict[str, object] = {
-                "param_name": None,
+                "param_name": name,
                 "position": position,
-                "value_text": self._text(value),
+                "value_text": value,
             }
-            here = own_branches(outer, self._branches(value))
+            here = own_branches(outer, self._branches(at))
             if here:
                 attrs["branches"] = stored_branches(here)
             return attrs, is_skipped(here)
@@ -3648,7 +3650,7 @@ class _Walker(_WalkerBase[_Scope]):
         delay = self._child(node, "delay2")  # `cap #(4) u (q[2], clk);` (#569)
         if delay is not None:
             values = self._children(delay, "mintypmax_expression", "delay_value")
-            return [ordered(position, value) for position, value in enumerate(values)]
+            return [override(None, at, self._text(value), value) for at, value in enumerate(values)]
         pva = self._child(node, "parameter_value_assignment")
         assignments = (
             self._child(pva, "list_of_parameter_value_assignments") if pva is not None else None
@@ -3660,14 +3662,10 @@ class _Walker(_WalkerBase[_Scope]):
         for child in assignments.children:
             if child.type == "named_parameter_assignment":
                 expr = self._child(child, "param_expression")
-                named: dict[str, object] = {
-                    "param_name": self._identifier(child),
-                    "position": None,
-                    "value_text": self._text(expr) if expr is not None else "",
-                }
-                overrides.append((named, False))
+                value = self._text(expr) if expr is not None else ""
+                overrides.append(override(self._identifier(child), None, value, child))
             elif child.type == "ordered_parameter_assignment":
-                overrides.append(ordered(position, child))
+                overrides.append(override(None, position, self._text(child), child))
                 position += 1
         return overrides
 
