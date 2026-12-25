@@ -29,12 +29,15 @@ Implementation notes:
   configuration specification in the architecture when one applies, else by
   default binding (a like-named entity, then a case-insensitive
   cross-language match). Their subtrees are skipped so a component's ports
-  never masquerade as the architecture's.
+  never masquerade as the architecture's; the unit around one has their names
+  in order (``attrs["components"]``, #696), for connections by position.
 * Component bindings (#686): each component configuration of a
   configuration declaration, at any depth of ``for g`` blocks, and each
   configuration specification in an architecture, block or generate
   statement is a BINDS ref of ``role="binding"``. Which instances it binds is
   decided in pass 2 (:mod:`hdl_kgraph.graph.vhdl_bindings`).
+* Object aliases (#691) are replaced by what they name before the walk
+  (:mod:`hdl_kgraph.parser.vhdl_alias`).
 * Library/work mapping happens in the pipeline: :meth:`VhdlParser.parse`
   takes the file's library name and stamps it on every design-unit node as
   ``attrs["library"]``.
@@ -90,6 +93,7 @@ from hdl_kgraph.parser.base import (
     loop_nets,
     validate_grammar,
 )
+from hdl_kgraph.parser.vhdl_alias import without_aliases
 from hdl_kgraph.parser.vhdl_register import CLOCK_NAME_RE as _CLOCK_NAME_RE
 from hdl_kgraph.parser.vhdl_register import (
     ClockedAssignment,
@@ -232,6 +236,9 @@ class _Walker(_WalkerBase[_Scope]):
         #: The number of each generate arm and block met so far in the
         #: architecture that starts at a byte (:meth:`_add_scope`, #476).
         self._block_numbers: dict[int, dict[tuple[int, int], int]] = defaultdict(dict)
+        #: The object aliases of the entities and packages of the file (#691).
+        self.aliases: dict[int, dict[str, dict[str, Any]]] = {}
+        self.assumed_ranges: dict[int, list[list[str]]] = {}
 
     # -- small helpers -------------------------------------------------------
 
@@ -351,6 +358,9 @@ class _Walker(_WalkerBase[_Scope]):
                     span=_line_span(selected),
                 )
             )
+        unit = next((n for n in self.ir.nodes if n.id == self.scope.node_id), None)
+        if unit is not None and unit.kind is not NodeKind.FILE:
+            self._flush_uses(unit, node)  # one inside a unit is not for the next (#696)
 
     def _flush_uses(self, unit: Node, ts_node: TSNode) -> None:
         for use in self._pending_uses:
@@ -376,7 +386,15 @@ class _Walker(_WalkerBase[_Scope]):
         if not name:
             self._visit_children(node)
             return
-        entity = self._new_node(NodeKind.ENTITY, name, node, library=self.library)
+        row = node.start_point[0]
+        entity = self._new_node(
+            NodeKind.ENTITY,
+            name,
+            node,
+            library=self.library,
+            aliases=self.aliases.get(row),
+            alias_ranges=self.assumed_ranges.get(row),
+        )
         self._flush_uses(entity, node)
         self._visit_in_scope(node, entity)
 
@@ -393,6 +411,7 @@ class _Walker(_WalkerBase[_Scope]):
             node,
             library=self.library,
             of_entity=of_entity or None,
+            alias_ranges=self.assumed_ranges.get(node.start_point[0]),
         )
         self._flush_uses(arch, node)
         if of_entity:
@@ -411,7 +430,11 @@ class _Walker(_WalkerBase[_Scope]):
             self._visit_children(node)
             return
         kind = NodeKind.PACKAGE_BODY if is_body else NodeKind.VHDL_PACKAGE
-        attrs: dict[str, object] = {"library": self.library}
+        attrs: dict[str, object] = {
+            "library": self.library,
+            "aliases": self.aliases.get(node.start_point[0]),
+            "alias_ranges": self.assumed_ranges.get(node.start_point[0]),
+        }
         if is_body:
             attrs["of_package"] = vhdl_name(name)
         pkg = self._new_node(kind, name, node, **attrs)
@@ -494,7 +517,30 @@ class _Walker(_WalkerBase[_Scope]):
         # Deliberately not a graph node, and not descended into: a component's
         # ports must not be attributed to the enclosing architecture. The
         # linker resolves component instantiations by name / configuration.
-        return
+        #
+        # The unit has the names of its ports in order (its ``components`` attr):
+        # what an instance connects by position goes by them (#696).
+        # The first name: the grammar has another type for one that a library uses (``ge``).
+        kinds = ("identifier", "library_")
+        name = next((c for c in node.children if c.type.startswith(kinds)), None)
+        unit = next((n for n in self.ir.nodes if n.id == self.scope.node_id), None)
+        if name is None or unit is None:
+            return
+        body = self._child(node, "component_body")
+        clause = self._child(body, "port_clause") if body is not None else None
+        ports = self._child(clause, "interface_list") if clause is not None else None
+        held = unit.attrs.setdefault("components", {})
+        held.setdefault(self._norm(name), []).append(
+            {
+                "blocks": self._block_numbers_of(node),
+                "ports": [
+                    vhdl_name(port)
+                    for decl in (ports.children if ports is not None else ())
+                    if (names := self._child(decl, "identifier_list")) is not None
+                    for port in self._named_texts(names)
+                ],
+            }
+        )
 
     def _on_process(self, node: TSNode) -> None:
         label_decl = self._child(node, "label_declaration")
@@ -545,7 +591,7 @@ class _Walker(_WalkerBase[_Scope]):
                 and (first.type == "identifier" or is_library_name(first))
                 and edge_function(node) is None
             ):
-                out.append((vhdl_name(self._text(first)), node))
+                out.append((self._net_name(node, first), node))
             for child in node.children:
                 if child.is_named and child is not first:
                     self._collect_names(child, out)
@@ -613,7 +659,16 @@ class _Walker(_WalkerBase[_Scope]):
         root = next((c for c in target.children if c.is_named), None)
         if root is None or not (root.type == "identifier" or is_library_name(root)):
             return ""
-        return vhdl_name(self._text(root))
+        return self._net_name(target, root)
+
+    def _net_name(self, name: TSNode, first: TSNode) -> str:
+        """The net that the ``name`` node *name* is of, by its *first* identifier:
+        ``work.pk.v`` for a signal of a package (#573)."""
+        root = vhdl_name(self._text(first))
+        steps = [first, *self._children(name, "selection")]
+        if root != "work" or len(steps) < 3:
+            return root
+        return ".".join(vhdl_name(self._text(step).lstrip(". ")) for step in steps[:3])
 
     def _aggregate_targets(self, aggregate: TSNode) -> list[TSNode]:
         out: list[TSNode] = []
@@ -911,6 +966,7 @@ class _Walker(_WalkerBase[_Scope]):
             architecture=architecture,
             generate=generate,
             arms=self._generate_arms(node),
+            component_package=self._component_package(node) if style == "component" else None,
             loop_ranges=self._loop_ranges(node),
             loop_exprs=self._loop_exprs(node),
             loop_vars=loop_vars,
@@ -1211,6 +1267,15 @@ class _Walker(_WalkerBase[_Scope]):
         style = "configuration" if self._child(unit, "configuration") is not None else "entity"
         return (style, *self._parse_unit_name(unit))
 
+    def _component_package(self, node: TSNode) -> list[str | None] | None:
+        """``[library, package]`` of ``u : work.pk.c`` (#696); ``None`` for a bare name."""
+        name = self._child(self._child(node, "instantiated_unit") or node, "name")
+        before = _SELECTED_RE.fullmatch(self._norm(name)) if name is not None else None
+        if before is None:
+            return None
+        package = _SELECTED_RE.fullmatch(before[1])
+        return [package[1], package[2]] if package else [None, before[1]]
+
     def _component_name(self, name: TSNode | None) -> str:
         """The simple name of the component *name*, ``c`` for ``work.pkg.c``."""
         return self._last_name(self._norm(name)) if name is not None else ""
@@ -1494,7 +1559,15 @@ class VhdlParser:
         source = text.encode()
         try:
             tree = self._parser.parse(source)
+            source, aliases = without_aliases(tree.root_node, source)
+            if aliases is not None and aliases.edits:  # read ``x`` as ``v(1)`` (#691)
+                tree = self._parser.parse(source)
             walker = _Walker(ir, relpath, source, library)
+            if aliases is not None:
+                walker.aliases = aliases.shared
+                walker.assumed_ranges = aliases.assumed
+                for (line, _name), message in sorted(aliases.warnings.items()):
+                    ir.warnings.append(f"{relpath}:{line}: {message}")
             walker.scopes.append(_Scope(node_id=file_node.id, path=""))
             walker.visit(tree.root_node)
             _record_external_names(ir, text)

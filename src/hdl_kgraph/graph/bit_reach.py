@@ -24,8 +24,8 @@ from __future__ import annotations
 
 import copy
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
-from typing import Any, NamedTuple
+from collections.abc import Callable, Container, Iterable, Sequence
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from hdl_kgraph.graph import clocks
 from hdl_kgraph.graph.bits import BitFacts, PortRow, split_bit_id
@@ -35,6 +35,9 @@ from hdl_kgraph.graph.shapes import WORD_RE, Env, Shapes
 from hdl_kgraph.graph.synchronizers import Facts
 from hdl_kgraph.schema import Language, NodeKind
 
+if TYPE_CHECKING:
+    from hdl_kgraph.graph.path_bits import Box, Cell, Path, Spot
+
 #: One step of a select: a member ``(name, 0, 0)`` or an index range ``("", low, high)``.
 Step = tuple[str, int, int]
 #: The longest part of a select whose value is known; ``()`` is the whole net.
@@ -43,6 +46,8 @@ Steps = tuple[Step, ...]
 Part = tuple[str, Steps]
 #: ``(alias root, part)``.
 Demand = tuple[str, Part]
+#: Cuts the bits of a net (its root, the bits) into pieces that are told apart.
+Split = Callable[[str, Part], "list[tuple[Part, Cell]]"]
 #: Launch root -> register -> processes between it and the reader.
 Reached = dict[str, dict[str, int]]
 
@@ -55,6 +60,15 @@ class _End(NamedTuple):
 
     actual: str
     steps: Steps
+
+
+class PortOnPart(NamedTuple):
+    """An input port connected to a part of a net: for each of its bits, by the index,
+    the parts of that net it takes, one per connection."""
+
+    root: str
+    net: str
+    bits: dict[tuple[int, ...], list[Part]]
 
 
 class BitReach(Shapes):
@@ -365,8 +379,11 @@ class BitReach(Shapes):
         held = self._facts.net(clocks.base_id(sig))
         return "" if held is None else held.name
 
-    def _demands(self, proc: str, root: str | None) -> set[Demand]:
-        """What *proc* reads, of the net *root* or of all."""
+    def _demands(
+        self, proc: str, root: str | None, envs: Sequence[dict[str, int] | None] | None = None
+    ) -> set[Demand]:
+        """What *proc* reads, of the net *root* or of all; in the iterations *envs*
+        only, if given."""
         parts = self._parts(proc)
         out: set[Demand] = set()
         for held, _conf, sig in self._index.reads.get(proc, ()):
@@ -378,7 +395,164 @@ class BitReach(Shapes):
                 out.add((held, (sig, ())))
                 continue
             for text in (*texts, *parts.get("e", {}).get(name, ())):
-                out.update((held, (sig, self._steps(sig, text, e))) for e in self._envs(proc, sig))
+                out.update(
+                    (held, (sig, self._steps(sig, text, env)))
+                    for env in (self._envs(proc, sig) if envs is None else envs)
+                )
+        return out
+
+    def demands(self, proc: str, root: str) -> set[Part]:
+        """The parts of the net *root* that *proc* reads, also a select link."""
+        if proc not in self._index.links:
+            every = self._demands(proc, root)
+            return {part for held, part in every if not self._is_clock(held, part)}
+        sig = self._nets[proc][0]
+        if self._index.links[proc][0] != root:
+            return set()
+        return {(sig, end.steps if end.actual == sig else ()) for end in self._connections(proc)}
+
+    def port_on_part(self, link: str) -> PortOnPart | None:
+        """The port, a plain vector, that the select link *link* hands a net on to."""
+        if link not in self._index.links:
+            return None
+        sig, to = self._nets[link]
+        root, sizes, ends = self._index.links[link][1], self._sizes(to), self._connections(link)
+        if sizes is None or len(sizes) != 1 or any(end.actual != sig for end in ends):
+            return None
+        low, high = sorted(sizes[0])
+        if high - low >= _MAX_BITS:
+            return None
+        return PortOnPart(
+            root,
+            to,
+            {
+                (bit,): [
+                    (sig, self._through(root, (to, (("", bit, bit),)), sig, to, end))
+                    for end in ends
+                ]
+                for bit in range(low, high + 1)
+            },
+        )
+
+    def is_even(self, root: str) -> bool:
+        """:meth:`_is_even`."""
+        return self._is_even(root)
+
+    def place(self, sig: str, bit: tuple[int, ...]) -> tuple[int, ...] | None:
+        """The place of the bit with the indexes *bit* of *sig*, one per dimension
+        from its right end, which is the same for all names of an even net."""
+        sizes = self._sizes(sig)
+        if sizes is None or len(sizes) != len(bit):
+            return None
+        found = self._offsets(sig, tuple(("", index, index) for index in bit))
+        return None if found is None else tuple(low for low, _high in found)
+
+    # -- the ways between two registers (#692) ---------------------------------- #
+    def box(self, part: Part) -> Box | None:
+        """The places of the bits *part*, from the right end of each dimension of its
+        net; ``None`` when they are not known."""
+        sizes = self._sizes(part[0])
+        if sizes is None:
+            return None
+        found = self._offsets(part[0], part[1]) if part[1] and not part[1][0][0] else []
+        if found is None:
+            return None
+        return (*found, *((0, abs(left - right)) for left, right in sizes[len(found) :]))
+
+    def part(self, part: Part, box: Box) -> Part:
+        """The bits of *part* at the places *box*."""
+        steps = [
+            self._indexes(dim, low, high)[0]
+            for dim, (low, high) in zip(self._sizes(part[0]) or (), box, strict=True)
+        ]
+        members = [n for n, step in enumerate(part[1]) if step[0]]
+        return part[0], (*steps, *(part[1][members[0] :] if members else ()))
+
+    def paths(
+        self,
+        launcher: str,
+        net: str,
+        readers: Iterable[str],
+        split: Split,
+        tracked: Container[str],
+        limit: int,
+    ) -> set[Path] | None:
+        """Every way from the register *launcher* over the net *net* to the registers
+        *readers*, by the pieces into which *split* cuts the bits of a net; ``None`` when
+        they are not all known, or more than *limit*. A way names the nets *tracked*."""
+        from hdl_kgraph.graph.path_bits import Path
+
+        ways: dict[Part, set[tuple[Spot, frozenset[Spot]]] | None] = {}
+        out: set[Path] = set()
+        for proc in readers:
+            sigs = [sig for held, _conf, sig in self._index.reads.get(proc, ()) if held == net]
+            if not sigs:
+                return None
+            for env in self._envs(proc, sigs[0]):
+                to = self._captured(proc, env, split) or {None}
+                for root, want in sorted(self._demands(proc, net, [env])):
+                    if self._is_clock(root, want):
+                        continue  # such as its own clock pin (#688)
+                    for part, cell in split(net, want):
+                        if part not in ways:
+                            start = (net, part, cell)
+                            ways[part] = self._ways(launcher, start, split, tracked, limit)
+                        found = ways[part]
+                        if found is None or len(out) + len(found) * len(to) > limit:
+                            return None
+                        out.update(
+                            Path((net, cell), launch, capture, passed)
+                            for launch, passed in found
+                            for capture in to
+                        )
+        return out
+
+    def _captured(self, proc: str, env: dict[str, int] | None, split: Split) -> set[Spot | None]:
+        """The bits that *proc* writes in the iteration *env*."""
+        written = self._parts(proc).get("w", {})
+        out: set[Spot | None] = set()
+        for root, _conf, sig in self._index.drives.get(proc, ()):
+            for text in written.get(self._net_name(sig), ("",)):
+                part = (sig, self._steps(sig, text, env))
+                out.update((root, cell) for _piece, cell in split(root, part))
+        return out
+
+    def _ways(
+        self,
+        launcher: str,
+        start: tuple[str, Part, Cell],
+        split: Split,
+        tracked: Container[str],
+        limit: int,
+    ) -> set[tuple[Spot, frozenset[Spot]]] | None:
+        """The bits that *launcher* writes, each with the *tracked* nets on the way from
+        them to the bits *start*, a net's root, its part and its piece."""
+        out: set[tuple[Spot, frozenset[Spot]]] = set()
+        net, part, cell = start
+        first = (net, part, cell, frozenset({(net, cell)} if net in tracked else ()))
+        seen, todo = {first}, [first]
+        while todo:
+            root, want, at, passed = todo.pop()
+            if len(seen) > limit or not self._is_covered(root, want):
+                return None
+            for proc in self._writers(root):
+                if not self._writes(proc, root, want):
+                    continue
+                if proc == launcher:
+                    out.add(((root, at), passed))
+                    continue
+                if proc in self._index.proc_domain:
+                    continue  # another register
+                before = self._before(proc, root, want)
+                if proc in self._index.ambiguous or not before:
+                    return None  # a value that the graph does not know, or a constant
+                for source, held in before:
+                    for piece, spot in split(source, held):
+                        more = passed | {(source, spot)} if source in tracked else passed
+                        state = (source, piece, spot, more)
+                        if state not in seen:
+                            seen.add(state)
+                            todo.append(state)
         return out
 
     def reached(self, proc: str, root: str, data: bool = False) -> Reached | None:

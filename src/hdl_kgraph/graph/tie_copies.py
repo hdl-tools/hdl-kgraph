@@ -9,18 +9,22 @@ logic does not: a net that an ``&`` makes 0 is no tie.
 Only a net of one bit is followed, from a net of one bit. The analysis has one
 node for all bits of a net, and one tied bit of a vector says nothing of a copy of
 it. A net with any other driver has no value, nor does one whose name the
-process may mean two nets by. An input port that merges it with the net of another
-instance (:class:`~hdl_kgraph.graph.clocks.JoiningFormals`) does not hand it on.
+process may mean two nets by, nor one that something without source may drive: a pin of
+an instance whose module is not in the sources (:class:`OpenNets`), an output port of a
+module that drives it nowhere, an ``inout`` port. An input port that merges it with the
+net of another instance (:class:`~hdl_kgraph.graph.clocks.JoiningFormals`) does not hand
+it on.
 """
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Container, Iterable, Mapping
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 if TYPE_CHECKING:
-    from hdl_kgraph.graph.clocks import AliasView, CdcIndex
+    from hdl_kgraph.graph.clocks import AliasView, CdcIndex, Hierarchy
     from hdl_kgraph.graph.synchronizers import Facts
     from hdl_kgraph.graph.ties import TiedNets
 
@@ -28,6 +32,57 @@ if TYPE_CHECKING:
 Edges = Mapping[str, list[tuple[str, float, str]]]
 
 _FLIPPED = {"0": "1", "1": "0"}
+
+_INDEX_RE = re.compile(r"\[[^\[\]]*\]")
+_OPERATOR_RE = re.compile(r"[-&|^~!?+*/<>=%]")
+_NAME_RE = re.compile(r"\\[^\s\\]+|[A-Za-z_][\w$]*")
+
+
+class OpenNets:
+    """The nets on the pins of instances whose module is not in the sources: any of the
+    pins may be an output. *connections* gives the ``(instance id, text)`` of each; it
+    is called once, for the first net that is asked for. ``.*`` may connect every net
+    of the instance's scopes. An expression with an operator is on an input."""
+
+    def __init__(
+        self,
+        connections: Callable[[], Iterable[tuple[str, str]]],
+        hierarchy: Callable[[], Hierarchy],
+    ) -> None:
+        self._connections = connections
+        self._hierarchy = hierarchy
+        self._insts: dict[str, set[str]] | None = None  # by the name of a net
+        self._scopes: dict[str, set[str]] = {}
+
+    def holds(self, net: str, name: str) -> bool:
+        """Whether the net *net*, of the name *name*, is on such a pin."""
+        if self._insts is None:
+            self._insts = defaultdict(set)
+            for inst, text in self._connections():
+                plain = _INDEX_RE.sub("", text)
+                names = _NAME_RE.findall(plain) if not _OPERATOR_RE.search(plain) else ()
+                for each in [".*"] if text.strip() == ".*" else names:
+                    self._insts[_plain(each)].add(inst)
+        insts = self._insts.get(_plain(name), set()) | self._insts.get(".*", set())
+        if not insts:
+            return False
+        owners = set(self._hierarchy().declarers([net]).get(net, ()))
+        return any(not owners.isdisjoint(self._around(inst)) for inst in insts)
+
+    def _around(self, inst: str) -> set[str]:
+        """The scopes around the instance *inst*."""
+        if inst not in self._scopes:
+            found, todo = {inst}, [inst]
+            while todo:
+                fresh = set(self._hierarchy().declarers([at := todo.pop()]).get(at, ())) - found
+                found |= fresh
+                todo.extend(fresh)
+            self._scopes[inst] = found
+        return self._scopes[inst]
+
+
+def _plain(name: str) -> str:
+    return name.strip("\\ ").lower()
 
 
 def carry_ties(
@@ -104,6 +159,8 @@ def carry_ties(
                 value = _only(driven[n] for n in (here if joined else driven) if n in driven)
                 if not value or not all(_one_bit(facts, base_id(n)) for n in here):
                     continue
+                if any(_may_be_driven(view, tied.opens, facts, n, driven) for n in here):
+                    continue
                 if joined:
                     behind.update((n, value) for n in here if n not in behind)
                 else:
@@ -111,6 +168,22 @@ def carry_ties(
                 found.update(here & driven.keys())
                 fresh.add(root)
     return out, behind, _named(view, found)
+
+
+def _may_be_driven(
+    view: AliasView, opens: OpenNets | None, facts: Facts, net: str, driven: Container[str]
+) -> bool:
+    """Whether something that the graph does not have may drive *net*, beside the
+    processes that drive the nets *driven*."""
+    from hdl_kgraph.graph.clocks import base_id
+
+    held = facts.net(base_id(net))
+    if held is None or held.inout or (opens and opens.holds(base_id(net), held.name)):
+        return True
+    if not held.output or net in driven or view.joining is None:
+        return False
+    below = [facts.net(base_id(formal)) for formal in view.joining.formals(net)]
+    return not any(port is None or port.output for port in below)
 
 
 def _only(values: Iterable[set[str]]) -> str:

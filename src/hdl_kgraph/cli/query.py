@@ -210,6 +210,7 @@ _OWN_NOTE_SOURCES = (
     "sdc_port_waiver",
     "sdc_half_false_path",
     "sdc_undecided_false_path",
+    "sdc_partial_false_path",
     "sdc_pin_feed_through",
     "sdc_generated_clock",
     "sdc_port_direction",
@@ -382,6 +383,15 @@ def _cdc_unmatched_note(payload: dict) -> str:
         if undecided
         else ""
     )
+    partial = [r for r in every if r["source"] == "sdc_partial_false_path"]  # #692
+    partial_note = (
+        "note: set_false_path that names only some of the bits a crossing may take, so the "
+        "crossing stays listed: "
+        + ", ".join(f"{r['name']} ({r.get('file')}:{r.get('line')})" for r in partial)
+        + "."
+        if partial
+        else ""
+    )
     # A -to / -from pin that the listed crossings only pass (#518).
     fed = [r for r in every if r["source"] == "sdc_pin_feed_through" and not r.get("reason")]
     past = [r for r in every if r["source"] == "sdc_pin_feed_through" and r.get("reason")]
@@ -490,6 +500,7 @@ def _cdc_unmatched_note(payload: dict) -> str:
             waiver_note,
             half_note,
             undecided_note,
+            partial_note,
             fed_note,
             past_note,
             generated_note,

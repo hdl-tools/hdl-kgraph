@@ -966,7 +966,7 @@ def clock_summary(
         other_rows.append((taken, nets, jsonable(objs), clocks.row_launchers(other)))
         collapsed = collapsed or bool(other_view.collapses)
         found: list[tuple[clocks.AliasView, list[rdc.RdcCrossing]]] = []
-        undecided: set[str] = set()
+        undecided = clocks.UnsettledPaths()
         passed: set[tuple[str, str]] = set()
         fed: dict[clocks.FedPin, set[str]] = {}
         rdc.graph_rdc_keys(
@@ -990,7 +990,7 @@ def clock_summary(
         clocks.note_fed_through(other, fed)
         other_indexes.append(other)
         other_resets += [(taken.label, *each) for each in found]
-    rdc_undecided: set[str] = set()
+    rdc_undecided = clocks.UnsettledPaths()
     rdc_passed: set[tuple[str, str]] = set()
     rdc_fed: dict[clocks.FedPin, set[str]] = {}
     rdc_keys = rdc.graph_rdc_keys(

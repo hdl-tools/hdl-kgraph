@@ -117,6 +117,24 @@ def test_the_row_names_the_register_of_the_bit(tmp_path: Path) -> None:
         assert f"v[{bit}] <=" in lines[line - 1]
 
 
+@pytest.mark.parametrize("element", range(4))
+def test_an_array_of_vectors_on_a_port(tmp_path: Path, element: int) -> None:
+    """``a[0]`` is ``v[3]``: the unpacked dimension is the first one of a select."""
+    writes = "\n".join(
+        f"  always_ff @(posedge {'ca' if n == element else 'cb'}) a[{n}] <= i;" for n in range(4)
+    )
+    text = f"""module sub(input logic cb, input logic [3:0] v [3:0], output logic x);
+  always_ff @(posedge cb) x <= v[2][2];
+endmodule
+module top(input logic ca, cb, input logic [3:0] i, output logic x);
+  logic [3:0] a [0:3];
+{writes}
+  sub u(.cb, .v(a), .x);
+endmodule
+"""
+    assert _is_listed(_build(tmp_path, text)) == (element == 1)
+
+
 def test_a_reset_vector(tmp_path: Path) -> None:
     """One reset synchronizer per bit: only the bit of the other clock is listed."""
     text = _modules("apart.sv")["b_resets"]

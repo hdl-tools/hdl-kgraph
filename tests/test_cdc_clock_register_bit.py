@@ -214,3 +214,36 @@ def test_vhdl(tmp_path: Path, fixtures_dir: Path, read: str, listed: bool) -> No
     assert text.count("z <= g(2)") == 1
     payload = _build(tmp_path, text.replace("z <= g(2)", f"z <= {read}"), name="top.vhd")
     assert _rows(payload) == (_G2 if listed else set())
+
+
+@pytest.mark.parametrize(
+    ("constraint", "left"),
+    [
+        ("set_false_path -from [get_pins {g_reg[0]/Q}]", 1),
+        ("set_false_path -from [get_cells {g_reg[2]}]", 1),
+        ("set_false_path -through [get_nets {g[2]}]", 1),
+        ("set_false_path -from [get_pins {g_reg[0]/Q g_reg[2]/Q}]", 0),
+        ("set_false_path -from [get_pins {g_reg[*]/Q}]", 0),
+        ("set_false_path -from [get_pins {g_reg[2]/Q}] -to [get_cells y_reg]", 1),
+        ("set_false_path -from [get_pins {g_reg[2]/Q}] -to [get_cells z_reg]", 2),
+        # The clock bit is on no crossing, and is no way of one.
+        ("set_false_path -from [get_pins {g_reg[1]/Q}]", 2),
+        ("set_case_analysis 0 [get_nets {g[1]}]", 2),
+        ("set_case_analysis 0 [get_nets {g[2]}]", 2),
+    ],
+)
+@pytest.mark.parametrize("apart", [False, True], ids=["bits", "nets"])
+def test_a_constraint_on_one_bit(tmp_path: Path, constraint: str, left: int, apart: bool) -> None:
+    """Beside a clock bit as in a register of its own (#692, #693)."""
+    body = _G + "always_ff @(posedge g[1]) z <= g[0]; always_ff @(posedge g[1]) y <= g[2];"
+    if apart:
+        body = (
+            "logic g0, g1, g2; always_ff @(posedge ca) begin g0 <= d; g1 <= e[0]; g2 <= e[1]; end\n"
+            "always_ff @(posedge g1) z <= g0; always_ff @(posedge g1) y <= g2;"
+        )
+        for bit in "012":
+            constraint = constraint.replace(f"g_reg[{bit}]", f"g{bit}_reg")
+            constraint = constraint.replace(f"g[{bit}]", f"g{bit}")
+        constraint = constraint.replace("g_reg[*]/Q", "g0_reg/Q g1_reg/Q g2_reg/Q")
+    sdc = f"create_clock -name a -period 5 [get_ports ca]\n{constraint}\n"
+    assert _build(tmp_path, _design(body), sdc)["cdc_suspect_count"] == left

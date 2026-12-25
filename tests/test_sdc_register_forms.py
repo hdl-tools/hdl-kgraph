@@ -80,6 +80,11 @@ def _rdc(payload: dict[str, Any]) -> list[tuple[str, ...]]:
     return [tuple(e["reset_domains"]) for e in payload.get("rdc_crossings", [])]
 
 
+def _bits(name: str) -> str:
+    """*name* with each index of a vector of four bits: what waives it all (#692)."""
+    return "{" + " ".join(name % bit for bit in range(4)) + "}"
+
+
 def _said(name: str, line: int = 3) -> str:
     return f"SDC set_false_path object '{name}' (c.sdc:{line}) matches no net; it waives nothing"
 
@@ -88,10 +93,10 @@ def _said(name: str, line: int = 3) -> str:
     ("options", "listed", "rdc"),
     [
         ("", _ALL, [("cb",)]),
-        # a: Design Compiler bits name the vector a_q, as a bus bit does.
-        ("-from [get_cells a_q_reg_3_]", [_BQ, _R], [("cb",)]),
-        ("-from [get_pins a_q_reg_0_/CK]", [_BQ, _R], [("cb",)]),
-        ("-to [get_cells q_reg_1_]", [_BQ, _R], [("cb",)]),
+        # a: Design Compiler bits name those of the vector a_q, as bus bits do.
+        (f"-from [get_cells {_bits('a_q_reg_%d_')}]", [_BQ, _R], [("cb",)]),
+        (f"-from [get_pins {_bits('a_q_reg_%d_/CK')}]", [_BQ, _R], [("cb",)]),
+        (f"-to [get_cells {_bits('q_reg_%d_')}]", [_BQ, _R], [("cb",)]),
         # b: CE is a data side: the data crossing into qr, not its reset.
         ("-to [get_pins q_reg/CE]", [_BQ, _R], [("cb",)]),
         ("-to [get_pins qr_reg/CE]", [_AQ, _R], [("cb",)]),
@@ -116,7 +121,7 @@ def _said(name: str, line: int = 3) -> str:
         ("-from [get_cells ?_q_reg]", [_R], [("cb",)]),
         ("-from [get_cells {[ab]_q_reg}]", [_R], [("cb",)]),
         ("-to [get_pins q*_reg/D]", [_R], [("cb",)]),
-        ("-from [get_cells a_*_reg_2_]", [_BQ, _R], [("cb",)]),
+        (f"-from [get_cells {_bits('a_*_reg_%d_')}]", [_BQ, _R], [("cb",)]),
         # d: a register's output in -through is the launch.
         (
             "-from [get_clocks a] -through [get_pins a_q_reg/Q] -to [get_clocks b]",
@@ -249,8 +254,8 @@ def test_through_fixture_sdc(tmp_path: Path, fixtures_dir: Path) -> None:
     ("obj", "listed", "said"),
     [
         ("", [_V, _W], []),
-        # w_reg is no array: w_reg[0] is the register w.
-        ("{w_reg[0]}", [_V], []),
+        # w_reg is no array: w_reg[0] is of the register w.
+        (_bits("w_reg[%d]"), [_V], []),
         ("{w_reg[*]}", [_V], []),
         # The instance itself wins, as before (#316); it holds no flop, so
         # it is said (#329).
@@ -260,9 +265,8 @@ def test_through_fixture_sdc(tmp_path: Path, fixtures_dir: Path) -> None:
         # holds no flop, so it is said as such (#329).
         ("{v_reg[0]}", [_V, _W], ["v_reg[0]"]),
         ("{v_reg[1]}", [_V, _W], ["v_reg[1]"]),
-        # Out of its range, or one index too many: the register v.
-        ("{v_reg[2]}", [_W], []),
-        ("{v_reg[0][0]}", [_W], []),
+        # Out of its range: the register v, which has no such bit (#692).
+        ("{v_reg[2]}", [_V, _W], ["v_reg[2]"]),
         # A glob matches the register and the instance alike.
         ("{w*_reg}", [_V], []),
     ],
@@ -274,7 +278,6 @@ def test_through_fixture_sdc(tmp_path: Path, fixtures_dir: Path) -> None:
         "array-0",
         "array-1",
         "out-of-range",
-        "too-many-indices",
         "glob",
     ],
 )
@@ -291,7 +294,7 @@ def test_bit_select_beside_an_instance(
     no_flop = "names an instance with no flop; it waives nothing"
     assert warnings == [
         _said(n).replace("matches no net; it waives nothing", no_flop)
-        if n == obj.strip("{}")
+        if n == obj.strip("{}") and n != "v_reg[2]"
         else _said(n)
         for n in said
     ]
@@ -299,10 +302,21 @@ def test_bit_select_beside_an_instance(
 
 def test_bit_select_pin_beside_an_instance(tmp_path: Path, fixtures_dir: Path) -> None:
     payload, warnings = _built(
-        tmp_path, fixtures_dir, "inst.sv", "set_false_path -from [get_pins {w_reg[0]/Q}]\n"
+        tmp_path,
+        fixtures_dir,
+        "inst.sv",
+        f"set_false_path -from [get_pins {_bits('w_reg[%d]/Q')}]\n",
     )
     assert _listed(payload) == [_V]
     assert warnings == []
+
+
+def test_too_many_indices_beside_an_instance(tmp_path: Path, fixtures_dir: Path) -> None:
+    """They name no element, and it is not known which bits of the register v (#692)."""
+    sdc = "set_false_path -from [get_cells {v_reg[0][0]}]\n"
+    payload, _warned = _built(tmp_path, fixtures_dir, "inst.sv", sdc)
+    assert _listed(payload) == [_V, _W]
+    assert [r["source"] for r in payload["unmatched_names"]] == ["sdc_undecided_false_path"]
 
 
 def test_inst_fixture_sdc(tmp_path: Path, fixtures_dir: Path) -> None:
