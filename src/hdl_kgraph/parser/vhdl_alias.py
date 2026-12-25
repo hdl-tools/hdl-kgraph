@@ -245,11 +245,11 @@ def chained(alias: Mapping[str, Any], inner: Mapping[str, Any]) -> dict[str, Any
     if "own" not in alias:
         return {**out, **{k: inner[k] for k in ("own", "target") if k in inner}}
     target = alias.get("target")
-    ranges = [inner["own"], inner.get("target")]
-    if target is None or ranges[1] is None:
+    inner_target = inner.get("target")
+    if target is None or inner_target is None:
         out.pop("target", None)
         return out
-    step = _map_step(" ".join(target), Range(*ranges[0]), Range(*ranges[1]))
+    step = _map_step(" ".join(target), Range(*inner["own"]), Range(*inner_target))
     return {**out, "target": list(_split_range(step or "") or target)}
 
 
