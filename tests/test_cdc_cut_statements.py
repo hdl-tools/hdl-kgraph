@@ -82,6 +82,8 @@ _FORMS = {
     + _READS.replace("w[1]", "w[2]").replace("w[0]", "w[1]"),
     "optional part of a parameter": f"localparam K = 0 {_if('+ 1')};\n"
     f"{_VECTORS}assign w = {{x[K], x[1-K]}};{_READS}",
+    "input of a buf": f"{_VECTORS}buf u (w[0], {_if('x[0]', 'x[1]')}); assign w[1] = a;{_READS}",
+    "input of a not": f"{_VECTORS}not u (w[0], w[1], x[{_if('0', '1')}]);{_READS}",
     "optional part of an index": f"{_VECTORS}assign w = {{x[0 {_if('+ 1')}], x[1 {_if('- 1')}]}};"
     + _READS,
 }
@@ -232,6 +234,23 @@ _MACROS = {
     "another text in a branch only": (
         "`define IDX 1\n`ifdef X\n`undef IDX\n`define IDX 0\n`else\n`endif\n",
         _VECTORS + "assign w = {x[`IDX], x[1-`IDX]};" + _READS,
+    ),
+    "port": (_IDX, _VECTORS + "copy u (.d({x[`IDX], x[1]}), .q(w));" + _READS),
+    "positional port": (_IDX, _VECTORS + "copy u ({x[`IDX], x[1]}, w);" + _READS),
+    "operator on a port": (_IDX, _VECTORS + "copy u (.d(~{x[`IDX], x[1]}), .q(w));" + _READS),
+    "port in a loop": (
+        _IDX,
+        _VECTORS
+        + "for (genvar g = 0; g < 1; g++) begin : gl copy u (.d({x[`IDX], x[1]}), .q(w)); end"
+        + _READS,
+    ),
+    "port of a bound instance": (
+        _IDX,
+        _VECTORS + "bind top low u (.c(cb), .v({x[1], x[`IDX]}), .q());\nassign w = 0;" + _READS,
+    ),
+    "terminal of a primitive": (
+        _IDX + "primitive one (output o, input i); table 0 : 0; 1 : 1; endtable endprimitive\n",
+        _VECTORS + "one u (w[0], x[`IDX]); assign w[1] = a;" + _READS,
     ),
 }
 
@@ -408,3 +427,25 @@ def test_a_macro_of_a_dropped_branch(tmp_path: Path) -> None:
     text = f"{units}{both}\n{body}{_VECTORS}assign w = {{x[`IDX], x[1-`IDX]}};{_READS}endmodule\n"
     found = {(clock, line[-1]) for clock, line in _build(tmp_path, text)}
     assert found == {(clock, reader) for clock in ("ca", "cc") for reader in "qr"}
+
+
+@pytest.mark.parametrize(
+    "connections",
+    [
+        f".d({{x[{_if('0', '1')}], x[1]}}), .q(w)",
+        f".d({{x{_if('[0:0]', '[1:1]')}, x[1]}}), .q(w)",
+        f".d(x), .q({{w[{_if('1', '0')}], w[{_if('0', '1')}]}})",
+    ],
+)
+def test_a_concatenation_on_a_port_in_a_dropped_branch(tmp_path: Path, connections: str) -> None:
+    """Two starts of one instance do not parse together, so the other conditionals lose a
+    branch, too (#440). The nets that are left count with all bits, on a port as in an
+    ``assign``."""
+    other = (
+        f"logic e; assign e = 0; {_if('low k (.c(cb),', 'high k (.c(cb),')} .v({{e, e}}), .q());"
+    )
+    text = f"{_UNITS}{_VECTORS}copy u ({connections});{_READS}{other}\nendmodule\n"
+    found = {(clock, line[-1]) for clock, line in _build(tmp_path, text)}
+    assert found == {(clock, reader) for clock in ("ca", "cc") for reader in "qr"}
+    run_update(tmp_path)
+    assert {(clock, line[-1]) for clock, line in _rows(tmp_path, text)} == found
