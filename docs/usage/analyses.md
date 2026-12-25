@@ -1826,6 +1826,23 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   operand `~s` (sized to the other operand before it is inverted), constants
   carried through logic (a net an AND makes 0 is not itself a tie), a
   `casez`/`casex`, and a select that is a bit of a bus.
+
+  <a id="sdc-tie-copies"></a>A plain copy or inversion of a tied net has its value, too (#428): with
+  `set_case_analysis 0` on `scan_mode`, `assign func_mode = ~scan_mode;` ties
+  `func_mode` to 1 for the muxes it selects. Followed, in chains and through
+  the ports of a buffer or inverter cell, are an `assign` or a declaration of a
+  bare name behind any number of `~` / `!`, a combinational `always` that
+  assigns the net once and under no condition, `buf`, `not` and a user-defined
+  primitive that does the same. `static_derived` names the nets
+  (`static_derived_count` counts them). Not followed: any
+  other logic, a net or source of more than one bit (or of a named type, whose
+  width is not known), as one tied bit says nothing of a copy of the vector, a
+  net with another driver, a copy in an `if`/`case` generate block or in one
+  `` `ifdef `` branch, an inversion in the connection of a port or gate (`.sel(~e)`), and `[cdc] static` nets, which have no value. A
+  net with a tie of its own keeps it. An input port that several instances
+  connect to different nets does not hand such a value on, unless the module is
+  analysed per instance: the crossings behind it stay listed. Tie that port
+  itself (`[get_pins u_mux/sel]`) to hide them.
 - <a id="reset-domain-crossings"></a>**Reset-domain crossings are a separate view (#225), not CDC suspects.**
   `query rdc` (and the `rdc_*` keys of the `clock_domains` payload) walks
   each **asynchronous** reset back through combinational logic of any depth

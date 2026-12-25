@@ -21,6 +21,14 @@ the major version, and schema changes ship with a migration.
   synchronized. If the bit is not known, the stricter verdict holds. No schema or IR version
   change.
 
+- **A `set_case_analysis` value goes on through plain copies and inversions (#428). More
+  crossings can be hidden.** With `scan_mode` tied, `assign func_mode = ~scan_mode;` left
+  `func_mode` a free select, so the crossing that its mux does not pick stayed listed. The value
+  now goes on through an `assign`, an `always_comb` that assigns the net once and under no
+  condition, `buf` / `not` and buffer or inverter cells, in chains, but through no other logic and
+  no net of more than one bit. The crossings are counted in `static_suppressed_count` (and
+  `rdc_static_suppressed_count`), and `static_derived` names the nets. No schema or IR version change.
+
 - **A Design Compiler bit names a bit of an unpacked array or a named type, and of a net (#589).
   More crossings can be waived.** `get_cells a_q_reg_3_` and `get_pins a_q_reg_3_/Q` named the
   register `a_q` for `logic [3:0] a_q`, but matched no net for `logic a_q [4]` and `t a_q`.

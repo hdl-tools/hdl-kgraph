@@ -40,6 +40,12 @@ Implementation notes:
     is recorded as ``attrs["gate_terms"]`` (``[[lhs, [terms]], ...]``,
     #216): the clock analysis takes one with exactly one clock term as a
     gated clock of that clock's domain.
+  - An inverted whole net (``assign n = ~a;``, ``not (n, a);``) and a copy or an
+    inverted net that a combinational ``always`` makes in its only assignment to
+    it, under no condition, is recorded as ``attrs["moves"]``
+    (``[[lhs, rhs, inverted], ...]``, #428), present only when non-empty and not
+    in an ``if``/``case`` generate construct. With ``net_aliases`` it says through
+    which nets a ``set_case_analysis`` value is carried.
   - A gate or switch primitive (``and u(x, a, b);``, ``not``/``buf``,
     ``bufif*``/``notif*``, MOS, ``cmos`` and pass switches; not pull gates)
     is a PROCESS of its own per instance, ``<type>@<line>`` with
@@ -3771,6 +3777,8 @@ class _Walker(_WalkerBase[_Scope]):
             if (call.id, id(callee.sub)) not in placed and not self._inside(call, assignments):
                 cond |= flow.effects.reads
         proc.attrs["cond_reads"] = sorted(cond - {""})
+        if not (clocked or calls or proc.attrs["cond_reads"]):
+            self._record_moves(proc, body, assignments, locals_)
         parts: dict[str, Any] = {"r": _known_parts(read), "w": _known_parts(written)}
         if not clocked and any(parts.values()) and len(facts) > 1:
             entries = [e for a in assignments for e in self._part_entries(a, locals_, variable)]
@@ -4431,6 +4439,7 @@ class _Walker(_WalkerBase[_Scope]):
             proc.attrs["parts"] = {"r": held}
         pair = self._alias_pair(name, expr)
         self._alias_facts(proc, decl, [pair] if pair is not None else [])
+        self._move_facts(proc, decl, [self._move(name, expr)])
         if pair is None and (gate := self._gate_fact(name, expr)) is not None:
             proc.attrs["gate_terms"] = [gate]
         elif pair is None:
@@ -4673,6 +4682,8 @@ class _Walker(_WalkerBase[_Scope]):
             gates = [[o, terms] for o in bare_outs if o not in terms]
             if gates:
                 proc.attrs["gate_terms"] = gates
+            if gate == "not":
+                self._move_facts(proc, inst, [[o, terms[0], True] for o, _terms in gates])
 
     # -- tied selects (#236) ------------------------------------------------- #
 
@@ -4931,6 +4942,56 @@ class _Walker(_WalkerBase[_Scope]):
     def _alias_pair(self, lhs: str, expr: TSNode) -> list[str] | None:
         rhs = self._bare_name(expr)
         return [lhs, rhs] if lhs and rhs and rhs != lhs else None
+
+    def _move(self, lhs: str, expr: TSNode) -> list[Any] | None:
+        """``[lhs, rhs, inverted]`` when *expr* is a bare identifier behind any
+        number of ``~`` and ``!`` (#428), else None. For one bit the two are the
+        same; the linked design knows the widths."""
+        inverted = False
+        while True:
+            expr = self._strip_parens(expr)
+            if rhs := self._bare_name(expr):
+                return [lhs, rhs, inverted] if lhs and rhs != lhs else None
+            kids = [c for c in expr.children if c.type != "comment"]
+            if expr.type != "expression" or len(kids) != 2 or kids[0].type != "unary_operator":
+                return None
+            if self._text(kids[0]).strip() not in ("~", "!"):
+                return None
+            inverted, expr = not inverted, kids[1]
+
+    def _move_facts(self, proc: Node, site: TSNode, moves: Iterable[list[Any] | None]) -> None:
+        """Record ``attrs["moves"]`` (#428): *moves*, less the whole-net copies
+        in ``net_aliases``. One in an ``if``/``case`` generate construct is left
+        out: in the other branch something unknown may drive the net."""
+        known = [[lhs, rhs, False] for lhs, rhs in proc.attrs.get("net_aliases") or ()]
+        found = [move for move in moves if move is not None and move not in known]
+        # The grammar has an error for ``~~a``, beside an expression ``a`` or ``~a``.
+        if found and not site.has_error and not self._in_conditional_generate(site):
+            proc.attrs["moves"] = found
+
+    def _record_moves(
+        self, proc: Node, site: TSNode, assignments: list[TSNode], locals_: set[str]
+    ) -> None:
+        """The :meth:`_move_facts` of the unconditional *assignments* of a
+        combinational process: of the nets that it assigns once, as a whole."""
+        if proc.attrs.get("style") == "initial":
+            return
+        written = [n for a in assignments for n in {f[0] for f in self._assign_facts(a, set())}]
+        copies = proc.attrs.get("style") != "continuous_assign"  # else in `net_aliases`
+        moves: list[list[Any] | None] = []
+        for assignment in assignments:
+            lvalue = self._child(assignment, "variable_lvalue", "net_lvalue")
+            expr = self._child(assignment, "expression")
+            op = self._child(assignment, "assignment_operator")
+            if lvalue is None or expr is None or (op is not None and self._text(op).strip() != "="):
+                continue
+            targets = {self._bare_lvalue(lvalue)} - {""} or self._whole_targets(lvalue)
+            move = self._move(targets.pop(), expr) if len(targets) == 1 else None
+            if move is None or written.count(move[0]) != 1 or locals_.intersection(move[:2]):
+                continue
+            if copies or not self._bare_name(expr):
+                moves.append(move)
+        self._move_facts(proc, site, moves)
 
     def _alias_facts(self, proc: Node, site: TSNode, aliases: list[list[str]]) -> None:
         """Record whole-net copies (``attrs["net_aliases"]``, #198).
