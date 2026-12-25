@@ -34,6 +34,13 @@ the major version, and schema changes ship with a migration.
   a function or task. An output that does not use the variable no longer gets its nets. Variables of
   the same name in two blocks are kept apart, and a net that a variable hides in one block is read
   outside of it. No schema or IR version change; needs a rebuild, which `update` does.
+- **A multiplexer whose index is a variable of the process no longer passes as a synchronizer
+  (#767).** `g = d[1:0]; s <= w[g]; q <= s;` with `g` declared in the `always_ff` read as
+  `multi_bit_n_flop`; it is `UNSYNCHRONIZED(logic_in_chain)`, as with the index in place. Only the
+  variable of a `for` loop over constants and a variable that was last set to a constant pick one
+  bit. A synchronizer whose first flop, or source, such a variable also takes to other logic is
+  no `n_flop`, either. New false alarm: a counter of a `repeat` or `while` loop in an index. No
+  schema or IR version change; needs a rebuild, which `update` does.
 - **A crossing that only the compile of a skipped `` `ifdef `` branch has is listed again where the
   branches override a parameter with different values (#760, since #539).** With `` `ifdef X .I(0) `else
   .I(1) `endif `` and `q <= d[I]`, only `d[1]` counted as read, so a crossing on `d[0]` was missing

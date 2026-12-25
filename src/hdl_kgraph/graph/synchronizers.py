@@ -342,6 +342,9 @@ class ProcFacts:
     language: str
     assigns: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...]], ...] | None
     cond_reads: frozenset[str]
+    #: What the variables of an edge-sensitive process are made of: no fact says
+    #: where that goes (``attrs["local_reads"]``, #767).
+    local_reads: frozenset[str] = field(default=frozenset(), kw_only=True)
     #: Declared in an `` `ifdef `` alternative that both-branches mode kept
     #: (``attrs["conditional"]``, #193); see :func:`branch_alternatives`.
     conditional: bool = False
@@ -419,6 +422,7 @@ def proc_facts_from(language: str | None, attrs: Mapping[str, Any]) -> ProcFacts
         language=str(language or ""),
         assigns=assigns,
         cond_reads=frozenset(attrs.get("cond_reads") or ()),
+        local_reads=frozenset(str(n) for n in attrs.get("local_reads") or ()),
         conditional=bool(attrs.get("conditional")),
         select_drops=tuple(
             (str(sel), str(value), tuple(str(n) for n in names))
@@ -548,6 +552,9 @@ class _Shape:
     temps: frozenset[str] = frozenset()
     #: ``(source root, register root)`` of :attr:`ProcFacts.holds` (#621).
     holds: frozenset[tuple[str, str]] = frozenset()
+    #: Roots of :attr:`ProcFacts.local_reads`, which may go anywhere (a subset of
+    #: ``logic``, #767).
+    local: frozenset[str] = frozenset()
 
 
 #: One process's reads of a cone: its assignments (``_Shape.transfers``) and
@@ -780,7 +787,8 @@ class _Classifier:
                 if op == "gray" and not idx:
                     gray_lhs.add(lroot)
         cond = {r for r in map(root_of, facts.cond_reads) if r is not None}
-        logic |= cond
+        local = frozenset(r for r in map(root_of, facts.local_reads) if r is not None)
+        logic |= cond | local
         holds: set[tuple[str, str]] = set()
         for lhs, name in facts.holds:
             source, register = root_of(name), drive_root.get(lhs)
@@ -799,6 +807,7 @@ class _Classifier:
             tuple(transfers),
             frozenset(r for r in map(drive_root.get, facts.blocking) if r is not None),
             frozenset(holds),
+            local,
         )
 
     def _is_bit(self, proc: str, data: tuple[str, ...], read: Mapping[str, str]) -> bool:
@@ -1245,7 +1254,7 @@ class _Classifier:
             pshape = self.shape(proc)
             if pshape is None:
                 return None
-            reads.append((pshape.transfers, pshape.cond))
+            reads.append((pshape.transfers, pshape.cond | pshape.local))
         # Every read of the memory is indexed, and not by the memory itself.
         read_idx: set[str] = set()
         for transfers, cond in reads:
@@ -1273,7 +1282,7 @@ class _Classifier:
                 if data and not idx:
                     return None
                 write_idx |= idx
-        if wshape.cond & mems:
+        if (wshape.cond | wshape.local) & mems:
             return None
         wregs = self._index_registers(write_idx, launch)
         rregs = self._index_registers(read_idx, capture)

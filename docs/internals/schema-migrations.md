@@ -2098,6 +2098,10 @@ one of them hides in another block. No attr, table, column, metadata key or IR e
 `update` rebuilds a database another version of the tool wrote (#526); until then these crossings
 are missing.
 
+A clocked process gets the optional PROCESS attr `local_reads`, what its own variables are made of,
+and the `op` of an entry in `assigns` is `logic` where such a variable is a run-time index. A
+database without them keeps the verdicts of before.
+
 ### Overrides that differ per branch need no bump (#760)
 
 #760 lists crossings again that #539 dropped, so the stored `clock_domains` payload may have more

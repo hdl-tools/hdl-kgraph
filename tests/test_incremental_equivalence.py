@@ -16188,6 +16188,34 @@ def test_incremental_matches_full_process_variables(
     assert updated == _tables(tmp_path)
 
 
+@pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
+def test_incremental_matches_full_process_variable_index(tmp_path: Path, back: bool) -> None:
+    """#767: the index in a variable of the process turns from a constant into a net."""
+
+    def kind() -> str | None:
+        (row,) = json.loads(_clock_summary(tmp_path) or "{}")["cdc_suspects"]
+        return (row["synchronizer"] or {}).get("kind")
+
+    text = (
+        "module top(input logic ca, cb, input logic [3:0] d, output logic q);\n"
+        "  logic [3:0] a; logic s;\n  always_ff @(posedge ca) a <= d;\n"
+        "  always_ff @(posedge cb) begin\n    automatic int g; g = 2; s <= a[g]; q <= s;\n"
+        "  end\nendmodule\n"
+    )
+    texts = [(text, "multi_bit_n_flop"), (text.replace("g = 2;", "g = d[1:0];"), None)]
+    if back:
+        texts.reverse()
+    (tmp_path / "top.sv").write_text(texts[0][0])
+    run_build(tmp_path)
+    assert kind() == texts[0][1]
+    (tmp_path / "top.sv").write_text(texts[1][0])
+    _update(tmp_path)
+    updated = _tables(tmp_path)
+    assert kind() == texts[1][1]
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
 @pytest.mark.parametrize("back", [False, True])
 def test_incremental_matches_full_generate_stages(tmp_path: Path, back: bool) -> None:
     """A stage in a generate loop follows an edit of its index (#749)."""
