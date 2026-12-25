@@ -419,6 +419,21 @@ class Declarations:
         below = self._dimensions(inner.attrs, inner, depth + 1)
         return None if below is None else dims + below
 
+    def is_fixed(self, decl: Decl) -> bool:
+        """Whether the graph holds what every compile reads of the type of *decl*: no
+        `ifdef branch and no macro with another text gives it another width (#664)."""
+        for _ in range(_MAX_DEPTH):
+            if decl.attrs.get("cut"):
+                return False
+            found = bit_dimensions(
+                str(decl.attrs.get("type_text") or ""), str(decl.attrs.get("unpacked_dims") or "")
+            )
+            inner = self._typedef(found[1], decl) if found is not None and found[1] else None
+            if inner is None:
+                return True
+            decl = inner
+        return False
+
     def _typedef(self, named: str, user: Decl, kind: NodeKind = NodeKind.TYPEDEF) -> Decl | None:
         """The one typedef (or type of another *kind*) the type *named* of *user* can
         be: no other type, class or type parameter of the design has the name, and it is

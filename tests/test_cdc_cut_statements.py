@@ -7,6 +7,7 @@ A copy of a vector is followed bit by bit, but only where the text says which bi
 
 from __future__ import annotations
 
+import itertools
 import json
 import re
 from pathlib import Path
@@ -291,6 +292,65 @@ def test_update_sees_another_text_in_an_earlier_file(tmp_path: Path) -> None:
         assert _rows(tmp_path, text) == rows
         counts.append(len(rows))
     assert counts == [2, 4, 2, 4]
+
+
+@pytest.mark.parametrize("own_text", ["`define IDX 0\n", _if("`define IDX 0", name="Y")])
+def test_a_macro_that_the_file_sets_itself_is_certain(tmp_path: Path, own_text: str) -> None:
+    """Whatever an earlier file says, ``own.sv`` reads the ``IDX`` that it sets, and is not
+    parsed again. ``top.sv``, behind it, sets none."""
+    earlier = ["", "`define IDX 0\n", _if("`define IDX 1", "`define IDX 0"), _if("`define IDX 1")]
+    text = f"{_UNITS}{_VECTORS}assign w = {{x[`IDX], x[1-`IDX]}};{_READS}endmodule\n"
+    own = re.sub(r"\b(low|high|pick|copy|top)\b", r"own_\1", text)
+    (tmp_path / "b_own.sv").write_text(f"`undef IDX\n{own_text}{own}")
+
+    (tmp_path / "top.sv").write_text(text)
+
+    def state() -> tuple[list[tuple[str, str]], list[str]]:
+        graph, _, _ = SqliteStore(default_db_path(tmp_path)).load()
+        cut = sorted(name for name, node in graph.nodes(data=True) if node["attrs"].get("cut"))
+        rows = [(r["driver_id"], r["reader_id"]) for r in _payload(tmp_path)["cdc_suspects"]]
+        return sorted(rows), cut
+
+    for before, after in itertools.permutations(earlier, 2):
+        (tmp_path / "a_defs.sv").write_text(before)
+        run_build(tmp_path)
+        (tmp_path / "a_defs.sv").write_text(after)
+        assert "b_own.sv" not in run_update(tmp_path).reparsed
+        updated = state()
+        run_build(tmp_path)
+        assert updated == state()
+        assert not any("own_" in name for name in updated[1])
+
+
+@pytest.mark.parametrize("typed", [False, True])
+def test_a_macro_gives_the_range_of_a_vector_on_a_port(tmp_path: Path, typed: bool) -> None:
+    """``y[1]`` is the right one of two bits or the middle one of three, so another bit of
+    the port."""
+    texts = _if("`define N 2", "`define N 1")
+    decl = "typedef logic [0:`N] t;\n  t y;" if typed else "logic [0:`N] y;"
+    text = (
+        f"{texts}module two(input logic cb, input logic [1:0] w, output logic q, r);{_READS}"
+        "endmodule\nmodule top(input logic ca, cb, cc, d, output logic q, r);\n"
+        f"  {decl}\n  always_ff @(posedge ca) y[0] <= d;\n"
+        "  always_ff @(posedge cc) y[1] <= d;\n  two u(.cb(cb), .w(y), .q(q), .r(r));\nendmodule\n"
+    )
+    found = {(clock, line[-1]) for clock, line in _build(tmp_path, text)}
+    assert found >= {("cc", "q"), ("ca", "r"), ("cc", "r")}
+
+
+def test_a_port_behind_a_parameter_with_two_values_is_certain(tmp_path: Path) -> None:
+    """Only the parameter has another value per branch, not the port on the line of its ``)``."""
+    text = (
+        f"module mid #({_if('parameter K = 1', 'parameter K = 0')})(input logic a, b, cb,\n"
+        f"  output logic q, r);\n  logic [1:0] w;\n  assign w = {{a, b}};{_READS}endmodule\n"
+        "module top(input logic ca, cb, cc, d, output logic q, r);\n  logic a, b;\n"
+        "  always_ff @(posedge ca) a <= d;\n  always_ff @(posedge cc) b <= d;\n"
+        "  mid u (.a(a), .b(b), .cb(cb), .q(q), .r(r));\nendmodule\n"
+    )
+    assert {(clock, line[-1]) for clock, line in _build(tmp_path, text)} == {
+        ("cc", "q"),
+        ("ca", "r"),
+    }
 
 
 def test_a_macro_of_a_dropped_branch(tmp_path: Path) -> None:
