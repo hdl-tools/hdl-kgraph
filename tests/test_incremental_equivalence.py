@@ -26,9 +26,10 @@ import pytest
 
 from hdl_kgraph import pipeline
 from hdl_kgraph.config import BuildOptions
-from hdl_kgraph.graph import bounded_link, builder
+from hdl_kgraph.graph import bounded_link, builder, power
+from hdl_kgraph.graph.summary import power_summary
 from hdl_kgraph.incremental import ChangeSet
-from hdl_kgraph.parser import systemverilog
+from hdl_kgraph.parser import systemverilog, tcl
 from hdl_kgraph.parser.preprocessor import PreprocessedFile, Preprocessor
 from hdl_kgraph.parser.systemverilog import SystemVerilogParser
 from hdl_kgraph.pipeline import (
@@ -586,6 +587,31 @@ _FLOW_EDITS: list[tuple[str, Callable[[Path], None]]] = [
     ("cocotb_retarget_signal", _flow_edit_cocotb),
     ("add_xdc_clock", _flow_add_sdc),
 ]
+
+
+def test_the_strategies_of_a_power_domain_read_the_same(flow_project: Path) -> None:
+    """#592: the text of the report is the same after a build, an update and a reload."""
+    options = "-applies_to outputs -isolation_signal en -clamp_value 0 -location parent"
+    with (flow_project / "power.upf").open("a") as upf:
+        upf.write(f"set_isolation iso -domain PD_C {options}\n")
+        upf.write("set_retention ret -domain PD_C -retention_supply_set ss\n")
+    run_build(flow_project)
+    _flow_touch_counter(flow_project)
+    _assert_incremental_matches_full(flow_project, "UPF strategies")
+    store = SqliteStore(default_db_path(flow_project))
+    stored = store.load_summary("power_domains")
+    assert stored is not None
+    assert json.dumps(power_summary(_graph(flow_project))) == stored
+    isolation, retention = json.loads(stored)["domains"][0]["strategies"]
+    assert list(isolation) == [
+        "kind", "name", "applies_to", "isolation_signal", "clamp_value", "location",
+    ]  # fmt: skip
+    assert list(retention) == ["kind", "name", "retention_supply_set"]
+
+
+def test_every_option_of_a_strategy_has_a_place() -> None:
+    options = {option.lstrip("-") for option in tcl._UPF_STRATEGY_OPTIONS}
+    assert set(power.STRATEGY_KEYS) == {"kind", "name"} | options
 
 
 def _update_report(root: Path):
