@@ -375,8 +375,8 @@ _TAKE = "always_ff @(posedge cb) o[0] <= "
 def test_a_second_read_by_a_hierarchical_name(tmp_path: Path, text: str) -> None:
     kinds = _build(tmp_path, text)
     assert _MANY in kinds
-    # The bit on the port of `kid` is a crossing of its own (#571), as with a net.
-    assert (_ONE in kinds) == ("input clk, input q, output" in text)
+    # The bit on the port of `kid` is a crossing of its own (#571), of the same bus (#570).
+    assert _ONE not in kinds
 
 
 _BUS = "interface bus_if(input ca, cb, input [7:0] d); {}\n{} endinterface\n"

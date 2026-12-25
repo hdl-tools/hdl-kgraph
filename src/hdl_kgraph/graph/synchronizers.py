@@ -46,7 +46,9 @@ CLOCKED_BY / READS / DRIVES edges the chain rests on):
   (#509), a parametric width, a non-scalar type) into an n-flop with no gray
   evidence. One constant bit of the net (``assign w = q[1];``) is an n-flop
   where no other bit of it reaches the capture clock (#548,
-  :mod:`hdl_kgraph.graph.elements`). Each bit is synchronized, but the bits
+  :mod:`hdl_kgraph.graph.elements`). The same holds where each bit goes through
+  a synchronizer module of one bit of its own (#570,
+  :mod:`hdl_kgraph.graph.bus_bits`). Each bit is synchronized, but the bits
   can resolve in different cycles, so this counts as **unsynchronized**
   (:func:`is_unsynchronized`).
 
@@ -110,9 +112,8 @@ is. A cone through a process without facts is left as the bridge reported it.
 
 Not recognized: pulse/toggle synchronizers as such (their single-bit leg is an
 ordinary ``n_flop``), a FIFO memory whose pointers are not both recognized as
-``gray`` (binary pointers, a pointer synchronized bit by bit through
-per-bit connections the alias view does not merge), and the clock edge (a
-negedge/posedge pair of one clock is one domain here).
+``gray`` (binary pointers), and the clock edge (a negedge/posedge pair of one
+clock is one domain here).
 """
 
 from __future__ import annotations
@@ -125,6 +126,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
+from hdl_kgraph.graph.bus_bits import BusBits
 from hdl_kgraph.graph.elements import ElementReads
 
 if TYPE_CHECKING:
@@ -564,8 +566,11 @@ class _Classifier:
         elements: ElementReads | None = None,
         joined: frozenset[Question] = frozenset(),
         bits: BitReach | None = None,
+        buses: BusBits | None = None,
     ) -> None:
         self._ix = index
+        #: Tells a bus through one synchronizer per bit from one bit (#570).
+        self._buses = buses
         #: Tells the readers of one bit of a net from those of another (#685).
         self._bits = bits
         self._elements = elements
@@ -1596,7 +1601,7 @@ class _Classifier:
         before, self.asked = self.asked, None if self.asked is None else set()
         stages, status, conf = self.stage(sig, proc, capture, 0, 0)
         ends = sorted(self._short)
-        sync = self._classify(sig, driver, proc, capture, stages, status, conf, cconf)
+        sync = self._classify(sig, driver, launch, proc, capture, stages, status, conf, cconf)
         if before is not None and self.asked is not None and not self._joined:
             if (
                 status != "ok"
@@ -1613,7 +1618,7 @@ class _Classifier:
         if sync is None or is_unsynchronized(sync):
             return sync
         if self.mixes():
-            return self._strictest(sync, sig, launch, capture)
+            return self._strictest(sync, sig, launch, proc, capture)
         if self._lookers:
             return dataclasses.replace(sync, read_by=tuple(sorted(self._lookers)))
         return sync
@@ -1628,7 +1633,7 @@ class _Classifier:
         return bool(self._joined) and not self._joined.isdisjoint(self.asked or ())
 
     def _strictest(
-        self, sync: Synchronizer, sig: str, launch: str, capture: str
+        self, sync: Synchronizer, sig: str, launch: str, proc: str, capture: str
     ) -> Synchronizer | None:
         """*sync* where every instance has one; else what the worst of them has:
         logic in front, no further stage behind, or a bus."""
@@ -1659,6 +1664,11 @@ class _Classifier:
         if part_wide or any(
             self.gray(net, driver) is None and not self._one_bit(net, capture)
             for net, driver in wide
+        ):
+            return dataclasses.replace(sync, kind="multi_bit_n_flop")
+        if self._buses is not None and any(
+            self._is_bus(net, launch, capture) and self.gray(net, driver) is None
+            for net, driver in sorted(self._buses.registers(proc, sig, launch))
         ):
             return dataclasses.replace(sync, kind="multi_bit_n_flop")
         return sync
@@ -1746,6 +1756,7 @@ class _Classifier:
         self,
         sig: str,
         driver: str,
+        launch: str,
         proc: str,
         capture: str,
         stages: int,
@@ -1768,7 +1779,7 @@ class _Classifier:
         narrowed = self._through if self._inverting else self._linked
         net = self._facts.net(self._base(sig if narrowed else src))
         sig = src
-        wide = net is None or net.wide
+        wide = net is None or net.wide or (narrowed and self._is_bus(src, launch, capture))
         if status == "ok":
             if not wide:
                 return Synchronizer("n_flop", stages, conf, "structure")
@@ -1802,6 +1813,19 @@ class _Classifier:
             kind = "multi_bit_n_flop"
         return Synchronizer(kind, None, min(cconf, SYNC_HINT_CAP), hint)
 
+    def _is_bus(self, register: str, launch: str, capture: str) -> bool:
+        """Whether *register* is wide, and other bits of it than those behind one
+        select link cross into *capture* too, each through its own (#570)."""
+        if self._buses is None:
+            return False
+        nets = (
+            n for p in self._drivers(register) for r, _c, n in self._ix.drives[p] if r == register
+        )
+        facts = [self._facts.net(self._base(net)) for net in nets]
+        return any(f is None or f.wide for f in facts) and self._buses.several(
+            register, launch, capture
+        )
+
     def _one_bit(self, register: str, capture: str) -> bool:
         """Whether all of the wide *register* that crosses into *capture* is
         one constant element of one bit (#548). Not through a select link: a
@@ -1812,6 +1836,8 @@ class _Classifier:
         return self._elements.one_bit(register, capture, self._element)
 
     def _element(self, proc: str, net: str) -> tuple[str, ...] | None:
+        if proc in getattr(self._ix, "links", {}):
+            return None if self._bits is None else self._bits.link_element(proc)
         facts, held = self._proc_facts(proc), self._facts.net(net)
         return None if facts is None or held is None else facts.elements.get(held.name)
 
@@ -1934,7 +1960,8 @@ def classify_with_reasons(
     is the strictest of any instance. *bits* tells the readers of the bits of a
     vector apart (#685)."""
     crossings = list(crossings)
-    classifier = _Classifier(index, facts, base_id, elements, joined, bits)
+    buses = None if bits is None else BusBits(crossings, bits)
+    classifier = _Classifier(index, facts, base_id, elements, joined, bits, buses)
 
     def one_use(found: Callable[[], Synchronizer | None]) -> Synchronizer | None:
         """A verdict on how data is qualified, of one instance."""

@@ -1291,6 +1291,38 @@ def test_incremental_matches_full_async_fifo(
     assert {(e.get("synchronizer") or {}).get("kind") for e in data} - {None} == kinds
 
 
+# -- #570: a bus through one synchronizer module per bit, on update -------------
+
+_SECOND_BIT = "sync1 u1 (.clk(cb), .d(q[1]), .q(r[1]));"
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "kind"),
+    [
+        ("", _SECOND_BIT, "multi_bit_n_flop"),
+        (_SECOND_BIT, "", "n_flop"),
+        (_SECOND_BIT, _SECOND_BIT.replace("q[1]", "q[0]"), "n_flop"),
+        ("", _SECOND_BIT.replace("cb", "ca"), "n_flop"),
+    ],
+    ids=["added", "removed", "same-bit", "other-clock"],
+)
+def test_incremental_matches_full_bit_synchronizers(
+    tmp_path: Path, fixtures_dir: Path, before: str, after: str, kind: str
+) -> None:
+    shutil.copy(fixtures_dir / "cdc_bit_synchronizers" / "cells.sv", tmp_path)
+    top = (
+        "module top (input logic ca, cb, input logic [3:0] d, output logic [3:0] r);\n"
+        "  logic [3:0] q;\n  always_ff @(posedge ca) q <= d;\n"
+        "  sync1 u0 (.clk(cb), .d(q[0]), .q(r[0]));\n  {}\nendmodule\n"
+    )
+    (tmp_path / "top.sv").write_text(top.format(before))
+    run_build(tmp_path)
+    (tmp_path / "top.sv").write_text(top.format(after))
+    _assert_incremental_matches_full(tmp_path, "bit synchronizers")
+    entries = json.loads(_clock_summary(tmp_path) or "{}")["cdc_suspects"]
+    assert {(e["synchronizer"] or {}).get("kind") for e in entries} == {kind}
+
+
 # -- #224: bit/part-select actuals as directed links, on update ----------------
 
 
