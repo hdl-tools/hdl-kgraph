@@ -4158,12 +4158,14 @@ Per task, median of 4 repetitions:
   nested, list the same crossings as the same design with ports or nets of one module in
   place of the variables, and call the same ones synchronized.
 
-  **Macros that not every compile has (#755).** Base 7e987a2, on the whole repository of the design: every
-  summary is the same with and without `SYNTHESIS`; the design has no such macro. TIMES
-  Of the 1062 crossings that the real compiles of 500 random designs with such macros have, all are
-  listed; before, 117 were not. 384 rows stand for no compile (276 before): 310 for two conditions that the
-  `` `define `` directives keep apart, 67 for the branches of one macro in two modules, 7 for others.
-  20 000 random texts keep all code that a compile reads; before, 51 of 1500 did not.
+  **Macros that not every compile has (#755).** Base 7f3b2ec (#737, #664 and the changes joined with them), on
+  the whole repository of the design: every summary, node and edge is the same with and without `SYNTHESIS`,
+  as the design has no such macro. A build takes 55.1 to 65.1 and 53.9 to 57.7 s of CPU time (55.8 to 64.6 and
+  54.6 s before; 2 runs side by side on a busy machine).
+  Of the 1,276 crossings that the real compiles of 600 random designs with such macros have, all are
+  listed; before, 145 were not. 457 rows stand for no compile (327 before): 363 for two conditions that the
+  `` `define `` directives keep apart, 83 for the branches of one macro in two modules, 11 for those of one in
+  one module. 30,000 random texts keep all code that a compile reads; before, 202 of 6,000 did not.
 
   **Copies of vectors bit by bit (#664).** Base 5b593a4 (#723, #586 and the changes joined with them), on the
   whole repository of the design: the clock summary is the same with and without `SYNTHESIS`, with its

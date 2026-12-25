@@ -237,6 +237,25 @@ def test_the_crossing_of_the_other_compile_is_listed(
         assert _build(tmp_path / "x", files, defines={"X": None}) == [("a", "ca", "cb", 1.0)]
 
 
+def test_a_default_behind_it_is_another_text(tmp_path: Path) -> None:
+    """The compile with X reads the default, so the select may take either bit (#664)."""
+    top = (
+        "module top(input logic ca, cb, a, b, output logic q);\n  logic [1:0] v;\n"
+        "  always_ff @(posedge ca) v[0] <= a;\n  always_ff @(posedge cb) v[1] <= b;\n"
+        "  always_ff @(posedge cb) q <= v[`IDX];\nendmodule\n"
+    )
+    default = "`ifndef IDX\n`define IDX 0\n`endif\n"
+    files = {"a.sv": "`ifndef X\n`define IDX 1\n`endif\n", "b.sv": default, "top.sv": top}
+    both, always = tmp_path / "both", tmp_path / "always"
+    assert _build(both, files) == [("v", "ca", "cb", 1.0)]
+    assert _build(tmp_path / "x", files, defines={"X": None}) == [("v", "ca", "cb", 1.0)]
+    files["a.sv"] = "`define IDX 1\n"
+    assert _build(always, files) == []
+    (both / "a.sv").write_text(files["a.sv"])
+    run_update(both)
+    assert _rows(both) == []
+
+
 _PAIR = """`ifdef Y
   always_ff @(posedge ca) a <= d;
 `else
