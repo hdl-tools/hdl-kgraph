@@ -4179,6 +4179,13 @@ Per task, median of 4 repetitions:
   RDC counts are the same. The build with `SYNTHESIS` takes 25.0 to 30.0 s of CPU time (26.9 to 34.9 s before; 3 alternating runs on a busy
   machine). 1500 loops of eight one-bit synchronizers take 12.0 s (18.2 s before).
 
+  **Calls into an interface or a module (#721).** Base: the change for bound instances. The rows of the
+  clock summary are the same with and without `SYNTHESIS`, and there is no new warning; the SoC has
+  no interface. 1,081 small random designs whose modules use an interface by its tasks, functions and
+  clocking block, half of them with the interface in a file of its own, list the 1,749 crossings
+  that an elaboration of their own expects, none missing. One row is too many: the data nets of two
+  instances of a module are one net there, as in the base.
+
   **Bound instances (#578).** Base: the change for like-named declarations. The SoC has no `bind`; the
   clock summary and the RDC entries are the same in the four runs, and there is no new warning. 2,744
   small random designs with 9,253 instances moved out of their modules into `bind` directives (by

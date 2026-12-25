@@ -24,7 +24,7 @@ element is not told from the others: ``g[1].p.q`` is ``p.q`` of every ``g``.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -39,6 +39,7 @@ from hdl_kgraph.names import (
     hier_steps,
     vhdl_name,
 )
+from hdl_kgraph.parser.package_tasks import CALLED_KINDS
 from hdl_kgraph.schema import (
     CONFIDENCE_AMBIGUOUS,
     CONFIDENCE_RESOLVED,
@@ -52,11 +53,20 @@ if TYPE_CHECKING:
     from hdl_kgraph.graph.builder import _Linker
 
 _NETS = (NodeKind.SIGNAL, NodeKind.PORT)
+#: What gives nets of a unit another name.
+_VIEWS = (NodeKind.MODPORT, NodeKind.CLOCKING_BLOCK)
 _UNITS = (NodeKind.MODULE, NodeKind.PROGRAM, NodeKind.INTERFACE, NodeKind.ENTITY)
 #: How many units a name is followed up through.
 MAX_UP = 64
 #: How many names a warning lists.
 MAX_LISTED = 3
+
+
+_NO_NET = "no such net in the design"
+_FAR_CALL = (
+    "a call, or a wait for a clocking block, through several instances, upwards or through "
+    "a port of type `interface` is not followed"
+)
 
 
 class NamesElsewhere(Exception):
@@ -129,6 +139,12 @@ class HierNames:
         #: The names of the units looked into for the name at hand.
         self._through: set[str] = set()
         self._lost: dict[str, set[str]] = defaultdict(set)
+        #: Design unit that the build does not have -> what names it, and that unit (#721).
+        self._absent: dict[str, set[tuple[str, str]]] = defaultdict(set)
+        self._lost_calls: dict[str, set[str]] = defaultdict(set)
+        #: The subroutines of design units that use a net of theirs, and the clocking
+        #: blocks, by name.
+        self._subroutines: set[str] | None = None
         #: The nets that stand for one of an interface port: they are as good as ports.
         self._ported: set[str] = set()
 
@@ -207,6 +223,10 @@ class HierNames:
                 hits.nets.append(_Found(net))
             hits.constant = hits.constant or constant
         elif child.kind in _NETS:
+            if rest and child.kind is NodeKind.PORT and (bus := self._absent_bus(child)):
+                unit = self._linker._enclosing_unit_id(child.id)
+                assert unit is not None
+                self._absent[bus].add((hier_name(steps), unit))
             hits.nets.append(_Found(child.id, "", bool(rest)))
         elif child.kind is NodeKind.INSTANCE and rest:
             for target in self._targets.get(child.id, ()):
@@ -221,6 +241,13 @@ class HierNames:
                         hits.nets.append(_Found(net, child.id, part))
                     elif self._constant(target, behind):
                         hits.constant = True
+        elif rest and child.kind is NodeKind.CLOCKING_BLOCK:
+            unit = self._linker._enclosing_unit_id(child.id)
+            assert unit is not None
+            for behind, part in self._behind(unit, steps):
+                net = self._net(unit, behind, [], ())
+                if net is not None:
+                    hits.nets.append(_Found(net, "", part))
         elif rest:
             hits.stray = True
         else:  # ``.b(bus.m)``, ``.b(g.bus)``: the modport or the instance itself, too
@@ -229,18 +256,20 @@ class HierNames:
     def _behind(
         self, unit: str, steps: Sequence[HierStep]
     ) -> list[tuple[Sequence[HierStep], bool]]:
-        """*steps* in *unit* without the modport of an interface (``m.q``), and whether
-        only a part of what they name is meant: ``.x(q[3:0])`` of a modport gives its
-        nets another name."""
-        if self._node(unit).kind is not NodeKind.INTERFACE or len(steps) < 2:
+        """*steps* in *unit* without the modport of an interface (``m.q``) or a clocking
+        block (``cb.q``, #721), and whether only a part of what they name is meant:
+        ``.x(q[3:0])`` of a modport gives its nets another name."""
+        if len(steps) < 2:
             return [(steps, False)]
-        views = [v for v in self._children(unit, steps[0].name) if v.kind is NodeKind.MODPORT]
+        views = [v for v in self._children(unit, steps[0].name) if v.kind in _VIEWS]
         if not views:
             return [(steps, False)]
         for port in (p for view in views for p in view.attrs.get("ports") or ()):
             if port["name"] == steps[1].name and "nets" in port:
                 part = bool(port.get("part"))
                 return [([*hier_steps(net), *steps[2:]], part) for net in port["nets"]]
+        if all(view.kind is NodeKind.MODPORT for view in views):
+            return self._behind(unit, steps[1:])  # ``m.cb.q``
         return [(steps[1:], False)]
 
     # -- interface ports -------------------------------------------------------------
@@ -257,6 +286,53 @@ class HierNames:
             return False
         base = str(node.attrs.get("type_text") or "").partition(".")[0].strip()
         return base == "interface" or bool(self._interfaces(node))
+
+    def _absent_bus(self, port: Node, seen: frozenset[str] = frozenset()) -> str:
+        """The interface that the port *port* is of if the build does not have it: an
+        instance is connected to it. ``""`` for a port of another type (#721)."""
+        base = str(port.attrs.get("type_text") or "").partition(".")[0].strip()
+        unit = self._linker._enclosing_unit_id(port.id)
+        if not base or port.language is Language.VHDL or unit is None or port.id in seen:
+            return ""
+        for inst in self._instances.get(unit, ()):
+            parent = self._linker._enclosing_unit_id(inst)
+            for actual in self._actuals(inst, port) if parent is not None else ():
+                assert parent is not None
+                for child in self._children(parent, actual[-1].name):
+                    if child.kind is NodeKind.INSTANCE or (
+                        child.kind is NodeKind.PORT and self._absent_bus(child, seen | {port.id})
+                    ):
+                        return base
+        return ""
+
+    def calls(self, unit: str, calls: Mapping[str, Sequence[str]]) -> None:
+        """Note which of the *calls* (``x.u.f()``) and events (``x.u.cb``) through a path in
+        *unit* are not followed (#721)."""
+        for name, owners in calls.items():
+            absent = [
+                owner
+                for owner in owners
+                if not any(self._linker.definitions.get((kind, owner)) for kind in _UNITS)
+            ]
+            for owner in absent:
+                self._absent[owner].add((name, unit))
+            if owners:
+                continue
+            if self._subroutines is None:
+                self._subroutines = {
+                    node.name
+                    for node in self._linker.node_obj.values()
+                    if node.kind in CALLED_KINDS and node.attrs.get("of_unit")
+                }
+            first, *_, last = hier_steps(name.removesuffix("()"))
+            if last.name in self._subroutines and (
+                any(self._linker.definitions.get((kind, first.name)) for kind in _UNITS)
+                or any(
+                    c.kind in (NodeKind.INSTANCE, NodeKind.PORT)
+                    for c in self._children(unit, first.name)
+                )
+            ):
+                self._lost_calls[unit].add(name)
 
     def _through_port(self, port: Node, path: Sequence[HierStep]) -> tuple[str | None, bool]:
         """The net *path*, ``b.q``, of the unit of the interface port *port*: ``bus.q`` for
@@ -311,7 +387,7 @@ class HierNames:
         units = self._interfaces(port)
         steps = [HierStep(view), *rest] if view and rest[0].name != view else list(rest)
         for target in units:
-            for behind, _part in self._behind(target, steps):
+            for behind, part in self._behind(target, steps):
                 net = self._net(target, behind, [], ())
                 if net is None:
                     if self._constant(target, behind):
@@ -319,12 +395,14 @@ class HierNames:
                     continue
                 if joined:
                     return None, False  # connected to something that is not known
-                own = self._make(unit, name, ())
+                own = self._make(unit, hier_name([HierStep(port.name), *behind]), ())
                 held = self._node(net).attrs
                 self._graph.nodes[own]["attrs"].update(
                     {k: held[k] for k in ("type_text", "unpacked_dims") if k in held}
                 )
-                return own, False
+                if (named := self._make(unit, name, ())) != own:  # ``b.m.q``, ``b.cb.q``
+                    self._tie(named, _Found(own, "", part), down=False, several=False)
+                return named, False
         if units or joined:
             return None, False
         own = self._make(unit, name, ())  # ``interface b`` of a top level
@@ -601,14 +679,24 @@ class HierNames:
         for net in self._made:
             self._mark(net)
         out = []
-        for unit, names in sorted(self._lost.items()):
-            node = self._node(unit)
-            listed = ", ".join(f"`{_said(name)}`" for name in sorted(names)[:MAX_LISTED])
-            more = len(names) - MAX_LISTED
+        for what, lost in (
+            (_NO_NET, self._lost),
+            (_FAR_CALL, self._lost_calls),
+        ):
+            for unit, names in sorted(lost.items()):
+                node = self._node(unit)
+                listed = ", ".join(f"`{_said(name)}`" for name in sorted(names)[:MAX_LISTED])
+                more = len(names) - MAX_LISTED
+                out.append(
+                    f"{node.file}: {listed}{f' and {more} more' if more > 0 else ''} in "
+                    f"`{node.name}`: {what}; a crossing through "
+                    f"{'it' if len(names) == 1 else 'them'} is not listed"
+                )
+        for owner, uses in sorted(self._absent.items()):
+            name, unit = min(uses)
             out.append(
-                f"{node.file}: {listed}{f' and {more} more' if more > 0 else ''} in "
-                f"`{node.name}`: no such net in the design; a crossing through "
-                f"{'it' if len(names) == 1 else 'them'} is not listed"
+                f"`{owner}` (of `{name}` in `{self._node(unit).name}`) is not in the build: a "
+                "crossing through it is not listed"
             )
         return out
 

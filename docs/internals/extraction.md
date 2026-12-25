@@ -42,6 +42,10 @@
   whether it leads into it (`down`) or out of it. `b.q` of an interface port `b` is one, tied
   to `bus.q` for each instance with `.b(bus)` (#572). An external name of VHDL is one, too: before the
   file is parsed, `<<signal .tb.u.q : t>>` becomes the extended identifier `\<<.tb.u.q>>\`
+- **Calls through a path (#721):** in `b.put(x)` and `u.f()` the caller gets edges to `b.d`, the net of the
+  body behind the path, as if it had named it. What a `TASK` or `FUNCTION` of a module or an
+  interface uses of its unit is on its node (`of_unit`, `shared_use`) for callers in other files. A
+  `CLOCKING_BLOCK` has `ports`, as a `MODPORT` has
 - **`bind` (#578):** the instance of the directive is an `INSTANCE` like others, `DECLARE`d by the unit
   it is bound to. Pass 1 stores it without a parent, with a `BINDS` ref (`role: bind`) that has the
   target; `graph/bound_instances.py` finds the unit before the link

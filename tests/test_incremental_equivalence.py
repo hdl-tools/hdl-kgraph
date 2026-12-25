@@ -15449,3 +15449,70 @@ def test_incremental_matches_full_bind(
     assert [n for n, _why in listed] == (["a_q"] if back else rows)
     run_build(tmp_path)
     assert updated == _tables(tmp_path)
+
+
+# -- #721: calls and clocking blocks of an interface --------------------------------------
+
+_CALL_FILES = {
+    "bif.sv": "interface bif(input logic ck); logic d, e;\n"
+    "task put(input logic a); d <= a; endtask\n"
+    "function logic get(); return d; endfunction\n"
+    "clocking cb0 @(posedge ck); input d; endclocking endinterface\n",
+    "leaf.sv": "module leaf(input logic c, d); logic a_q, n_q;\n"
+    "always_ff @(posedge c) a_q <= d;\nfunction logic f(); return a_q; endfunction endmodule\n",
+    "tx.sv": "module tx(bif b, input logic ca, d); always_ff @(posedge ca) b.put(d); endmodule\n",
+    "rx.sv": "module rx(bif b, input logic cb, output logic q, p);\n"
+    "always_ff @(posedge cb) q <= b.get(); always_ff @(posedge cb) p <= b.cb0.d; endmodule\n",
+    "ev.sv": "module ev(bif b, output logic r); always @(b.cb0) r <= b.d; endmodule\n",
+    "top.sv": "module top(input logic ca, cb, d, output logic q, p, r, s); bif i(.ck(cb));\n"
+    "tx t(.b(i), .*); rx y(.b(i), .*); ev z(.b(i), .r); leaf u(.c(ca), .d);\n"
+    "always_ff @(posedge cb) s <= u.f(); endmodule\n",
+}
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["there", "back"])
+@pytest.mark.parametrize(
+    ("file", "old", "new", "rows"),
+    [
+        ("bif.sv", "d <= a", "e <= a", ["a_q"]),
+        ("bif.sv", "return d", "return e", ["a_q", "d", "d"]),
+        ("bif.sv", "input d;", "input d = e;", ["a_q", "d", "d"]),
+        ("bif.sv", "task put(input", "task put(output", ["a_q", "d", "d", "d"]),
+        ("bif.sv", "interface bif", "// moved\n\ninterface bif", ["a_q", "d", "d", "d"]),
+        ("bif.sv", "task put", "task put2", ["a_q"]),
+        ("bif.sv", "clocking cb0", "clocking cb1", ["a_q", "d"]),
+        ("bif.sv", "@(posedge ck)", "@(ck)", ["a_q", "d", "d"]),
+        ("bif.sv", None, None, ["a_q"]),
+        ("ev.sv", "@(b.cb0)", "@(b.d)", ["a_q", "d", "d"]),
+        ("leaf.sv", "return a_q", "return n_q", ["d", "d", "d"]),
+        ("leaf.sv", "return a_q", "return 0", ["d", "d", "d"]),
+        ("leaf.sv", None, None, ["d", "d", "d"]),
+        ("tx.sv", "b.put(d)", "b.d <= d", ["a_q", "d", "d", "d"]),
+        ("rx.sv", "b.get()", "b.d", ["a_q", "d", "d", "d"]),
+        ("rx.sv", "b.cb0.d", "0", ["a_q", "d", "d"]),
+        ("top.sv", "leaf u(.c(ca)", "leaf u(.c(cb)", ["d", "d", "d"]),
+        ("top.sv", "u.f()", "u.v.f()", ["d", "d", "d"]),
+    ],
+)
+def test_incremental_matches_full_interface_calls(
+    tmp_path: Path, file: str, old: str | None, new: str | None, rows: list[str], back: bool
+) -> None:
+    """A call follows an edit of the interface or module that declares the subroutine."""
+    for name, text in _CALL_FILES.items():
+        (tmp_path / name).write_text(text)
+    path, text = tmp_path / file, _CALL_FILES[file]
+    run_build(tmp_path)
+    assert [n for n, _why in _package_crossings(tmp_path)] == ["a_q", "d", "d", "d"]
+    if old is None or new is None:
+        path.unlink()
+    else:
+        assert text.count(old) == 1
+        path.write_text(text.replace(old, new))
+    if back:
+        _update(tmp_path)
+        path.write_text(text)
+    _update(tmp_path)
+    updated, listed = _tables(tmp_path), _package_crossings(tmp_path)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+    assert [n for n, _why in listed] == (["a_q", "d", "d", "d"] if back else rows)

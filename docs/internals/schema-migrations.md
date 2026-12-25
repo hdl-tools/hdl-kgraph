@@ -1776,6 +1776,20 @@ gives every connection of an `` `ifdef `` branch its `branches`, also if no othe
 `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put, and the first `update` after an upgrade is
 a full build anyway (#526).
 
+### Calls into an interface or a module need no bump (#721)
+
+A `TASK` or `FUNCTION` of a design unit that uses nets of the unit gets `of_unit: true` and the attrs
+that one of a package has: `arguments`, `inline_source` and `shared_use`, in which a net of the unit is
+`.d`. In `task_calls` such a subroutine is `@bif.put`; in the `calls` of a `shared_use` the
+path to it stands in front (`u|@leaf.f`). A design unit gets `outer_calls`, the calls through a path
+and the clocking blocks waited for, whose unit its file does not have: the text of each, with the names of the units it may be in, an empty list if
+it is not followed. A `CLOCKING_BLOCK` gets `ports`, as a `MODPORT` has, and `event` with `of_unit`: the
+edges (`[["posedge", "ck"]]`) that `@(b.cb)` in another file waits for. That process has
+`@bif.cb` in its `task_calls`. All of this is added,
+so `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put, and the first `update` after an
+upgrade is a full build anyway (#526). An `update` parses the callers again when
+the subroutine or the block's event changes.
+
 ### Hierarchical names need no bump (#571)
 
 For `u.q` in a unit the link adds a `SIGNAL` without a file, as for `pk::v` (#573): its id is

@@ -2413,9 +2413,19 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     where a unit hands `b` on to one below. `.x(q)` of a modport makes `b.x` the net `q`, and
     `.y(w[2])` a part of `w`, whose synchronizer reads `multi_bit_n_flop`. Two instances of an interface have nets of
     their own; the elements of an array of them are not told apart, so `bus[0]` and `bus[1]` on
-    different clocks can give a row too many. Not followed: a clocking block of the interface
-    (`b.cb.q`), and what its tasks read and write (`b.send(d)`). If the build does not hold the
-    interface, nothing is known of its nets, and there is no warning.
+    different clocks can give a row too many. If the build does not hold the
+    interface, nothing is known of its nets, and the build warns (`` `nob` (of `b.d` in `rx`) is not
+    in the build: a crossing through it is not listed ``).
+  - <a id="interface-calls"></a>**A task or function of an interface or a module (#721)**, called as
+    `b.put(x)` or `b.get()` through a port, or as `i.put(x)` or `u.f()` through an instance, moves the nets
+    that its body names: the caller reads or drives `b.d`. This holds in any file, also where the
+    subroutine calls others, and with or without `import` in the modport. What a function reads is
+    logic, as anywhere; a task that only copies is walked as if its body stood in the process.
+    `b.cb.q` of a clocking block is the net `q`, and `x` of `input x = q;` too. The event of the block is no
+    clock of the process that only uses it, so a crossing counts between the writer and that
+    process. A process that waits for the block itself (`always @(b.cb)`, `@(i.cb)`, `@(cb)`) is on the
+    clock of the block's event. Not followed, with a warning: a call or such a wait through
+    several instances (`x.u.f()`), upwards (`top.f()` in a unit below) or through a port of type `interface`.
   - Not followed: a name through a class or a `virtual interface`. An SDC object names the net of the instance
     (`u/q`), not the name in the code. One bit of a wide register that is read by name
     (`u.w[3]`) counts as the whole register, so its synchronizer reads `multi_bit_n_flop`.

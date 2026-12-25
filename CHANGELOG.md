@@ -473,6 +473,16 @@ the major version, and schema changes ship with a migration.
   of a process. **More crossings are listed.** Arguments, locals and
   constants of that name are no variables. No schema or IR version change.
 
+- **A crossing through a task, a function or a clocking block of an interface is listed (#721).**
+  `b.put(x)` drove nothing, and `b.get()`, `u.f()` of a module instance and `b.cb.d` read
+  nothing, so a crossing through one was hidden without a warning. The caller now reads and drives
+  the nets that the body names, in the same file or another one, through a port, a modport or an
+  instance, also where one subroutine calls another. A process that waits for a clocking block
+  (`always @(b.cb)`) is on the clock of that block; it had none. **More crossings are listed.** A call that is
+  not followed (through several instances, upwards, or through a port of type `interface`) gives a
+  warning, and so does an interface that is not in the build. No schema or IR version change. See
+  [the rules](docs/usage/analyses.md#interface-calls).
+
 - **An instance that a `bind` adds is in the module it is bound to (#578).** `bind top mon u
   (.c(cb), .d(a_q));` left `u` in the scope of the directive, so its connections led nowhere, and a
   crossing into or out of the bound module was hidden without a warning. `u` is now in `top`, as if it
