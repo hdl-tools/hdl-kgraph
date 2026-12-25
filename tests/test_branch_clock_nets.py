@@ -347,6 +347,9 @@ _STUBS = {
     "parameters": f"module lib_icg {_PORTS} parameter W = 2; localparam V = W; endmodule\n",
     "specify": f"module lib_icg {_PORTS} specify (c => g) = 1; endspecify endmodule\n",
     "old ports": "module lib_icg (c, en, g); input c; input en; output g; endmodule\n",
+    "celldefine": f"`celldefine\nmodule lib_icg {_PORTS} endmodule\n`endcelldefine\n",
+    "body in a branch": f"module lib_icg {_PORTS}\n`ifdef SIM\nreg h; always @* if (!c) h = en;\n"
+    "assign g = c & h;\n`endif\nendmodule\n",
     "tied": f"module lib_icg {_PORTS} assign g = 1'b0; endmodule\n",
     "enable": f"module lib_icg {_PORTS} wire n; assign n = ~en; assign g = n; endmodule\n",
 }
