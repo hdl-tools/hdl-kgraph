@@ -260,6 +260,21 @@ def test_the_note_of_other_bits(command: str, notes: list[str] | None, tmp_path:
     assert _notes(payload) == (notes or [])
 
 
+def test_some_bits_of_one_register_and_all_of_another(tmp_path: Path) -> None:
+    """The flop of `w[0]` does not reach `x2`, which the same glob names as a whole."""
+    text = """module top(input logic ca, cb, input logic [3:0] i, output logic x2);
+  logic [3:0] w;
+  always_ff @(posedge ca) w[0] <= i[0];
+  always_ff @(posedge ca) w[2] <= i[2];
+  always_ff @(posedge cb) x2 <= w[2];
+endmodule
+"""
+    for number, names in enumerate(("*2*", "w_reg[2] x2_reg")):
+        command = f"set_false_path -to [get_cells {{{names}}}]"
+        payload = _build(tmp_path / str(number), text, command)
+        assert (payload["cdc_suspects"], _notes(payload)) == ([], [])
+
+
 @pytest.mark.parametrize(
     ("command", "listed", "notes"),
     [

@@ -8005,6 +8005,9 @@ def _pins_fed_through(
 OptionState = tuple[int, list[tuple[str, str]], int, list[tuple[str, str]]]
 
 
+_NO_NETS: Mapping[str, Container[str]] = MappingProxyType({})
+
+
 @dataclass(frozen=True)
 class JointFalsePath:
     """A ``set_false_path`` whose objects span several options and include a
@@ -8093,7 +8096,7 @@ class JointFalsePath:
             state, hits = self._option_state(i, ends)
             if state == NO_MATCH:
                 return None
-            some = {pattern for held, pattern in self.bits if held == role}
+            some = {pattern: nets for (held, pattern), nets in self.bits.items() if held == role}
             out.append(
                 (state, hits, *(self._option_state(i, ends, some) if some else (state, hits)))
             )
@@ -8151,12 +8154,13 @@ class JointFalsePath:
         return best, hits
 
     def _option_state(
-        self, i: int, ends: CrossingEnds, without: Container[str] = ()
+        self, i: int, ends: CrossingEnds, without: Mapping[str, Container[str]] = _NO_NETS
     ) -> tuple[int, list[tuple[str, str]]]:
         """``(state, hits)`` of the *i*-th option for the crossing with *ends*:
         :data:`MATCH` / :data:`UNDECIDED` / :data:`NO_MATCH`, and the ``(role,
-        pattern)`` of its objects that match or may. The objects *without* are
-        left out."""
+        pattern)`` of its objects that match or may. The nets that a pattern in
+        *without* has there are left out: one glob may name some bits of a net and
+        the whole of another (#705)."""
         role, objs = self.options[i]
         insts = self.instances[i] if self.instances else ()
         clock = _clock_end(role, ends)
@@ -8167,7 +8171,9 @@ class JointFalsePath:
         nets = [
             (p, roots)
             for p, roots, is_clock in objs
-            if not is_clock and not (role == "to" and p in skip) and p not in without
+            if not is_clock
+            and not (role == "to" and p in skip)
+            and not any(root in without.get(p, ()) for root in roots)
         ]
         on_net = [(p, r) for p, r in nets if p in self.on_net]
         nets = [(p, r) for p, r in nets if p not in self.on_net]
@@ -8180,7 +8186,11 @@ class JointFalsePath:
         if any(ends.net in roots for _p, roots in on_net):
             best = MATCH
         # The paths that pass a hierarchical pin (#429, #515).
-        passed = [(p, pin) for r, p, pin in self.pin_paths if r == role and p not in without]
+        passed = [
+            (p, pin)
+            for r, p, pin in self.pin_paths
+            if r == role and pin.root not in without.get(p, ())
+        ]
         state_at = self._pins_state(role, passed, ends, nets)
         best = max(best, state_at)
         # An instance stands for the flops under it (#329).

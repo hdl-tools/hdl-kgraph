@@ -24,6 +24,7 @@ from math import prod
 from typing import TYPE_CHECKING, NamedTuple
 
 from hdl_kgraph.graph import clocks
+from hdl_kgraph.names import vhdl_name_matches
 
 if TYPE_CHECKING:
     from hdl_kgraph.graph.shapes import Shapes
@@ -103,16 +104,18 @@ class CellGlob:
         self._pattern = _CELL_INDEX_RE.sub(
             lambda m: "".join(m[0].split()).replace("[", "[[]"), cell
         )
-        self._steps = _glob_steps(self._pattern)
-        #: What stands in every name that fits, as an index has no letter.
-        self._parts = re.findall(r"[A-Za-z](?:[\w$]*[A-Za-z])?", self._literals())
+        self._steps = steps = _glob_steps(self._pattern)
+        #: What has to fit the name before the bits, for the rest to fit those of a vector
+        #: of any width.
+        self._heads = [
+            "".join("[[]" if step == "[" else step for step in steps[:at])
+            for at in range(len(steps) + 1)
+            if any(_may_index(steps, _closure(steps, {at}), *ends) for ends in ("[]", "__"))
+        ]
 
     @property
     def is_glob(self) -> bool:
         return any(len(step) > 1 or step in "*?" for step in self._steps)
-
-    def _literals(self) -> str:
-        return "".join(step if len(step) == 1 and step not in "*?" else " " for step in self._steps)
 
     def fits(self, name: str, vhdl: bool) -> bool:
         """Whether the cell *name* fits."""
@@ -123,41 +126,34 @@ class CellGlob:
         of the register, as its width is not known here."""
         if self.fits(f"{signal}_reg", vhdl):
             return True
-        return not self._whole and self._may_fit_bit(signal, vhdl) and is_vector()
+        return (
+            not self._whole
+            and any(_matches(f"{signal}_reg", head, vhdl) for head in self._heads)
+            and is_vector()
+        )
 
-    def _may_fit_bit(self, signal: str, vhdl: bool) -> bool:
-        name, steps = f"{signal}_reg", self._steps
-        parts = self._parts
-        if vhdl and "\\" not in signal:
-            name, steps = name.lower(), [step.lower() for step in steps]
-            parts = [part.lower() for part in parts]
-        if not all(part in name for part in parts):
-            return False
-        start = _after(steps, _closure(steps, {0}), name)
-        return any(self._may_index(steps, start, *ends) for ends in ("[]", "__"))
 
-    @staticmethod
-    def _may_index(steps: list[str], start: set[int], left: str, right: str) -> bool:
-        """Whether one index or several, each between *left* and *right*, may lead from
-        the places *start* of the glob *steps* to its end."""
-        found: set[int] = set()
-        new = start
-        while new:
-            inside = _after(steps, new, left)
-            digits: set[int] = set()
-            while (
-                more := {
-                    at for digit in "0123456789" for at in _after(steps, inside | digits, digit)
-                }
-                - digits
-            ):
-                digits |= more
-            behind = _after(steps, digits, right)
-            if len(steps) in behind:
-                return True
-            new = behind - found
-            found |= new
-        return False
+def _matches(name: str, pattern: str, vhdl: bool) -> bool:
+    return vhdl_name_matches(name, pattern) if vhdl else fnmatch.fnmatchcase(name, pattern)
+
+
+def _may_index(steps: list[str], places: set[int], left: str, right: str) -> bool:
+    """Whether one index or several, each between *left* and *right*, may lead from
+    *places* in the glob *steps* to its end."""
+    found: set[int] = set()
+    while places:
+        inside = _after(steps, places, left)
+        digits: set[int] = set()
+        while inside:
+            more = {at for digit in "0123456789" for at in _after(steps, inside, digit)}
+            inside = more - digits
+            digits |= more
+        behind = _after(steps, digits, right)
+        if len(steps) in behind:
+            return True
+        places = behind - found
+        found |= places
+    return False
 
 
 def _glob_steps(pattern: str) -> list[str]:
