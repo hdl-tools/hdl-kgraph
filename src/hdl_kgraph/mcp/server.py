@@ -366,7 +366,9 @@ def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
         passes only the operand their value picks. `static_suppressed_count`, present only when
         above 0, counts the crossings NOT listed for that (per instance path,
         like `cdc_suspect_count`); `static_suppressed` names the nets they are
-        on. A flop reading a tied net itself is still listed.
+        on. A flop reading a tied net itself is still listed. `static_derived`, last
+        and present only when non-empty, names the nets that plain copies and
+        inversions hand a tied value on to (#428; `static_derived_count` counts them).
         Reset-domain crossings are a separate view, NOT in
         `cdc_suspect_count`: `rdc_count` (entries), `rdc_flop_count` and
         `rdc_crossings`, present only when some reset launched

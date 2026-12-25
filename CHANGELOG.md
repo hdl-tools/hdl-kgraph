@@ -37,6 +37,14 @@ the major version, and schema changes ship with a migration.
   binding (#480). See [analyses](docs/usage/analyses.md#vhdl-component-bindings). No schema
   or IR version change.
 
+- **A `set_case_analysis` value goes on through plain copies and inversions (#428). More
+  crossings can be hidden.** With `scan_mode` tied, `assign func_mode = ~scan_mode;` left
+  `func_mode` a free select, so the crossing that its mux does not pick stayed listed. The value
+  now goes on through an `assign`, an `always_comb` that assigns the net once and under no
+  condition, `buf` / `not` and buffer or inverter cells, in chains, but through no other logic and
+  no net of more than one bit. The crossings are counted in `static_suppressed_count` (and
+  `rdc_static_suppressed_count`), and `static_derived` names the nets. No schema or IR version change.
+
 - **A Design Compiler bit names a bit of an unpacked array or a named type, and of a net (#589).
   More crossings can be waived.** `get_cells a_q_reg_3_` and `get_pins a_q_reg_3_/Q` named the
   register `a_q` for `logic [3:0] a_q`, but matched no net for `logic a_q [4]` and `t a_q`.
@@ -471,6 +479,16 @@ the major version, and schema changes ship with a migration.
   warning. Such a module is now analysed per instance, as one on two clocks is. Past the limit
   of that analysis (4096 instance paths) the net counts as data: the crossing is listed, with
   rows that may not be real. More crossings can be listed. No schema or IR version change.
+
+- **A `set_case_analysis` or `[cdc] static` tie holds for the instances on the tied net only (#657).**
+  With `bf u1(.i(a)); bf u2(.i(b));`, a tie on `a` hid the crossing of `b` through `u2`, too, and a
+  tie on the select of one multiplexer picked the operand of every other one. Only
+  `static_suppressed_count` told of it. The module is now analysed per instance. A tie on an input pin
+  (`[get_pins v/en]`) no longer ties the net in front of the pin, so another instance on that net
+  keeps its crossings, in the reset-domain report, too. `[cdc] static = ["u1/i"]` now names one
+  instance, as `[get_nets u1/i]` does. Where the instances cannot be told apart (more than 4096
+  paths), the tie does not hold and a warning says so. More crossings can be listed. No schema or
+  IR version change.
 
 - **A module on a clock in one instance and on data in another hides no crossing (#658).** With
   `bf u1(.i(clk), .o(k)); bf u2(.i(a_q & e), .o(v[0]));`, where the instance on data has an
