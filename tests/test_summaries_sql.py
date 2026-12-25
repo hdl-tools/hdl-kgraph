@@ -1481,6 +1481,8 @@ _FIXTURE_SETS = [
     ["vector_bits/apart.sv"],
     ["vector_bits/whole.sv"],
     ["vector_bits/unrecorded.sv"],
+    # #749: synchronizer stages written in place in a generate loop.
+    ["cdc_generate_stages/top.sv"],
 ]
 
 
