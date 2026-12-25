@@ -439,12 +439,17 @@ class GraphQuery:
 
         from hdl_kgraph.storage import summaries
 
-        payload = self._store.load_summary("clock_domains")
-        if payload is not None:
-            return dict(json.loads(payload))
+        held = self._store.load_summary("clock_domains")
         with self._store._connect() as conn:
             self._store._check_version(conn)
-            return summaries.clock_summary_sql(conn)
+            payload = (
+                dict(json.loads(held)) if held is not None else summaries.clock_summary_sql(conn)
+            )
+            unread = summaries.unread_statements(conn)
+        if unread:
+            payload["unread_statement_count"] = len(unread)
+            payload["unread_statements"] = unread[: summaries.MAX_UNREAD_STATEMENTS]
+        return payload
 
     def uvm_topology(self) -> dict[str, Any]:
         """The ``uvm_topology`` payload: the persisted summary when present, else a

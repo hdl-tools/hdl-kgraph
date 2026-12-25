@@ -36,6 +36,22 @@ Both grammars use IEEE-BNF-style node names; the parser dispatch table in
 `src/hdl_kgraph/parser/systemverilog.py` was written against node-type dumps
 from the chosen grammar (`scripts/grammar_bakeoff.py --dump-tree FILE`).
 
+## Upgrade to 0.5.0 (2026-12-25, #775)
+
+The project started on 0.3.1 and now needs `>=0.5.0,<0.6`. 0.5.0 has other trees for
+`q[1][2]` (a `bit_select` for each select), `pk::K` and `(a.f)` (names, no longer the call of a
+method) and `{2{x}}` (the count is a `constant_expression`). The parser reads the shapes of 0.5.0
+only.
+
+0.5.0 rejects some valid code that 0.3.1 reads: `{{v[1], s.b}, c}`, `{{a, pk::K}, c}` and
+`{(a + v[pk::K])}`. `parser/member_lists.py` adds parentheses for the grammar there, as it does
+for `mem[({v[1], s.b})]`, and takes them out of what goes into the graph.
+
+Compared before the upgrade, each with the parentheses added: about 23,000 lists of 50 kinds of
+items and 24,000 random expressions. All valid ones that 0.3.1 reads are read by 0.5.0, without
+a lost fact, and it reads some that 0.3.1 rejects. A validation SoC gives the same graph and the
+same crossings in the same time.
+
 ## Reproducing
 
 ```sh

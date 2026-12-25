@@ -1,11 +1,11 @@
-"""Concatenations with a struct member that the grammar takes for a target (#757).
+"""Concatenations that the grammar takes for a target (#757, #775).
 
-``({v[1], s.b} == 2'b11)`` is a syntax error for ``tree-sitter-systemverilog`` 0.3.1, and
-so are ``({y, s.a, s.b})`` and ``(d ? {v[1], s.b} : 2'b0)``. An expression in parentheses may be
-an assignment, ``({a, b} = x)``. With some lists the grammar settles on that and has no way
-back. The whole statement is lost then, with the crossings over the nets that it writes.
-Parentheses around a member, ``({v[1], (s.b)} == 2'b11)``, mean the same and make the list an
-expression.
+``{{v[1], s.b}, c}`` is a syntax error for ``tree-sitter-systemverilog`` 0.5.0, and so are
+``{{a, pk::K}, c}``, ``{(a + v[pk::K])}`` and ``mem[({v[1], s.b})]``; for 0.3.1 it was
+``({v[1], s.b} == 2'b11)``. An expression may hold an assignment, ``({a, b} = x)``. With some
+lists the grammar settles on that and has no way back. The whole statement is lost then, with
+the crossings over the nets that it writes. Parentheses around a member or the item of a
+package, ``{{v[1], (s.b)}, c}``, mean the same and make the list an expression.
 
 :func:`bracketed` puts them in, for the errors of a text. They are marked, so that
 :func:`unmarked` takes them out of what the walker reads, and stand within a line. As no
@@ -52,6 +52,10 @@ class _Bracket:
     grouping: bool
     #: The members in the lists directly in it.
     members: list[Extent] = field(default_factory=list)
+    #: Those of a list in a list.
+    nested: list[Extent] = field(default_factory=list)
+    #: The package items that start an index in it (``v[pk::K]``).
+    indices: list[Extent] = field(default_factory=list)
 
 
 def unmarked(text: str) -> str:
@@ -83,7 +87,9 @@ def bracketed(
 
 def member_lists(source: bytes) -> list[Lists]:
     """Each ``(`` .. ``)`` of an expression in *source* that has members in the lists
-    directly in it, but for those that are assigned to."""
+    directly in it, but for those that are assigned to, and each ``{`` .. ``}`` that is
+    in none, with the members of the lists in it. Also each outermost bracket that has
+    indices starting with an item of a package in it, with these."""
     text = source.decode("latin-1")  # a character for each byte
     found: list[Lists] = []
     tokens = [m for m in TOKEN_RE.finditer(text) if not m["blank"] and not m["attribute"]]
@@ -97,18 +103,35 @@ def member_lists(source: bytes) -> list[Lists]:
             end = _member(tokens, pairs, at)
             if end:
                 open_[-1].members.append((token.start(), tokens[end - 1].end()))
+        if len(open_) > 1 and before == "[" and _scope(tokens, pairs, at) > at:
+            end = _member(tokens, pairs, at)
+            if end:
+                open_[-1].indices.append((token.start(), tokens[end - 1].end()))
         if at in pairs:
             inside = bool(open_) and open_[-1].grouping
-            grouping = _opens_expression(before) if word == "(" else word == "{" and inside
+            grouping = word in "({" and (word == "{" and inside or _opens_expression(before))
             open_.append(_Bracket(word, token.start(), grouping))
         elif at in closing:
             done = open_.pop()
+            if open_:
+                open_[-1].indices += done.indices
+            elif done.indices:
+                found.append(((done.start, token.end()), done.indices))
             if not done.members:
                 continue
             if done.text == "(":
                 found.append(((done.start, token.end()), done.members))
-            elif open_[-1].text == "{" or not _ASSIGNS_RE.match(text, _next(tokens, at)):
-                open_[-1].members += done.members
+            elif open_ and open_[-1].grouping:
+                if open_[-1].text == "{":
+                    open_[-1].members += done.members
+                    open_[-1].nested += done.members
+                elif not _ASSIGNS_RE.match(text, _next(tokens, at)):
+                    open_[-1].members += done.members
+            elif not _ASSIGNS_RE.match(text, _next(tokens, at)):
+                in_index = bool(open_) and open_[-1].text == "["  # ``mem[{a, s.b}]``
+                members = done.members if in_index else done.nested
+                if members:
+                    found.append(((done.start, token.end()), members))
     return found
 
 
@@ -142,9 +165,10 @@ def _opens_expression(before: str) -> bool:
 
 
 def _member(tokens: Sequence[re.Match[str]], pairs: dict[int, int], at: int) -> int:
-    """The place behind the member (``s.b``, ``t.w[0]``, ``u.f(x)``) that starts at *at*; 0
-    if none does."""
-    end, dots = at, 0
+    """The place behind the member (``s.b``, ``t.w[0]``, ``u.f(x)``) or the item of a package
+    or a class (``pk::K``, ``c#(1)::K``, ``pk::t'(x)``) that starts at *at*; 0 if none does."""
+    end = scope = _scope(tokens, pairs, at)
+    dots = 0
     while end < len(tokens) and _WORD_RE.fullmatch(tokens[end][0]):
         end += 1
         while end in pairs and tokens[end][0] in "[(":
@@ -154,5 +178,24 @@ def _member(tokens: Sequence[re.Match[str]], pairs: dict[int, int], at: int) -> 
         end, dots = end + 1, dots + 1
     else:
         return 0
+    if scope > at and end + 1 in pairs and tokens[end][0] == "'":
+        return pairs[end + 1] + 1
     behind = "".join(token[0] for token in tokens[end : end + 2])
-    return 0 if not dots or behind in ("++", "--", "::") else end
+    return 0 if not dots and scope == at or behind in ("++", "--") or behind[:1] == "#" else end
+
+
+def _scope(tokens: Sequence[re.Match[str]], pairs: dict[int, int], at: int) -> int:
+    """The place behind the last ``::`` of the name at *at* (``pk::c#(1)::``), or *at*."""
+    end = at
+    while end < len(tokens) and _WORD_RE.fullmatch(tokens[end][0]):
+        colons = end + 1
+        if _is(tokens, colons, "#") and colons + 1 in pairs:
+            colons = pairs[colons + 1] + 1
+        if not (_is(tokens, colons, ":") and _is(tokens, colons + 1, ":")):
+            break
+        end = colons + 2
+    return end
+
+
+def _is(tokens: Sequence[re.Match[str]], at: int, text: str) -> bool:
+    return at < len(tokens) and tokens[at][0] == text

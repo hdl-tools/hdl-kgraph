@@ -11,6 +11,21 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **The SystemVerilog grammar is `tree-sitter-systemverilog` 0.5 (#775), up from 0.3.** The members
+  of a struct are told apart in more places: of `(s.b & c)`, `{s.b, c}` and `.i({s.b, c})`, only
+  `s.b` counts as read now, not all of `s`, so a false crossing over another member goes. The count
+  of `{N{x}}` is no longer read as data. A net named by way of its own module (`top.a`) counts as
+  that net in `assign y = top.a;`. The few valid lists that 0.5 rejects and 0.3 did not, such as
+  `{{a, pk::K}, c}`, are read all the same. No schema or IR version change; needs a rebuild, which
+  `update` does.
+- **A statement that the parser cannot read is named where crossings are reported (#774).** Such a
+  statement is dropped, and the crossings over the nets that it writes were missing without a word:
+  `query cdc` said `no CDC suspects found`. Now the build warns `top.sv: a statement with a syntax
+  error is not read, so crossings over these nets may be missing: y (top.sv:8)`, and `query cdc`,
+  `query rdc`, `query clock-domains` and `status --errors` repeat it. The `clock_domains` payload
+  has the texts in `unread_statements` (first 5, `unread_statement_count` files), present only
+  then. SystemVerilog and Verilog only. No schema or IR version change; a database built before
+  gets the warnings with the next `build` or `update`.
 - **A list with a struct member in the parentheses of an expression is no longer a syntax error
   (#757). Crossings that were hidden come back.** `assign y = ({v[1], s.b} == 2'b11);`, `({y, s.a,
   s.b})`, `(d ? {v[1], s.b} : 2'b0)` and the same in an `always` block, a port connection or an
@@ -667,6 +682,10 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A build no longer reads design files from its own `.hdl-kgraph/` directory (#758).** Nor from
+  `.git/`, `.hg/` and `.svn/`. A module in an HDL file there became part of the design, with no
+  warning, and `status` listed hook scripts. A filelist or a `sources` glob that names such a
+  directory still reads it. No schema or IR version change.
 - **A lint waiver with an index no longer waives another instance (#527). Findings that were hidden
   come back.** `name = "top.u1[0]*"` was read as a character class, so it waived `top.u10`, and
   `module = "leaf[0]"` waived `leaf0`. Brackets that hold only a number, a range or `*` (`[0]`, `[10]`,

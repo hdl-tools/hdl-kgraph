@@ -154,7 +154,7 @@ from hdl_kgraph.graph import protocols
 from hdl_kgraph.graph.selects import SOME_BIT, is_part_copy, without_comments
 from hdl_kgraph.ids import decl_node_id, file_node_id, unique_node_id
 from hdl_kgraph.names import HierStep, any_element, hier_name, hier_steps, is_hier_name
-from hdl_kgraph.parser import cut_statements, member_lists
+from hdl_kgraph.parser import cut_statements, dropped_statements, member_lists
 from hdl_kgraph.parser.base import (
     RESET_NAME_RE,
     SCOPED_KINDS,
@@ -169,6 +169,7 @@ from hdl_kgraph.parser.base import (
     validate_grammar,
 )
 from hdl_kgraph.parser.branch_statements import Kind, split_statements
+from hdl_kgraph.parser.dropped_statements import SyntaxErrorAt
 from hdl_kgraph.parser.holds import Declared, UnitCopies, declared_range
 from hdl_kgraph.parser.package_tasks import (
     CALL_PATH_SEP,
@@ -4598,7 +4599,8 @@ class _Walker(_WalkerBase[_Scope]):
         ident = self._child(node, *_IDENTIFIER_TYPES)
         if ident is None:
             return ""
-        root = self._in_package(node, self._text(ident))
+        at = ident if ident.prev_sibling is not None else node  # ``w[pk::K]``: beside it
+        root = self._in_package(at, self._text(ident))
         if root != self._text(ident):
             return root
         behind, whole = node.next_sibling, node.parent
@@ -5546,6 +5548,9 @@ class _Walker(_WalkerBase[_Scope]):
         first = [c for c in whole.children if c.type not in _SCOPE_TYPES][0]
         if first.id != at.id or whole.has_error:
             return ""
+        call = whole.parent  # ``{s.a, b}``: ``s.a`` is the call of a method for the grammar
+        if call is not None and call.type == "method_call" and call.children[0].id == whole.id:
+            whole = call if self._child(call, ".") and self._bare_method(call) else whole
         name = self._root_name(at)
         text = "".join(without_comments(self._text(whole)).split())
         text = text.removeprefix("$root.")
@@ -5677,13 +5682,10 @@ class _Walker(_WalkerBase[_Scope]):
         select = primary.children[-1]
         if [c.id for c in primary.children if c.type not in _SCOPE_TYPES] != [base.id, select.id]:
             return None
-        if select.type != "select" or select.child_count != 1:
-            return None
-        bits = select.children[0]
-        if bits.type != "bit_select":
+        if select.type != "select" or any(c.type != "bit_select" for c in select.children):
             return None
         indices: list[str] = []
-        for child in bits.children:
+        for child in (part for bits in select.children for part in bits.children):
             if child.type in ("[", "]"):
                 continue
             text = "".join(self._text(child).split())
@@ -6190,6 +6192,8 @@ class _Walker(_WalkerBase[_Scope]):
             return False
         ok = True
         for child in node.children:
+            if child.type == "constant_expression":  # how often ``{2{x}}`` repeats it
+                continue
             ok = self._copy_rhs(child, data, index) and ok
         return ok
 
@@ -6217,6 +6221,8 @@ class _Walker(_WalkerBase[_Scope]):
             return None
         worst = "copy"
         for child in node.children:
+            if child.type == "constant_expression":  # how often ``{2{x}}`` repeats it
+                continue
             kind = self._inversion(child)
             if kind is None:
                 return None
@@ -6254,12 +6260,18 @@ class _Walker(_WalkerBase[_Scope]):
 
     def _bare_name(self, node: TSNode) -> str:
         node = self._strip_parens(node)
-        if node.type == "primary" and node.child_count == 1:
-            node = node.children[0]
-        if node.type == "hierarchical_identifier" and (
-            node.child_count == 1 or is_hier_name(self._hier_root(node))
-        ):
-            return self._hier_root(node)
+        if node.type == "primary":
+            named = [c for c in node.children if c.type not in _SCOPE_TYPES]
+            node = named[0] if len(named) == 1 else node
+        if node.type == "hierarchical_identifier":
+            root = self._hier_root(node)
+            whole = without_comments(self._text(node)).strip().removeprefix("$root.")
+            if (
+                node.child_count == 1
+                or is_hier_name(root)
+                or "".join(whole.split()) == f"{self._unit_name}.{root}"  # ``top.a`` in ``top``
+            ):
+                return root
         node = self._sole_call(node)
         if self._child(node, "::") is not None:
             return self._package_item(node)
@@ -7928,6 +7940,11 @@ class SystemVerilogParser:
             protocols.annotate_ir(ir)
             if line_map is not None:
                 cut_statements.mark(ir.nodes, text, line_map)
+            dropped = dropped_statements.warning(
+                ir, _outer_errors(tree.root_node, source), walker._origin_at
+            )
+            if dropped:
+                ir.warnings.append(dropped)
         except Exception as exc:  # defensive: a walker bug must not abort the build
             ir.record_parse_error(f"{relpath}: internal parser error ({exc})")
         if rows is not None:  # the caller knows the lines of its own text
@@ -8081,6 +8098,37 @@ def _error_extents(root: TSNode) -> list[tuple[int, int]]:
             if node.is_error or node.is_missing:
                 found.append((node.start_byte, node.end_byte))
             pending.extend(node.children)
+    return found
+
+
+#: What :mod:`.dropped_statements` looks at around a syntax error.
+_ITEM_TYPES = frozenset(
+    {
+        "always_construct",
+        "continuous_assign",
+        "module_instantiation",
+        "initial_construct",
+        "net_declaration",
+        "data_declaration",
+    }
+)
+
+
+def _outer_errors(root: TSNode, source: bytes) -> list[SyntaxErrorAt]:
+    """The syntax errors that are not in another one, in the order of the text."""
+
+    def read(node: TSNode) -> tuple[int, str]:
+        return node.start_point[0], _decoded(source[node.start_byte : node.end_byte])
+
+    found: list[SyntaxErrorAt] = []
+    pending: list[tuple[TSNode, TSNode | None]] = [(root, None)]
+    while pending:
+        node, item = pending.pop()
+        if node.is_error or node.is_missing:
+            found.append(SyntaxErrorAt(*read(node), *read(item or node)))
+        elif node.has_error:
+            item = node if node.type in _ITEM_TYPES else item
+            pending.extend((child, item) for child in reversed(node.children))
     return found
 
 

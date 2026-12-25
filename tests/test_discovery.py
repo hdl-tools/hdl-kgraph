@@ -6,8 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from hdl_kgraph.discovery import discover, glob_sources
-from hdl_kgraph.schema import Language
+from hdl_kgraph.discovery import SKIPPED_DIRS, discover, glob_sources
+from hdl_kgraph.pipeline import DB_DIRNAME, default_db_path, run_build, run_update
+from hdl_kgraph.schema import Language, NodeKind
+from hdl_kgraph.storage.sqlite_store import SqliteStore
 
 needs_symlinks = pytest.mark.skipif(
     sys.platform == "win32", reason="symlink creation needs privileges on Windows"
@@ -46,6 +48,44 @@ def test_exclude_glob_matches_relative_path(tmp_path: Path) -> None:
     found = by_rel(discover(tmp_path, exclude=("vendor/*",)))
     assert found["rtl/keep.sv"].skipped_reason is None
     assert found["vendor/ip/skip.sv"].skipped_reason == "exclude"
+
+
+def test_directories_of_the_tool_and_of_version_control_hold_no_design(tmp_path: Path) -> None:
+    """At any depth, but not the build root itself, nor a name that only starts so (#758)."""
+    assert DB_DIRNAME in SKIPPED_DIRS
+    for name in (*SKIPPED_DIRS, ".github", ".hdl-kgraph2", "git"):
+        make(tmp_path / name / "keep" / "stray.sv")
+        make(tmp_path / "rtl" / name / "stray.sv")
+    make(tmp_path / "rtl" / "top.sv")
+    kept = {f"{at}{name}" for name in (".github", ".hdl-kgraph2", "git") for at in ("", "rtl/")}
+    found = {Path(f.relpath).parent.as_posix().removesuffix("/keep") for f in discover(tmp_path)}
+    assert found == {"rtl", *kept}
+    assert set(by_rel(discover(tmp_path / DB_DIRNAME))) == {"keep/stray.sv"}
+
+
+def test_a_glob_that_names_such_a_directory_reads_it(tmp_path: Path) -> None:
+    stray = make(tmp_path / DB_DIRNAME / "keep" / "stray.sv")
+    make(tmp_path / ".git" / "stray.sv")
+    top = make(tmp_path / "top.sv")
+    assert glob_sources(tmp_path, "**/*.sv") == [top]
+    assert glob_sources(tmp_path, f"{DB_DIRNAME}/**/*.sv") == [stray]
+
+
+def test_update_drops_what_an_older_build_read_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def modules() -> set[str]:
+        graph, _files, _meta = SqliteStore(default_db_path(tmp_path)).load()
+        return {n["name"] for _, n in graph.nodes(data=True) if n["kind"] is NodeKind.MODULE}
+
+    make(tmp_path / "top.sv", "module top; endmodule\n")
+    make(tmp_path / DB_DIRNAME / "stray.sv", "module stray; endmodule\n")
+    with monkeypatch.context() as patched:
+        patched.setattr("hdl_kgraph.discovery.SKIPPED_DIRS", frozenset())
+        run_build(tmp_path)
+        assert modules() == {"top", "stray"}
+    run_update(tmp_path)
+    assert modules() == {"top"}
 
 
 def test_size_guard(tmp_path: Path) -> None:
