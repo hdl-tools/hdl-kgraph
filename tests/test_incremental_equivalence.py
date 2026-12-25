@@ -13620,7 +13620,7 @@ def test_incremental_matches_full_port_expressions(
 def test_incremental_matches_full_package_constant_select(
     tmp_path: Path, fixtures_dir: Path, back: bool
 ) -> None:
-    """#520: `v[sel_pkg::BIT]` is wiring, for an update as for a build."""
+    """#520: `v[sel_pkg::BIT]` is wiring, of one bit (#587), for an update as for a build."""
 
     def verdicts() -> list[str]:
         payload = json.loads(_clock_summary(tmp_path) or "{}")
@@ -13629,7 +13629,7 @@ def test_incremental_matches_full_package_constant_select(
     for source in ("cells.sv", "top.sv"):
         shutil.copy(fixtures_dir / "port_expression" / source, tmp_path)
     edits = [_PORT_SV, "sync u (cb, v[sel_pkg::BIT], q);"]
-    expected = [["no_synchronizer"], ["multi_bit_n_flop"]]
+    expected = [["no_synchronizer"], ["n_flop"]]
     if back:
         _replace(tmp_path, "top.sv", *edits)
         edits.reverse()
