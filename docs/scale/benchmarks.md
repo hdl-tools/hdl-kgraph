@@ -4158,6 +4158,12 @@ Per task, median of 4 repetitions:
   nested, list the same crossings as the same design with ports or nets of one module in
   place of the variables, and call the same ones synchronized.
 
+  **Branches of a list without a comma between them (#735).** Base 7b3a41d, on the whole repository of the
+  design: the clock summary is the same with and without `SYNTHESIS`. Without it, one file less is read
+  with the branches of a compile without defines only. A build takes 68.6 and 56.9 s of CPU time on a busy
+  machine (80.8 and 55.4 s before), with the same memory. 600 small random designs with such lists show the
+  crossings of each compile that they were made from; before, 167 of 300 missed some.
+
   **`.*` beside connections by name (#720).** Base 2e1c2ba, on the whole repository of the design: the clock
   summary is the same with and without `SYNTHESIS`. The design has no `.*`, so it shows only that other
   designs are as before. A build takes 52.6 and 49.0 s of CPU time (54.3 and 51.0 s before). 700 small random

@@ -355,6 +355,8 @@ _FIXTURE_SETS = [
     ["branch_signals/top.sv"],
     # #720: `.*` beside connections by name.
     ["wildcard_named/top.sv"],
+    # #735: `ifdef branches of a list that end without a comma.
+    ["branch_ends/top.sv"],
     # #577: attributes in positional connection lists.
     ["connection_attribute/top.sv"],
     # #569: an instance whose first positional connection is a bit select.

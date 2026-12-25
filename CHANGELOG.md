@@ -47,6 +47,16 @@ the major version, and schema changes ship with a migration.
   in the compiles without it, and the crossings of each are listed (`only_with`). No schema or IR
   version change.
 
+- **`` `ifdef `` branches of a port list may end without a comma, whatever they end with (#735).
+  Crossings that were hidden come back.** Where a branch ended in `.name`, `.*` or a plain
+  expression and another one followed, or one branch connected by name and the other by position,
+  the file did not parse with all branches. The list was then read as in a compile without defines,
+  with a warning about the parse only, and the crossings of its other branches were not listed.
+  The ports and the parameters of a module header and `#(...)` overrides, whose skipped branches
+  were left out in the same way, are read as well.
+  Two branches that together make a valid expression (`q` and `.c(c)`) were read as one, with no
+  warning at all. No schema or IR version change.
+
 - **A clock net that `` `ifdef `` branches drive differently is analysed in each choice
   (#689). More crossings are listed.** With `assign k = ca;` in a branch that the build
   skips and `assign k = cb;` in the other, a crossing from `k` to `cb` was not listed, with no

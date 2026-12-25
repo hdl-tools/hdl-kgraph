@@ -178,6 +178,7 @@ from hdl_kgraph.parser.preprocessor import BranchTest, LineOrigin, same_compile
 from hdl_kgraph.parser.primitives import UNKNOWN, behaviour_of, merged_behaviour
 from hdl_kgraph.parser.sv_normalize import (
     BRANCH_COMMA,
+    ORDERED_NAME,
     blank_open_attributes,
     normalize_sv_source,
     original_column,
@@ -357,6 +358,8 @@ _CALLED_UNITS = frozenset({"module_declaration", "interface_declaration", "progr
 #: How many instances such calls are followed through.
 MAX_THROUGH = 16
 _CONNECTION_TYPES = ("ordered_port_connection", "output_terminal", "input_terminal")
+#: Those in a list with named ones of another branch (:meth:`_Walker._by_style`), too.
+_ORDERED_TYPES = (*_CONNECTION_TYPES, "expression")
 
 #: Scopes whose nets/variables are design signals (dataflow endpoints).
 _DATAFLOW_SCOPE_KINDS = frozenset({NodeKind.MODULE, NodeKind.INTERFACE, NodeKind.PROGRAM})
@@ -3662,6 +3665,11 @@ class _Walker(_WalkerBase[_Scope]):
         for child in assignments.children:
             if child.type == "named_parameter_assignment":
                 expr = self._child(child, "param_expression")
+                if self._ordered_name(child):  # #735
+                    if expr is not None:
+                        overrides.append(override(None, position, self._text(expr), expr))
+                        position += 1
+                    continue
                 value = self._text(expr) if expr is not None else ""
                 overrides.append(override(self._identifier(child), None, value, child))
             elif child.type == "ordered_parameter_assignment":
@@ -3959,15 +3967,23 @@ class _Walker(_WalkerBase[_Scope]):
         elif connections is None:
             return
         attrs: dict[str, object]
-        if connections is None or self._child(connections, "named_port_connection") is None:
-            outer = self._branches(hier)
+        outer = self._branches(hier)
+        listed, named = self._by_style(listed)
+        if not named or listed:
+
+            def conditional_in(child: TSNode) -> bool:
+                return is_skipped(own_branches(outer, self._branches(child)))
+
+            ordered = [c for c in listed if c.type in _ORDERED_TYPES]
+            alone = bool(named) and all(map(conditional_in, ordered))
             slots = self._ordered_slots(
                 listed,
-                _CONNECTION_TYPES,
-                lambda child: is_skipped(own_branches(outer, self._branches(child))),
+                _ORDERED_TYPES if named else _CONNECTION_TYPES,
+                # The compile without defines may read the named ones (#735).
+                (lambda _child: True) if alone else conditional_in,
             )
             compiles: list[Branches] = []
-            branched = any(conditional for _node, _text, conditional in slots)
+            branched = bool(named) or any(conditional for _node, _text, conditional in slots)
             for position, (node, text, conditional) in enumerate(slots):
                 confidence = CONFIDENCE_AMBIGUOUS if conditional else self._ref_confidence(hier)
                 attrs = {
@@ -3987,12 +4003,9 @@ class _Walker(_WalkerBase[_Scope]):
                 elif branched and (here := own_branches(outer, self._branches(node))):
                     attrs["branches"] = stored_branches(here)  # #639
                 self._connection_ref(node, inst, target, attrs, confidence, genvars)
-            return
-        named = self._children(connections, "named_port_connection")
-        outer = self._branches(hier)
         own = [own_branches(outer, self._branches(self._behind_attributes(c))) for c in named]
         branched = any(map(is_skipped, own))
-        if any(self._child(child, ".*") is not None for child in named):
+        if listed or any(self._child(child, ".*") is not None for child in named):
             branched = any(own)  # the `.*` connects what the other compile does not (#720)
         for child, here in zip(named, own, strict=True):
             if self._child(child, ".*") is not None:
@@ -4021,6 +4034,46 @@ class _Walker(_WalkerBase[_Scope]):
                 attrs["branches"] = stored_branches(here)
             confidence = self._ref_confidence(self._behind_attributes(child))
             self._connection_ref(child, inst, target, attrs, confidence, genvars)
+
+    def _by_style(self, children: Sequence[TSNode]) -> tuple[list[TSNode], list[TSNode]]:
+        """The ordered connections among the *children* of a list, with their commas,
+        and the named ones. Only one compile's branch may have ordered ones beside the
+        named ones of another (#735): each stands as the expression of an
+        :data:`ORDERED_NAME`, a blank as nothing."""
+        named: list[TSNode] = []
+        ordered: list[TSNode] = []
+        comma: TSNode | None = None  # between two branches
+        for child in children:
+            if child.type in _COMMENT_TYPES:
+                continue
+            if child.type == "," and self._stands_between_branches(child):
+                comma = child
+                continue
+            style = named if child.type == "named_port_connection" else ordered
+            if style is named and self._ordered_name(child):
+                style = ordered
+            if comma is not None:
+                if style is ordered:  # none in front of a named one, which goes
+                    ordered.append(comma)
+                comma = None
+            if style is ordered and child.type == "named_port_connection":
+                ordered += self._children(child, "expression")
+            else:
+                style.append(child)
+        if not named:
+            return ordered, named
+        used = [self._branches(child) for child in ordered if child.type in _ORDERED_TYPES]
+        used = list(dict.fromkeys(used))
+        listed = [c for c in ordered if any(same_compile(u, self._branches(c)) for u in used)]
+        return listed, named
+
+    def _ordered_name(self, node: TSNode) -> bool:
+        """Whether *node* is an entry with the name :data:`ORDERED_NAME` (#735)."""
+        return self.source.startswith(f".{ORDERED_NAME}".encode(), node.start_byte) or (
+            self._child(node, "attribute_instance") is not None
+            and (dot := self._child(node, ".")) is not None
+            and self.source.startswith(f".{ORDERED_NAME}".encode(), dot.start_byte)
+        )
 
     def _ordered_slots(
         self,
@@ -6986,7 +7039,7 @@ class SystemVerilogParser:
         source = normalize_sv_source(text).encode()
         try:
             source, tree = _fill_leading_blanks(self._parser, source)
-            if tree.root_node.has_error and line_map is not None:
+            if line_map is not None:
                 source, tree = _separate_branches(self._parser, text, line_map, source, tree)
             walker = _Walker(ir, relpath, language, source, line_map, extern_tasks, text)
             walker.scopes.append(_Scope(node_id=file_node.id, path=""))
@@ -7032,10 +7085,11 @@ def _fill_leading_blanks(parser: TSParser, source: bytes) -> tuple[bytes, TSTree
 def _separate_branches(
     parser: TSParser, text: str, line_map: Sequence[LineOrigin], source: bytes, tree: TSTree
 ) -> tuple[bytes, TSTree]:
-    """*source* and its *tree*, or those of *text* with the connections of
-    different `` `ifdef `` branches separated (:func:`separate_branches`, #579) if
-    that has fewer syntax errors. The line map holds, and the commas are not in
-    *text*, so :func:`original_column` tells them from it."""
+    """*source* and its *tree*, or those of *text* with the connections and the ports of
+    different `` `ifdef `` branches separated (:func:`separate_branches`, #579, #735) if
+    that has fewer syntax errors. Two branches may also make one valid entry (``q`` and
+    ``.c(ck)`` a call), so what surely is two needs no error. The line map holds, and what
+    is added is not in *text*, so :func:`original_column` tells it from it."""
     if not any(o.branches or o.columns for o in line_map):
         return source, tree
 
@@ -7043,16 +7097,23 @@ def _separate_branches(
         line, column = place
         return line_map[line].branches_at(column) if line < len(line_map) else ()
 
-    separated = separate_branches(
-        text, lambda one, other: not same_compile(branches(one), branches(other))
-    )
-    if separated == text:
-        return source, tree
-    parsed = _fill_leading_blanks(
-        parser, normalize_sv_source(blank_open_attributes(separated)).encode()
-    )
-    fewer = _count_errors(parsed[1].root_node) < _count_errors(tree.root_node)
-    return parsed if fewer else (source, tree)
+    def exclusive(one: tuple[int, int], other: tuple[int, int]) -> bool:
+        return not same_compile(branches(one), branches(other))
+
+    errors = _count_errors(tree.root_node)
+    tried = text
+    for strict in (False, True) if errors else (True,):
+        separated = separate_branches(text, exclusive, strict=strict)
+        if separated in (text, tried):
+            continue
+        tried = separated
+        parsed = _fill_leading_blanks(
+            parser, normalize_sv_source(blank_open_attributes(separated)).encode()
+        )
+        found = _count_errors(parsed[1].root_node)
+        if found < errors or (strict and found == errors):
+            return parsed
+    return source, tree
 
 
 def _count_errors(root: TSNode) -> int:
