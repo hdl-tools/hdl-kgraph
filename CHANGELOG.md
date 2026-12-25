@@ -11,6 +11,11 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **`query cdc` and `query rdc` say what to write in place of a register's cell or input pin
+  (#414).** For `set_case_analysis 0 [get_pins sel_reg/D]`, or a clock on `div_reg/CK` or on a
+  cell, the build warning named the output pin to use, but the note said only that the object
+  matches no net. The JSON is unchanged.
+
 - **A `set_case_analysis` value goes on through plain copies and inversions (#428). More
   crossings can be hidden.** With `scan_mode` tied, `assign func_mode = ~scan_mode;` left
   `func_mode` a free select, so the crossing that its mux does not pick stayed listed. The value
