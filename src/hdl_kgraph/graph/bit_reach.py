@@ -62,6 +62,8 @@ class _End(NamedTuple):
 
     actual: str
     steps: Steps
+    #: Whether it is that part whatever value a parameter in the select has.
+    sure: bool = True
 
 
 class Launched(NamedTuple):
@@ -301,8 +303,8 @@ class BitReach(Shapes):
         key = rest.partition(clocks.ELEM_SEP)[0]
         for row in self._rows_to(clocks.base_id(formal), clocks.base_id(actual), outward):
             if not inst or row.inst == inst:
-                for steps in self._connected(row, key):
-                    yield _End(actual, steps)
+                for steps, sure in self._connected(row, key).items():
+                    yield _End(actual, steps, sure)
 
     @staticmethod
     def _select(row: PortRow) -> str | None:
@@ -313,24 +315,26 @@ class BitReach(Shapes):
         rest = text.removeprefix(row.name)
         return rest if text != rest and rest[:1] in ("", "[", ".") else None
 
-    def _connected(self, row: PortRow, key: str) -> set[Steps]:
+    def _connected(self, row: PortRow, key: str) -> dict[Steps, bool]:
         """The parts of its net that the instance of *row* connects, those of the
-        element *key* where it is split (``clocks.element_step``)."""
+        element *key* where it is split (``clocks.element_step``); each with whether
+        it is one whatever value a parameter in the select has (#753)."""
         select = self._select(row)
         if select is None:
-            return {()}
+            return {(): True}
         if row.inst not in self._insts:
             self._insts[row.inst] = self._read.attrs([row.inst]).get(row.inst, {})
         attrs = self._insts[row.inst]
         array = bool(attrs.get("array"))
         if not select and not array and (sizes := self._sizes(row.net)) and len(sizes) == 1:
-            return {(("", min(sizes[0]), max(sizes[0])),)}
+            return {(("", min(sizes[0]), max(sizes[0])),): True}
         chosen = self._values_of(row.net, [select])
         if not array and not attrs.get("loop_vars"):
-            return {self._steps(row.net, select, choice) for choice in chosen}
+            found = [self._steps(row.net, select, choice) for choice in chosen]
+            return {steps: len(set(found)) == 1 for steps in found}
         envs = self._elements(attrs, row.net)
         if envs is None:
-            return {()} if array else {self._steps(row.net, select, None)}
+            return {() if array else self._steps(row.net, select, None): True}
         indexes = [i[1:-1] for i in split_select(key) or ()] if key else []
         held = [
             env
@@ -338,12 +342,13 @@ class BitReach(Shapes):
             if len(indexes) != len(env)
             or all(i in ("*", str(v)) for i, v in zip(indexes, env.values(), strict=True))
         ]
-        out: set[Steps] = set()
-        for env, choice in product(held or envs, chosen):
+        out: dict[Steps, set[int]] = defaultdict(set)
+        for env, (at, choice) in product(held or envs, enumerate(chosen)):
             loops = {name: value for name, value in env.items() if name[0] != "#"}
             steps = self._steps(row.net, select, {**choice, **loops})
-            out.add(self._element_part(row, attrs, env, bool(select), steps) if array else steps)
-        return out
+            part = self._element_part(row, attrs, env, bool(select), steps) if array else steps
+            out[part].add(at)
+        return {steps: len(places) == len(chosen) for steps, places in out.items()}
 
     def _element_part(
         self, row: PortRow, attrs: dict[str, Any], env: Env, select: bool, steps: Steps
@@ -852,8 +857,9 @@ class BitReach(Shapes):
         return None if insts - connected else not insts
 
     def _is_covered(self, root: str, want: Part) -> bool:
-        """Whether each bit asked for has a writer in the graph. One that has none,
-        in a net that has some, may be written in a way the graph does not record."""
+        """Whether each bit asked for has a writer in the graph, in every instance
+        (#753). One that has none, in a net that has some, may be written in a way
+        the graph does not record."""
         writers = self._writers(root)
         sig, steps = want
         if not writers:
@@ -874,7 +880,8 @@ class BitReach(Shapes):
                         else []
                     )
             self._written[root, want] = bool(asked) and all(
-                any(self._writes(proc, root, (sig, each)) for proc in writers) for each in asked
+                any(self._writes(proc, root, (sig, each), True) for proc in writers)
+                for each in asked
             )
         return self._written[root, want]
 
@@ -917,23 +924,39 @@ class BitReach(Shapes):
             and self.meets(writer, root, reader)
         ]
 
-    def _writes(self, proc: str, root: str, want: Part) -> bool:
-        """Whether *proc* may write a bit of *want*."""
+    def _writes(self, proc: str, root: str, want: Part, surely: bool = False) -> bool:
+        """Whether *proc* may write a bit of *want*; *surely*: in every instance, whatever
+        value the parameters in its selects have there."""
         if proc in self._index.links:
             dst = self._nets[proc][1]
             return any(
                 self._overlap(root, want, (dst, end.steps if end.actual == dst else ()))
                 for end in self._connections(proc)
+                if end.sure or not surely
             )
         written = self._parts(proc).get("w", {})
         for held, _conf, sig in self._index.drives.get(proc, ()):
             if held != root:
                 continue
             texts = written.get(self._net_name(sig))
-            if texts is None or any(
-                self._overlap(root, want, (sig, self._steps(sig, text, env)))
-                for text in texts
+            if texts is None:
+                return True
+            envs = [
+                env
                 for env in self._envs(proc, sig)
+                if any(
+                    self._overlap(root, want, (sig, self._steps(sig, text, env))) for text in texts
+                )
+            ]
+            if envs and (
+                not surely
+                or all(
+                    any(
+                        env is None or all(env.get(k, v) == v for k, v in choice.items())
+                        for env in envs
+                    )
+                    for choice in self._chosen(proc, sig)
+                )
             ):
                 return True
         return False

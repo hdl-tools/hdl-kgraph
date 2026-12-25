@@ -245,3 +245,33 @@ def test_covers_every_compile() -> None:
     assert not covers_every_compile([(BranchTest("", True, False),)])
     many = [BranchTest(f"M{n}", True, False) for n in range(7)]
     assert not covers_every_compile([(test,) for test in many] + [(x,), (not_x,)])
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "one a(ca, x[0], t[K]); one b(cb, x[1], t[3-K]);",
+        "always_ff @(posedge ca) t[K] <= x[0]; always_ff @(posedge cb) t[3-K] <= x[1];",
+        "assign t[K] = w[0]; assign t[3-K] = v[0];",
+    ],
+    ids=["instance", "process", "assign"],
+)
+@pytest.mark.parametrize("instances", [False, True])
+def test_a_bit_that_only_one_value_writes_keeps_its_row(
+    tmp_path: Path, body: str, instances: bool
+) -> None:
+    """With ``K = 3`` nothing in the graph writes ``t[1]``, so its rows stay, as in a
+    design with that value only. That ``K = 2`` writes it is no reason to drop them."""
+    text = (
+        "module one(input logic c, d, output logic q);\n"
+        "  always_ff @(posedge c) q <= d;\nendmodule\n"
+        "module rx #(parameter K = 2)(input logic ca, cb, input logic [3:0] x, output logic o);\n"
+        "  logic [3:0] t, w, v; always_ff @(posedge ca) w <= x; always_ff @(posedge cb) v <= x;\n"
+        f"  {body}\n  one e(cb, t[1], o);\nendmodule\n"
+        "module top(input logic ca, cb, input logic [3:0] x, output logic [1:0] o);\n"
+    )
+    three, two = (f"  rx #(.K({k})) u{k}(ca, cb, x, o[{k - 2}]);\n" for k in (3, 2))
+    assert _crosses(tmp_path / "three", f"{text}{three}endmodule\n")
+    assert not _crosses(tmp_path / "two", f"{text}{two}endmodule\n")
+    both = three + two if instances else _either(three, two)
+    assert _crosses(tmp_path / "both", f"{text}{both}endmodule\n")
