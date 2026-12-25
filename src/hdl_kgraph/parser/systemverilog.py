@@ -150,6 +150,7 @@ from hdl_kgraph.graph import protocols
 from hdl_kgraph.graph.selects import SOME_BIT, is_part_copy, without_comments
 from hdl_kgraph.ids import decl_node_id, file_node_id, unique_node_id
 from hdl_kgraph.names import HierStep, any_element, hier_name, hier_steps, is_hier_name
+from hdl_kgraph.parser import cut_statements
 from hdl_kgraph.parser.base import (
     RESET_NAME_RE,
     SCOPED_KINDS,
@@ -7287,6 +7288,8 @@ class SystemVerilogParser:
             walker.record_file_members(tree.root_node)
             # #170: recognise protocol port groups from the unit's own ports.
             protocols.annotate_ir(ir)
+            if line_map is not None:
+                cut_statements.mark(ir.nodes, text, line_map)
         except Exception as exc:  # defensive: a walker bug must not abort the build
             ir.record_parse_error(f"{relpath}: internal parser error ({exc})")
         if rows is not None:  # the caller knows the lines of its own text
