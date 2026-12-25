@@ -20,6 +20,15 @@ the major version, and schema changes ship with a migration.
   be told from a bus and read `multi_bit_n_flop` as well. In turn, one bit that is read in place and
   through a module is an `n_flop` in both places. No schema or IR version change.
 
+- **`.*` no longer connects a port that the instance connects by name (#720). Crossings that were
+  hidden come back.** With `dst u (.c(ca), .*);` in a module that has a net `c`, `ca` and `c` were
+  one net, so no crossing between the two clocks was listed, with no warning; and `.data(a), .*`
+  gave `a` the crossings of `data`. As in IEEE 1800 §23.3.2.4 the `.*` now leaves such ports out,
+  in either order: clocks, resets, data, instance arrays and interface ports, and `.c()` stays
+  open. Where the connection by name is in an `` `ifdef `` branch, the `.*` connects the port
+  in the compiles without it, and the crossings of each are listed (`only_with`). No schema or IR
+  version change.
+
 - **A glob behind or in the `_reg` of a register name, or in its bits, names the flops that it
   fits (#705). More crossings can be waived.** `get_cells ab_reg*`, `{v_reg[?]}`, `v_reg_*_` and
   `u/a*` matched no net and said so. A pattern now counts as the list of the flop names that it

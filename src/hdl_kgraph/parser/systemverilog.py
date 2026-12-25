@@ -3684,6 +3684,8 @@ class _Walker(_WalkerBase[_Scope]):
         outer = self._branches(hier)
         own = [own_branches(outer, self._branches(self._behind_attributes(c))) for c in named]
         branched = any(map(is_skipped, own))
+        if any(self._child(child, ".*") is not None for child in named):
+            branched = any(own)  # the `.*` connects what the other compile does not (#720)
         for child, here in zip(named, own, strict=True):
             if self._child(child, ".*") is not None:
                 attrs = {

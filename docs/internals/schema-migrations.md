@@ -1760,6 +1760,15 @@ the target has several declarations, each has the instance, the second and later
 `IR_CODEC_VERSION` stay put: the first `update` after an upgrade is a full build (#526). Later ones
 link a design with a `bind` as a whole.
 
+### A `.*` beside connections by name needs no bump (#720)
+
+An instance no longer has the CONNECTS, READS and DRIVES edges of its `.*` for a port that
+it also connects by name. Where only some compiles connect it by name, the READS and DRIVES
+edges of the `.*` have the attr `branches` (#639) of the others. Beside a `.*` the parser
+gives every connection of an `` `ifdef `` branch its `branches`, also if no other branch has one.
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put, and the first `update` after an upgrade is
+a full build anyway (#526).
+
 ### Hierarchical names need no bump (#571)
 
 For `u.q` in a unit the link adds a `SIGNAL` without a file, as for `pk::v` (#573): its id is
