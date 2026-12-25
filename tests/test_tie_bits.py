@@ -16,7 +16,12 @@ import pytest
 
 from hdl_kgraph.config import BuildOptions
 from hdl_kgraph.graph import summary
-from hdl_kgraph.graph.clocks import BLACK_BOX_QUERY, REGISTER_QUERY
+from hdl_kgraph.graph.clocks import (
+    BLACK_BOX_QUERY,
+    BLOCK_NET_QUERY,
+    BLOCK_REGISTER_QUERY,
+    REGISTER_QUERY,
+)
 from hdl_kgraph.graph.tie_bits import named_select
 from hdl_kgraph.pipeline import default_db_path, run_build, run_update
 from hdl_kgraph.storage.sqlite_store import SqliteStore
@@ -108,6 +113,38 @@ def test_a_tie_holds_for_the_bits_it_names(
     assert ("static_suppressed_count" in payload) == bool(hidden)
     assert payload["static_net_count"] == 1
     assert "unmatched_names" not in payload
+
+
+@pytest.mark.parametrize(
+    "tie",
+    [
+        "[get_nets {gg.s[0]}]",
+        "[get_nets {gg/s[0]}]",
+        "[get_pins {gg.s_reg[0]/Q}]",
+        "[get_pins {gg/s_reg[0]/Q}]",
+        "[get_pins gg.s_reg_0_/Q]",
+        "[get_pins u/gg/s_reg_0_/Q]",
+    ],
+)
+def test_a_bit_of_a_net_in_a_generate_block(tmp_path: Path, tie: str) -> None:
+    text = """module sub(input logic ca, cb, input logic [1:0] i, output logic [1:0] q);
+  if (1) begin : gg
+    logic [1:0] s;
+    logic y, z;
+    assign y = ~s[0];
+    assign z = ~s[1];
+    always_ff @(posedge ca) s <= i;
+    always_ff @(posedge cb) q[0] <= y;
+    always_ff @(posedge cb) q[1] <= z;
+  end
+endmodule
+"""
+    if tie.startswith("[get_pins u/"):
+        text += "module top(input logic ca, cb, input logic [1:0] i, output logic [1:0] q);\n"
+        text += "  sub u (.*);\nendmodule\n"
+    payload = _build(tmp_path, text, f"0 {tie}")
+    assert "unmatched_names" not in payload
+    assert _hidden(tmp_path, payload) & set("01") == set("0")
 
 
 @pytest.mark.parametrize(
@@ -258,6 +295,14 @@ def test_update_is_a_build(tmp_path: Path, fixtures_dir: Path) -> None:
         ("nets", "bus[3]", "\\bus[3]", ""),
         ("pins", "u:1:s[ 2 ]", "s", "[2]"),
         (REGISTER_QUERY, "u/s_reg[3]/Q", "s", "[3]"),
+        (BLOCK_REGISTER_QUERY, "gg.s_reg[3]/Q", "s", "[3]"),
+        (BLOCK_REGISTER_QUERY, "g[0].gg/s_reg_3_/Q", "s", "[3]"),
+        (BLOCK_REGISTER_QUERY, "g[0].s_reg/Q", "s", ""),
+        (BLOCK_NET_QUERY, "g[0].s[3]", "s", "[3]"),
+        (BLOCK_NET_QUERY, "g[0].s", "s", ""),
+        ("nets", "s_3_", "s", "[3]"),
+        ("nets", "s_3__1_", "s", "[3][1]"),
+        ("nets", "*_3_", "s_3_", ""),
         (REGISTER_QUERY, "u/s_reg_3__1_/Q", "s", "[3][1]"),
         (REGISTER_QUERY, "s_reg", "s", ""),
         (REGISTER_QUERY, "s_3__reg/Q", "s_3_", ""),

@@ -42,6 +42,9 @@ _WHOLE_RE = re.compile(r"(?:\[\*\])*")
 #: What may be a select in a constraint.
 _SELECT_RE = re.compile(r"\[|_\d+_")
 _DC_BIT_RE = re.compile(r"_(\d+)_")
+#: The generate blocks in front of a name.
+_BLOCKS_RE = re.compile(r"^.*\.(?![^\[]*\])")
+_DC_NET_RE = re.compile(r"(?:_\d+_)+$")
 #: Objects whose select is one of a cell's pin, not of the net bound to it.
 _PIN_QUERIES = frozenset({clocks.BLACK_BOX_QUERY, clocks.BLACK_BOX_CELL_QUERY})
 
@@ -69,18 +72,27 @@ def named_select(query: str, pattern: str, name: str) -> str | None:
     the whole net, ``None`` when it is not known."""
     parts = clocks.split_sdc_path(pattern)
     leaf = parts[-1]
-    if query == clocks.REGISTER_QUERY:
-        cell = clocks.register_cell(leaf)
-        if cell is None and len(parts) > 1:
-            cell = clocks.register_cell(leaf := parts[-2])
+    if query in clocks.REGISTER_QUERIES:
+        cells = [clocks.register_cell(_BLOCKS_RE.sub("", part)) for part in parts[:-3:-1]]
+        cell = next((cell for cell in cells if cell is not None), None)
         if cell is None:
             return None
-        if cell["dc"]:
-            return "".join(f"[{bit}]" for bit in _DC_BIT_RE.findall(cell["dc"]))
-    elif leaf.lstrip("\\").strip() == name.lstrip("\\").strip():
+        return _dc_select(cell["dc"]) if cell["dc"] else _select_behind(cell[0])
+    if leaf.lstrip("\\").strip() == name.lstrip("\\").strip():
         return ""  # ``\bus[3]`` is a name
-    select = "".join(leaf[len(clocks.drop_bit_select(leaf)) :].split())
+    select = _select_behind(leaf)
+    if not select and (bits := _DC_NET_RE.search(leaf)) and not name.endswith(bits[0]):
+        select = _dc_select(bits[0])
     return None if select and query in _PIN_QUERIES else select
+
+
+def _select_behind(name: str) -> str:
+    return "".join(name[len(clocks.drop_bit_select(name)) :].split())
+
+
+def _dc_select(bits: str) -> str:
+    """The select of Design Compiler's bits: ``_3__2_`` -> ``[3][2]``."""
+    return "".join(f"[{bit}]" for bit in _DC_BIT_RE.findall(bits))
 
 
 def tie_bits(
