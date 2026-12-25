@@ -14338,6 +14338,44 @@ def test_incremental_matches_full_branch_ends(
     assert updated == _tables(tmp_path)
 
 
+# -- #723: registers of one instance on the nets of another --------------------
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
+@pytest.mark.parametrize(
+    ("name", "old", "new"),
+    [
+        ("extra.sv", ".i1(b), .ra(a)", ".i1(a), .ra(a)"),
+        ("extra.sv", ".i0(i0), .i1(o)", ".i0(o), .i1(i0)"),
+        ("names.sv", "  m2 u2 (.c(cb), .d(d));\n", ""),
+        ("names.sv", "s <= u1.rb", "s <= u0.rb"),
+    ],
+    ids=["port", "swapped", "instance", "name"],
+)
+def test_incremental_matches_full_joined_drivers(
+    tmp_path: Path, fixtures_dir: Path, name: str, old: str, new: str, back: bool
+) -> None:
+    text = (fixtures_dir / "joined_instance_drivers" / name).read_text()
+    assert text.count(old) == 1
+    # A file per module, of which one changes.
+    versions = [
+        {f"{part.split()[1]}.sv": part for part in re.split(r"^(?=module )", v, flags=re.M)[1:]}
+        for v in (text, text.replace(old, new))
+    ]
+    if back:
+        versions.reverse()
+    for file, part in versions[0].items():
+        (tmp_path / file).write_text(part)
+    run_build(tmp_path)
+    for file, part in versions[1].items():
+        if part != versions[0][file]:
+            (tmp_path / file).write_text(part)
+    _update(tmp_path)
+    updated = _tables(tmp_path)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
 # -- #579: positional connections of `ifdef branches ---------------------------
 
 
@@ -15957,6 +15995,38 @@ def test_incremental_matches_full_type_parameters(
     _update(tmp_path)
     updated = _tables(tmp_path)
     assert updated != before
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "listed"),
+    [
+        ("o[i] <= d[i+2];", "begin o[i] <= d[i+2]; #1; end", True),
+        ("for (i = 0; i < 2; i = i + 1) o[i]", "for (; i < 2; i = i + 1) o[i]", True),
+        ("i = i + 1) o[i]", "i++) o[i]", False),
+    ],
+)
+@pytest.mark.parametrize("back", [False, True])
+def test_incremental_matches_full_shared_loop_variable(
+    tmp_path: Path, fixtures_dir: Path, old: str, new: str, listed: bool, back: bool
+) -> None:
+    """`i` of two loops becomes a crossing, or none, with an edit of one loop (#750)."""
+
+    def crosses() -> bool:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        return any(":two_loops.i" in e["signal_id"] for e in payload["cdc_suspects"])
+
+    shutil.copy(fixtures_dir / "cdc_shared_loop_variable" / "top.sv", tmp_path)
+    if back:
+        _replace(tmp_path, "top.sv", old, new)
+        old, new = new, old
+    run_build(tmp_path)
+    assert crosses() is (listed and back)
+    _replace(tmp_path, "top.sv", old, new)
+    run_update(tmp_path)
+    updated = _tables(tmp_path)
+    assert crosses() is (listed and not back)
     run_build(tmp_path)
     assert updated == _tables(tmp_path)
 

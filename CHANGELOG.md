@@ -16,7 +16,12 @@ the major version, and schema changes ship with a migration.
   of `K`, so a bit of another clock that no instance reads was a crossing. The select now stands for
   the bits of all known values. The rows of a module still stand for all its instances. No schema or
   IR version change.
-
+- **A loop variable that several processes share is no crossing (#750). Fewer false alarms.** With
+  `integer i;` in the module and `for (i = 0; ...; i = i + 1)` in processes on two clocks, `i` was
+  listed from each clock to the other, and a synchronizer in such a loop read as logic. A loop sets
+  `i` before its process reads it, so it is read like the `i` of `for (int i = 0; ...)`. `i` stays
+  listed where a process may read what another left in it, now with `i++`, too, which was no write
+  of `i`. No schema or IR version change.
 - **A type parameter has its position among the parameters (#586). Fewer false alarms.** With
   `#(parameter type T = logic, parameter int K = 0)`, `el #(logic, 3)` set `K` to `logic` and `3` to
   nothing. `T` is a PARAMETER node now, with `is_type`, and `K` is 3. The same goes for parameters
@@ -75,6 +80,13 @@ the major version, and schema changes ship with a migration.
   open. Where the connection by name is in an `` `ifdef `` branch, the `.*` connects the port
   in the compiles without it, and the crossings of each are listed (`only_with`). No schema or IR
   version change.
+
+- **A crossing no longer has the register of another instance as its driver (#723). A few rows
+  change or go.** Instances of a module on one clock share the nets at its ports, so a register could
+  be listed as the launching one of a net that it reaches in no instance, or two registers of
+  one clock domain could make a crossing. The modules on the way are now analysed per instance, as they
+  are for two clocks, and the rows of each instance have its own drivers. Uses of a module that are all
+  right about their driver stay one entry. No schema or IR version change.
 
 - **`` `ifdef `` branches of a port list may end without a comma, whatever they end with (#735).
   Crossings that were hidden come back.** Where a branch ended in `.name`, `.*` or a plain
@@ -529,10 +541,10 @@ the major version, and schema changes ship with a migration.
 
 - **A lint waiver with an index no longer waives another instance (#527). Findings that were hidden
   come back.** `name = "top.u1[0]*"` was read as a character class, so it waived `top.u10`, and
-  `module = "leaf[0]"` waived `leaf0`. As in an SDC name, `[0]`, `[*]` and `[3:0]` are now an index.
-  No finding carries one, so such a waiver matches nothing and is reported stale: name the array
-  (`top.u2`). Write a class of digits at the end of a name as `[0-1]`; `[01]` is element 1 there.
-  `file` patterns are unchanged. No schema or IR version change.
+  `module = "leaf[0]"` waived `leaf0`. Brackets that hold only a number, a range or `*` (`[0]`, `[10]`,
+  `[3:0]`, `[*]`) are now an index. No finding carries one, so such a waiver matches nothing and is
+  reported stale: name the array (`top.u2`). Write a class of digits as `u[1-2]_rx`; `u[12]_rx` is an
+  index here, other than in an SDC name. `file` patterns are unchanged. No schema or IR version change.
 
 - **A name of a modport continues no direction of a skipped `` `ifdef `` branch (#541).** In `modport
   master (output tlast,` then `` `ifdef S `` with `input dbg,`, then `tvalid, tdata, ...)` the names behind the

@@ -1603,6 +1603,17 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   has it, when the build lacks a package that may have it, or when two imported packages do. A constant that two
   `` `ifdef `` branches declare has no known value, so its crossing is wide.
 
+  <a id="cdc-shared-loop-variable"></a>**A loop variable that processes share (#750).** With
+  `integer i;` in the module and `for (i = 0; ...)` in processes on two clocks, `i` is no crossing:
+  each loop sets it before its process reads it, so it is read like the variable of
+  `for (int i = 0; ...)`. The same goes for the loops of functions and tasks, for combinational
+  processes, and for a read behind the loop in the same block. `i` stays listed when a process may
+  read what another left in it: with no such loop, in front of it, behind one that an `if` or an
+  `` `ifdef `` may skip, with `for (; i < 4; ...)`, or if the process may wait in between (`#1`,
+  `@(...)`, `wait`, `fork`, a task that is not known to do none of it), has a non-blocking write
+  or a `force` of `i`, or calls a function or task that uses `i`. What the bounds, the step or
+  another write give to `i` counts as a condition of all that the process loads.
+
   <a id="cdc-bit-synchronizers"></a>**A bus through one synchronizer per bit (#570).** In
   `for (genvar g = 0; g < 4; g++) sync1 u(.clk(cb), .d(q[g]), .q(r[g]));` the port of `sync1`
   has one bit, but its copies resolve in different cycles, so the crossing is judged like `q`
@@ -3246,7 +3257,11 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     one-flop cell that needs a second flop behind it; two instances of a cell
     behind one first flop are two second flops), an enable that qualifies
     data (`handshake`), a FIFO's pointers. So is a buffer that carries data of
-    two clocks, or its readers would each get a crossing from both. No other
+    two clocks, or its readers would each get a crossing from both. More generally,
+    so is any module whose instances share a net with a register that reaches the crossing
+    in none of them (#723): it would go in by a port of one instance and out by that of another,
+    stand for the register that a hierarchical name (`u0.rb`) means in another instance, or
+    drive an input of the design that goes into the same port. No other
     module is: a cell stays one whose uses differ only where no verdict looks,
     or where none has a second flop, so that each is unsafe whatever drives it
     (`why` is then the reason of any of them). The report has
@@ -3543,14 +3558,13 @@ reason = "status outputs unused" # covers every instantiation
 - `name` and `module` are case-sensitive globs (like `tools search-nodes`); a
   dotted `name` pattern matches the qualified name, a plain one the last
   segment. `file` globs the root-relative path, like `[build].exclude`.
-- An index in a `name` or `module` pattern is no character class (#527), as
-  in an SDC name: `u1[0]`, `u1[*]` and `u1[3:0]` do not match `u10`. A finding
-  carries no index (`top.u2` stands for every element of `leaf u2 [1:0]`), so
-  such a waiver matches nothing and is reported stale; write `top.u2`. Only an
-  escaped name that holds the brackets (`\u1[0]`) matches. `[0-9]`, `[!9]` and
-  `[ab]` stay classes, and so do two or more digits with more of the same step
-  behind them (`u[12]_rx`) and one digit between two `_` (`u_[1]_rx`). At the
-  end of a step write `u[1-2]`, as `u[12]` is element 12.
+- An index in a `name` or `module` pattern is no character class (#527):
+  brackets that hold only a number, a range or `*` (`u1[0]*`, `u1[10]*`,
+  `u1[3:0]`, `u1[*]`) do not match `u10`. A finding carries no index (`top.u2`
+  stands for every element of `leaf u2 [1:0]`), so such a waiver matches
+  nothing and is reported stale; write `top.u2`. Only an escaped name that holds
+  the brackets (`\u1[0]`) matches. `[0-9]`, `[!9]` and `[ab]` stay classes: for
+  `u1_rx` and `u2_rx` write `u[1-2]_rx`, not `u[12]_rx`, which an SDC name may use.
   In a `file` pattern each bracket is a class.
 - Waived findings are dropped from the report; the footer counts them
   (`3 finding(s), 2 waived`) and `--show-waived` lists them with reasons.

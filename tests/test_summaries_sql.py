@@ -324,6 +324,7 @@ _FIXTURE_SETS = [
     # #587
     [f"cdc_shared_constants/{name}.sv" for name in ("again", "pk", "top")],
     ["cdc_comments/top.sv"],  # #588
+    ["cdc_shared_loop_variable/top.sv"],  # #750
     # Variables of a package and of $unit (#573).
     ["package_nets/pkg.sv", "package_nets/units.sv"],
     ["package_nets/unit.sv", "package_nets/unit.svh"],
@@ -359,6 +360,9 @@ _FIXTURE_SETS = [
     ["branch_signals/top.sv"],
     # #720: `.*` beside connections by name.
     ["wildcard_named/top.sv"],
+    # #723: registers of one instance on the nets of another.
+    ["joined_instance_drivers/extra.sv"],
+    ["joined_instance_drivers/names.sv"],
     # #735: `ifdef branches of a list that end without a comma.
     ["branch_ends/top.sv"],
     # #577: attributes in positional connection lists.
