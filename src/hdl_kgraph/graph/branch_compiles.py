@@ -129,6 +129,9 @@ class Compiles:
     #: Those of the ports that change signals only and do not fit into the limits in
     #: every combination (:func:`_loose_compiles`).
     loose: frozenset[Connection] = frozenset()
+    #: What drives a net in a branch that makes no choice (#689), as nothing else drives
+    #: it, or all with the same clock: such a net is no start of the clock of a choice.
+    alone: frozenset[Connection] = frozenset()
 
     def copies(self, rows: Iterable[Any], skipped: Iterable[Any]) -> list[Any]:
         """The copies that some compile has: *rows*, and of those in *skipped* branches
@@ -137,9 +140,14 @@ class Compiles:
 
     @cached_property
     def driven(self) -> frozenset[str]:
-        """The clock and reset nets that something in a branch drives (#689)."""
-        every = (self.default, *self.others)
-        return frozenset(net for each in every for _src, _port, net in each.drivers)
+        """The nets that something in a branch drives, of the clocks and resets those
+        with several drivers (#689)."""
+        return frozenset(net for _src, _port, net in self.drivers)
+
+    @cached_property
+    def drivers(self) -> frozenset[Connection]:
+        """What drives them."""
+        return self.alone.union(*(each.drivers for each in (self.default, *self.others)))
 
     def beside(self, view: AliasView) -> list[Compile]:
         """The others, which tell the instances apart that *view*, of the one without
@@ -188,18 +196,20 @@ def branch_compiles(
     if not several and not contested:
         return NO_COMPILES
     clocked = on_clock({formal for _inst, formal in several} | contested)
-    # Clocks that two instances put on one net would be one clock, whoever reads the net.
-    beside = {net for net in contested - clocked if any(port for _i, port, _n in driven[net])}
     made: set[str] = set()
-    if follow is not None and (ours := contested & clocked | beside):
+    alone = driven.keys() - contested
+    if follow is not None and contested:
         origins = follow()
-        # Not one that only enables a clock, whatever its branches say.
-        made = origins.on_pins(contested & clocked) | on_clock(ours, behind=True)
-        made = {
+        # Not one that only enables a clock, whatever its branches say. Clocks that two
+        # branches put on one net would be one clock, whoever reads the net.
+        made = origins.on_pins(contested) | on_clock(contested, behind=True)
+        unchanged = {
             net
             for net in made
-            if not (_always(driven[net].values()) and origins.alike(driven[net], contested))
+            if _always(driven[net].values()) and origins.alike(driven[net], contested)
         }
+        made -= unchanged
+        alone |= unchanged
     taken_ports = {port for port in several if port[1] in clocked}
     several -= of_parts - taken_ports
     parts = {c: held for c, held in parts.items() if (c[0], c[1]) in taken_ports}
@@ -300,6 +310,7 @@ def branch_compiles(
         tuple([c.label for c in ordered[MAX_COMPILES:]] + left),
         with_nets(choices),
         frozenset(loose),
+        frozenset(c for net in alone for c in driven[net]),
     )
 
 
@@ -592,7 +603,7 @@ class Sources:
         chosen = frozenset(n for n in nets if base_id(n) in self._flow.chosen)
         return chosen or frozenset(n for n in nets if not self._is_fed(n)) or frozenset({root})
 
-    def clock(self, node: str, root: str) -> tuple[bool, frozenset[str]]:
+    def clock(self, node: str, root: str) -> ClockSource:
         """Where the clock *root* of *node* starts, and whether that is known. One that
         logic makes behind a choice is itself in each compile."""
         nets = self.beside(node, root)
@@ -639,6 +650,29 @@ def same_sources(one: frozenset[str], other: frozenset[str]) -> bool:
         )
 
     return within(one, other) or within(other, one)
+
+
+#: Where a clock starts, and whether that is known (:meth:`Sources.clock`).
+ClockSource = tuple[bool, frozenset[str]]
+
+
+def same_clock(one: ClockSource, other: ClockSource) -> bool:
+    """Whether two clocks of two analyses are the same one. Those that logic makes behind
+    a choice (#689) are if they share a net: each has the nets of its own branch, too."""
+    from hdl_kgraph.graph.clocks import base_id, ctx_path
+
+    if one[0] != other[0]:
+        return False
+    if one[0] or same_sources(one[1], other[1]):
+        return same_sources(one[1], other[1])
+    paths = defaultdict(list)
+    for net in one[1]:
+        paths[base_id(net)].append(ctx_path(net))
+    return any(
+        covers(path, ctx_path(net)) or covers(ctx_path(net), path)
+        for net in other[1]
+        for path in paths.get(base_id(net), ())
+    )
 
 
 def covers(one: Sequence[str] | None, other: Sequence[str] | None) -> bool:
@@ -688,20 +722,18 @@ def added_rows(
 
     if not others:
         return rows
-    same = cache(same_sources)
+    same, same_end = cache(same_sources), cache(same_clock)
 
     def same_signal(one: frozenset[str], other: frozenset[str]) -> bool:
         """A signal that logic makes of a choice is not known in either: the register
         that launches it is the same one."""
         return same(one, other) or not (one or other)
 
-    def clocks(row: dict[str, Any], sources: Sources) -> list[tuple[bool, frozenset[str]]]:
+    def clocks(row: dict[str, Any], sources: Sources) -> list[ClockSource]:
         return [sources.clock(row["driver_id"], root) for root in row["roots"][:2]]
 
-    def same_clocks(
-        one: list[tuple[bool, frozenset[str]]], other: list[tuple[bool, frozenset[str]]]
-    ) -> bool:
-        return all(a[0] == b[0] and same(a[1], b[1]) for a, b in zip(one, other, strict=True))
+    def same_clocks(one: list[ClockSource], other: list[ClockSource]) -> bool:
+        return all(map(same_end, one, other))
 
     held: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for row in rows:
@@ -763,8 +795,9 @@ def moving_nets(
     onward: dict[str, set[str]] = defaultdict(set)
     back: dict[str, set[str]] = defaultdict(set)
     seen: set[str] = set()
-    driven = {c for each in (compiles.default, *compiles.others) for c in each.drivers if c[1]}
+    driven = {c for c in compiles.drivers if c[1]}
     insts = {inst for inst, _port, _net in driven}
+    seen |= {net for _src, _port, net in compiles.alone}
     pins: set[str] = set()
     for connection, src, dst in flows:
         if connection in compiles.choices or connection in compiles.loose:
@@ -827,6 +860,7 @@ def left_out_lines(payload: Mapping[str, Any]) -> list[str]:
 
 __all__ = [
     "NO_COMPILES",
+    "ClockSource",
     "Compile",
     "Compiles",
     "Flows",
@@ -839,6 +873,7 @@ __all__ = [
     "driver_branches",
     "left_out_lines",
     "moving_nets",
+    "same_clock",
     "same_sources",
     "shape_compiles",
     "upstream",

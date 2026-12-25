@@ -362,6 +362,42 @@ def test_two_divided_clocks_are_not_the_same(
     assert "k" in {s["reader_domain"] for s in rows if s["signal_name"] == "a"}
 
 
+@pytest.mark.parametrize("inner", ["", "always_ff @(posedge k2) k3 <= d;\n"], ids=["", "read"])
+@pytest.mark.parametrize(
+    ("one", "other"),
+    [
+        ("mux g(.x(ca), .y(cc), .s(e), .o(k2)); bufm b(.i(k2), .o(k));", "assign k = e ? cb : ca;"),
+        ("mux g(.x(ca), .y(cc), .s(e), .o(k2)); assign k = k2;", "assign k = ca & e & cb;"),
+        ("assign k2 = e ? cc : ca; assign k = k2;", "assign k = e ? cb : ca;"),
+        ("assign k2 = e ? cc : ca; assign k = k2;", "assign k4 = e ? cb : ca; assign k = k4;"),
+    ],
+    ids=["cell and buffer", "cell and assign", "assigns", "a net in each branch"],
+)
+def test_a_net_inside_of_a_branch_makes_no_second_row(
+    tmp_path: Path, one: str, other: str, inner: str
+) -> None:
+    """``k`` is a clock of its own in both compiles, whatever is before it."""
+    body = "logic k3, k4;\n" + inner + _either(one, other) + _READ.format(k="k")
+    body += "\nrst u(.ca(k), .cb(cb), .d(d), .q(q));"
+    payload = _payload(tmp_path, _GATES + _CELLS + _TOP.format(body=body))
+    assert payload["ifdef_compiles"] == ["X"]
+    rows = [s for s in payload["cdc_suspects"] if s["signal_name"] == "a"]
+    assert [s.get("only_with") for s in rows] == [None]
+    assert [c.get("only_with") for c in payload["rdc_crossings"]] == [None]
+
+
+def test_a_clock_that_leaves_the_design_is_a_choice(tmp_path: Path) -> None:
+    """``k`` is on no clock pin; a gate of ``cb`` in one branch and ``ca`` in the other made
+    one clock of the two."""
+    body = "logic h; always_latch if (!cb) h = e;\n"
+    body += _either("assign k = cb & h;", "assign k = ca;")
+    body += "always_ff @(posedge ca) a <= d;\nalways_ff @(posedge cb) z <= a;"
+    payload = _payload(tmp_path, _TOP.format(body=body))
+    assert [(s["driver_domain"], s["reader_domain"]) for s in payload["cdc_suspects"]] == [
+        ("ca", "cb")
+    ]
+
+
 def test_a_clock_that_some_compile_does_not_drive(tmp_path: Path) -> None:
     body = "`ifdef X\nassign k = ca;\n`elsif Y\nassign k = ca;\n`endif\n" + _READ.format(k="k")
     body += "\nalways_ff @(posedge ca) p <= a;"

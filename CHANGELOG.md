@@ -17,7 +17,8 @@ the major version, and schema changes ship with a migration.
   warning. It is listed with `only_with`, as for branches of an instance port, also over
   gates, dividers, buffers in branches, bits of a vector, and for resets. Two buffers in
   two branches that put different clocks on one net made one clock of them, and hid every
-  crossing between the two in the whole design. Branches that give the net the same clock,
+  crossing between the two in the whole design, and so did a gate in one branch and an
+  assign in the other. Branches that give the net the same clock,
   such as a clock gate per library, cost no second analysis. No schema version change;
   needs a rebuild, which `update` does.
 
