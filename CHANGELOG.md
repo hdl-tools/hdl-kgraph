@@ -380,7 +380,9 @@ the major version, and schema changes ship with a migration.
   package's own subroutine uses (`function g(); return v; endfunction`, called as `pk::g()`),
   hid the crossing through it, with no warning. Now the caller reads or writes the variable: a
   process, an `assign`, a declaration or a port expression, also when the subroutine
-  is in another file or calls another one. **More crossings are listed.** Arguments, locals and
+  is in another file or calls another one, or imports the package in its own body. A function called
+  in an input of a gate primitive (`and u(w, d, f(d))`) is followed, too, and so is an `import` in a block
+  of a process. **More crossings are listed.** Arguments, locals and
   constants of that name are no variables. No schema or IR version change.
 
 - **A crossing through a SystemVerilog hierarchical name is listed (#571).** `u.q`, `g.q` of a

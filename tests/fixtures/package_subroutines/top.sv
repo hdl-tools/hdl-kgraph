@@ -4,7 +4,7 @@ module sink (input logic c, x, output logic q);
   always_ff @(posedge c) q <= x;
 endmodule
 
-module top (input logic ca, cb, d, output logic [6:0] q);
+module top (input logic ca, cb, d, output logic [7:0] q);
   import pk::*;
   task from_import;
     q[0] <= v;
@@ -28,5 +28,12 @@ module top (input logic ca, cb, d, output logic [6:0] q);
   always_ff @(posedge cb) q[4] <= own(d);
   wire seen = get_v();
   always_ff @(posedge cb) q[5] <= seen;
+  function logic inner(input logic x);
+    import pk::v;
+    return x & v;
+  endfunction
+  wire gated;
+  and u_g (gated, d, inner(d));
+  always_ff @(posedge cb) q[7] <= gated;
   sink u_s (.c(cb), .x(pk::get_v()), .q(q[6]));
 endmodule

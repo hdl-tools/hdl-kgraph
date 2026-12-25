@@ -14965,6 +14965,36 @@ _SUB_FILES = {
 _BOTH = [("w", "logic_before_sync"), ("z", "logic_in_chain")]
 
 
+@pytest.mark.parametrize("edited", ["pk.sv", "rd.sv"])
+def test_an_update_follows_an_import_in_a_function(tmp_path: Path, edited: str) -> None:
+    """The function imports the package in its own body: the package gets the variable
+    with an edit, or the function the import."""
+    pk = "package pk;\n  logic v;\nendpackage\n"
+    rd = (
+        "module rd(input logic c, d, output logic q);\n  function logic f(input logic a);\n"
+        "    import pk::*;\n    return a & v;\n  endfunction\n  wire w = f(d);\n"
+        "  always_ff @(posedge c) q <= w;\nendmodule\n"
+    )
+    files = {
+        "pk.sv": pk,
+        "rd.sv": rd,
+        "wr.sv": "module wr(input logic c, d);\n  always_ff @(posedge c) pk::v <= d;\nendmodule\n",
+        "top.sv": "module top(input logic ca, cb, d, output logic q);\n"
+        "  wr u_w(.c(ca), .d);\n  rd u_r(.c(cb), .d, .q);\nendmodule\n",
+    }
+    old = {"pk.sv": pk.replace("logic v", "logic u"), "rd.sv": rd.replace("import pk::*;", "")}
+    for name, text in {**files, edited: old[edited]}.items():
+        (tmp_path / name).write_text(text)
+    run_build(tmp_path)
+    assert _package_crossings(tmp_path) == []
+    (tmp_path / edited).write_text(files[edited])
+    _update(tmp_path)
+    updated = _tables(tmp_path)
+    assert len(_package_crossings(tmp_path)) == 1
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
 @pytest.mark.parametrize("back", [False, True], ids=["there", "back"])
 @pytest.mark.parametrize(
     ("file", "old", "new", "rows"),

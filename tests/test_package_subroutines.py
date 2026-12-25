@@ -139,6 +139,102 @@ def test_a_variable_of_the_file(tmp_path: Path, body: str, row: tuple[str, str] 
     assert _build(tmp_path, {"t.sv": text})[1] == ([] if row is None else [row])
 
 
+_F = "function automatic logic f(input logic a); import pk::*; return a & v; endfunction "
+_O = "task automatic o(output logic x); import pk::*; x = v; endtask "
+_FF_Q = "always_ff @(posedge cb) q <= w;"
+_INSIDE = {
+    "assign": (True, _F + "wire w; assign w = f(d); " + _FF_Q),
+    "declaration": (True, _F + "wire w = f(d); " + _FF_Q),
+    "one_name": (True, _F.replace("pk::*", "pk::v") + "wire w = f(d); " + _FF_Q),
+    "always_comb": (True, _F + "logic w; always_comb w = f(d); " + _FF_Q),
+    "port": (True, _F + "sink u(cb, f(d), q);"),
+    "gate": (True, _F + "wire w; and u(w, d, f(d)); " + _FF_Q),
+    "condition": (True, _F + "always_ff @(posedge cb) if (f(d)) q <= d;"),
+    "through_another": (
+        True,
+        _F + "function automatic logic h(input logic a); return f(a); endfunction "
+        "wire w = h(d); " + _FF_Q,
+    ),
+    "output": (True, _O + "logic w; always_comb o(w); " + _FF_Q),
+    "output_of_a_flop": (True, _O + "always_ff @(posedge cb) o(q);"),
+    "in_a_begin": (
+        True,
+        "function automatic logic f(input logic a); begin import pk::*; f = a & v; end "
+        "endfunction wire w = f(d); " + _FF_Q,
+    ),
+    "in_a_process": (True, "always_ff @(posedge cb) begin import pk::*; q <= v; end"),
+    # The import is nearer than the net of the module.
+    "before_the_unit": (True, "logic v; assign v = d; " + _F + "wire w = f(d); " + _FF_Q),
+    "not_imported": (
+        False,
+        "logic v; assign v = d; function automatic logic f(input logic a); return a & v; "
+        "endfunction wire w = f(d); " + _FF_Q,
+    ),
+    "local": (
+        False,
+        "function automatic logic f(input logic a); import pk::*; logic v; v = a; return v; "
+        "endfunction wire w = f(d); " + _FF_Q,
+    ),
+    "argument": (
+        False,
+        "function automatic logic f(input logic v); import pk::*; return v; endfunction "
+        "wire w = f(d); " + _FF_Q,
+    ),
+    "constant": (
+        False,
+        "function automatic logic f(input logic a); import pk::*; return a & K; endfunction "
+        "wire w = f(d); " + _FF_Q,
+    ),
+}
+
+
+@pytest.mark.parametrize("files", ["one", "before", "after"])
+@pytest.mark.parametrize("case", list(_INSIDE))
+def test_an_import_in_the_subroutine(tmp_path: Path, case: str, files: str) -> None:
+    """The body may import the package itself, and the module does not."""
+    crosses, body = _INSIDE[case]
+    package = "package pk; logic v; parameter K = 1; endpackage\n"
+    top = _top("always_ff @(posedge ca) pk::v <= d;\n" + body, "") + _SINK
+    names = {"before": ("a.sv", "t.sv"), "after": ("z.sv", "t.sv")}
+    _graph, rows, warnings = _build(
+        tmp_path,
+        dict(zip(names[files], (package, top), strict=True))
+        if files in names
+        else {"t.sv": package + top},
+    )
+    assert len(rows) == crosses  # `pk::v` has the only flop on `ca`
+    assert not warnings
+
+
+@pytest.mark.parametrize("name", ["pk::*", "pk::v"])
+def test_a_task_with_an_import_writes_the_variable(tmp_path: Path, name: str) -> None:
+    text = _top(
+        f"task automatic t(input logic x); import {name}; v <= x; endtask\n"
+        "always_ff @(posedge ca) t(d);\nwire w = pk::v; " + _FF_Q,
+        "",
+    )
+    _graph, rows, _warnings = _build(
+        tmp_path, {"pk.sv": "package pk; logic v; endpackage", "t.sv": text}
+    )
+    assert rows == [("w", _NONE)]
+
+
+@pytest.mark.parametrize(
+    "gate",
+    ["buf b(w, f(d));", "and b(w, d, f(d));", "bufif1 b(w, d, f(d));", "nmos b(w, f(d), d);"],
+)
+def test_a_function_called_in_the_input_of_a_gate(tmp_path: Path, gate: str) -> None:
+    """Also one that reads a net of the module itself."""
+    text = _top(
+        "logic n; always_ff @(posedge ca) n <= d;\n"
+        "function automatic logic f(input logic a); return a & n; endfunction\n"
+        f"wire w; {gate} {_FF_Q}",
+        "",
+    )
+    _graph, rows, _warnings = _build(tmp_path, {"t.sv": text})
+    assert [name for name, _why in rows] == ["w"]
+
+
 def test_the_innermost_scope_decides(tmp_path: Path) -> None:
     """``v`` in the package is its own, not that of the module that calls."""
     body = "logic v; always_ff @(posedge ca) v <= d;\n" + _GET % "pk::g()"
@@ -234,6 +330,7 @@ def test_the_fixture(tmp_path: Path, fixtures_dir: Path) -> None:
             ("z", _CHAIN),
             ("w", _NONE),
             ("seen", _LOGIC),
+            ("gated", _LOGIC),
             ("x", _LOGIC),
         ]
     )

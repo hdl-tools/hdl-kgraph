@@ -408,6 +408,7 @@ _FORMALS_PREFIX = "// hdl-kgraph arguments: "
 #: (#575); with more, for each branch that declares one.
 _MAX_CALL_CONDITIONS = 6
 
+_SUBROUTINE_TYPES = frozenset({"function_declaration", "task_declaration"})
 #: Design-unit declarations: the upward climb for a generate ancestor stops here.
 _UNIT_DECL_TYPES = frozenset(
     {"module_declaration", "interface_declaration", "program_declaration", "source_file"}
@@ -944,6 +945,8 @@ class _Walker(_WalkerBase[_Scope]):
         self._extern_trees: list[Any] = []
         #: The declarations in them, by node id.
         self._extern_ids: set[int] = set()
+        #: :meth:`_imports_inside`, by node id.
+        self._inner_imports: dict[int, tuple[dict[str, set[_Import]], set[_Import]]] = {}
         #: Declarations parsed again (by node id), whose rows are not this file's.
         self._foreign: set[int] = set()
         #: This file's package subroutines by ``pkg.name`` (#284).
@@ -2085,8 +2088,6 @@ class _Walker(_WalkerBase[_Scope]):
         """The packages *unit* imports, at file scope or in its own body (not
         in a nested unit, class or subroutine): ``(name -> packages of an
         explicit import, wildcard packages)``."""
-        explicit: dict[str, set[_Import]] = {}
-        wildcard: set[_Import] = set()
         decls: list[TSNode] = list(self._children(self._root(unit), "package_import_declaration"))
 
         def walk(node: TSNode) -> None:
@@ -2101,6 +2102,14 @@ class _Walker(_WalkerBase[_Scope]):
                     walk(child)
 
         walk(unit)
+        return self._import_items(decls)
+
+    def _import_items(
+        self, decls: Iterable[TSNode]
+    ) -> tuple[dict[str, set[_Import]], set[_Import]]:
+        """What the import declarations *decls* bring, as for :meth:`_unit_imports`."""
+        explicit: dict[str, set[_Import]] = {}
+        wildcard: set[_Import] = set()
         for decl in decls:
             for item in self._children(decl, "package_import_item"):
                 idents = self._children(item, *_IDENTIFIER_TYPES)
@@ -2112,6 +2121,14 @@ class _Walker(_WalkerBase[_Scope]):
                 else:
                     wildcard.add(package)
         return explicit, wildcard
+
+    def _imports_inside(self, decl: TSNode) -> tuple[dict[str, set[_Import]], set[_Import]]:
+        """The packages that the subroutine *decl* imports in its own body (#704)."""
+        if decl.id not in self._inner_imports:
+            decls: list[TSNode] = []
+            self._find_all(decl, frozenset({"package_import_declaration"}), decls)
+            self._inner_imports[decl.id] = self._import_items(decls)
+        return self._inner_imports[decl.id]
 
     def _package_subs(self, node: TSNode) -> dict[str, list[_Subroutine]]:
         """This file's package subroutines by ``pkg.name``."""
@@ -2194,6 +2211,13 @@ class _Walker(_WalkerBase[_Scope]):
             return "", [], []
         name = self._hier_root(callee)
         explicit, wildcard = self._imports
+        around = call.parent
+        while around is not None and around.type not in _SUBROUTINE_TYPES:
+            around = around.parent
+        if around is not None:
+            inner = self._imports_inside(around)
+            explicit = {**explicit, **inner[0]}
+            wildcard = wildcard | inner[1]
         return name, sorted(explicit.get(name, ())), sorted(wildcard)
 
     @staticmethod
@@ -2445,7 +2469,6 @@ class _Walker(_WalkerBase[_Scope]):
             body = self._child(sub.decl, "function_body_declaration", "task_body_declaration")
             assert body is not None
             own = self._own_names(sub, body)
-            signals = self._unit_names - own
             calls = [(call, c, self._call_flow(call, c)) for call, c in self._known_calls(body)]
             sites = self._sites(body, calls)
             reads = {self._hier_root(n) for n in sites.reads}
@@ -2462,14 +2485,7 @@ class _Walker(_WalkerBase[_Scope]):
             )
             effects = _Effects(
                 *(
-                    frozenset(
-                        n
-                        for n in names
-                        if n in signals
-                        or "::" in n
-                        or is_hier_name(n)
-                        or (n not in own and self._may_be_shared(n))
-                    )
+                    frozenset(self._seen_in(sub, names, own))
                     for names in (all_reads, all_writes, reads, writes)
                 )
             )
@@ -2508,6 +2524,33 @@ class _Walker(_WalkerBase[_Scope]):
                 if child.type in ("variable_decl_assignment", "net_decl_assignment"):
                     out.add(self._identifier(child))
         return frozenset(out)
+
+    def _seen_in(self, sub: _Subroutine, names: Iterable[str], own: Container[str]) -> set[str]:
+        """What *names*, in the body of *sub* of the design unit, mean outside of it:
+        signals of the unit, and what may be a variable of a package or ``$unit``, as
+        the unit calls it. *own* are those of the body itself."""
+        out: set[str] = set()
+        for name in names:
+            if "::" in name or is_hier_name(name):
+                out.add(name)
+            elif name and name not in own:
+                found, decided = self._imported_inside(sub, name)
+                out |= found
+                if not decided and (name in self._unit_names or self._may_be_shared(name)):
+                    out.add(name)
+        return out
+
+    def _imported_inside(self, sub: _Subroutine, name: str) -> tuple[set[str], bool]:
+        """The variables (``pk::v``) that *name* may be by an import in the body of
+        *sub*, which comes before all that is around it, and whether it is one of
+        them for sure: the package may be in another file."""
+        if sub.source is None:
+            return set(), False
+        explicit, wildcard = self._imports_inside(sub.source)
+        packages = {package for package, _branches in explicit.get(name, wildcard)}
+        found = {package for package in packages if self._may_declare(package, name)}
+        known = any(name in (self._packages or {}).get(p, (frozenset(),))[0] for p in found)
+        return {f"{package}::{name}" for package in found}, name in explicit or known
 
     def _may_be_shared(self, name: str) -> bool:
         """Whether *name*, which the design unit declares as no signal, may be a
@@ -2640,9 +2683,14 @@ class _Walker(_WalkerBase[_Scope]):
             for name in names:
                 if "::" in name or (is_hier_name(name) and not in_package):
                     out.add(name)
-                elif not name or name in own or is_hier_name(name):  # none in a package
                     continue
-                elif name in variables:
+                if not name or name in own or is_hier_name(name):  # none in a package
+                    continue
+                found, decided = self._imported_inside(sub, name)
+                out |= found
+                if decided:
+                    continue
+                if name in variables:
                     out.add(f"{sub.home}::{name}")
                 elif name in explicit:
                     out.update(f"{p}::{name}" for p, _ in explicit[name] if may_have(p, name))
@@ -2760,12 +2808,22 @@ class _Walker(_WalkerBase[_Scope]):
         if checked is None:
             return None
         body, task_locals, writes, reads, free, skipped = checked
+        # A name that the body imports itself is one of the package (#704).
+        imported: dict[str, str] = {}
+        for name in free if sub.decl is not None else ():
+            if self._imported_inside(sub, name)[0]:
+                meant = self._seen_in(sub, [name], frozenset())
+                if len(meant) > 1:
+                    return None
+                imported[name] = meant.pop()
+        free = {imported.get(name, name) for name in free}
         if any(self._lookups(name, [sub], call) != [None] for name in free):
             return None  # its names may mean other nets than the caller's (#476)
         actuals = self._call_actuals(call, callee)
         if actuals is None:
             return None
         rename = {formal: self._bare_name(expr) for formal, expr in actuals.items()}
+        rename.update(imported)
         if not all(rename.values()) or free & locals_:
             return None
         directions = {name: way for name, way in sub.directions.items() if name in rename}
@@ -2895,7 +2953,12 @@ class _Walker(_WalkerBase[_Scope]):
                 writes |= effects.writes
                 reads |= effects.reads
         inputs = {name for name, way in sub.directions.items() if way == "input"}
-        return tuple(sorted(writes & known - inputs)), tuple(sorted(reads & known))
+        moved, seen = writes & known - inputs, reads & known
+        if sub.decl is not None and body is not None:
+            own = self._own_names(sub, body)
+            moved |= self._seen_in(sub, writes, own)
+            seen |= self._seen_in(sub, reads, own)
+        return tuple(sorted(moved)), tuple(sorted(seen))
 
     def _checked_body(
         self, sub: _Subroutine, source: TSNode | None, skipped: tuple[Moved, ...]
@@ -5132,6 +5195,21 @@ class _Walker(_WalkerBase[_Scope]):
             self._collect_signal_idents(expr, idents)
             for ident in idents:
                 emit(EdgeKind.READS, self._hier_root(ident), ident, "rhs")
+        called: set[str] = set()  # what the functions called in the inputs read
+        for expr in inputs:
+            for (name, where), sure in self._called_reads(expr):
+                called.add(name)
+                if where is None and (EdgeKind.READS, name) in emitted:
+                    continue
+                self._dataflow_ref(
+                    EdgeKind.READS,
+                    proc.id,
+                    name,
+                    expr,
+                    None if sure else CONFIDENCE_AMBIGUOUS,  # of a skipped branch (#575)
+                    role="call",
+                    blocks=None if where is None else list(where),
+                )
         out_index: set[str] = set()
         for lvalue in [*outs, *sides]:
             out_index |= lvalue_index(lvalue)
@@ -5185,14 +5263,14 @@ class _Walker(_WalkerBase[_Scope]):
         in_idents: list[TSNode] = []
         for expr in inputs:
             self._collect_signal_idents(expr, in_idents)
-        keep = out_index | genvars | {n for lv in sides for n in roots(lv)}
+        keep = out_index | genvars | called | {n for lv in sides for n in roots(lv)}
         self._record_select_drops(proc, picks, in_idents, set(), keep)
-        gate_reads = {name for kind, name in emitted if kind is EdgeKind.READS}
+        gate_reads = {name for kind, name in emitted if kind is EdgeKind.READS} - called
         self._record_elements(proc, inst, gate_reads, set())
         parts: dict[str, _Parts] = {"r": {}, "w": {}}
         for ident in in_idents:
             self._add_part(parts["r"], self._hier_root(ident), ident, genvars)
-        for name in out_index:
+        for name in out_index | called:
             self._add_part(parts["r"], name, None)
         for lvalue in [*outs, *sides]:
             targets: list[TSNode] = []
@@ -5815,6 +5893,11 @@ class _Walker(_WalkerBase[_Scope]):
         self._count_subtree_errors(node)
         keyword = self._child(node, "always_keyword")
         style = self._text(keyword) if keyword is not None else "always"
+        if "import" in self._text(node):  # in a block of it: as one of the unit (#704)
+            imports: list[TSNode] = []
+            self._find_all(node, frozenset({"package_import_declaration"}), imports)
+            for each in imports:
+                self._on_import(each)
         event_control = self._find_first(node, "event_control", max_depth=4)
         entries = self._event_entries(event_control)
         combinational = style in ("always_comb", "always_latch") or (

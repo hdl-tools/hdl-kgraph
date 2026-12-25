@@ -2275,8 +2275,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   whose width is not known, so two flops on it read `multi_bit_n_flop` (an implicit
   net of a connection or an `assign` has one bit). The body of a function or task may use
   the variable, too (#704): one of the module sees what the module sees, one of a package
-  the package's own variables and what the package imports, and the process, `assign`,
-  declaration or port expression that calls it reads or writes them, also through
+  the package's own variables and what the package imports, each also what its own body
+  imports, and the process, `assign`,
+  declaration, gate or port expression that calls it reads or writes them, also through
   other subroutines and other files. What a package's function reads is logic, as
   that of any function is. Not followed: a variable
   of `$unit` that a package's subroutine uses, for a call in another file; a
