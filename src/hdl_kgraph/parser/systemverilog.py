@@ -285,12 +285,6 @@ _OPAQUE_RE = re.compile(r"""//[^\n]*|/\*.*?(?:\*/|\Z)|"(?:\\.|[^"\\])*"|\\\S+"""
 #: ``g[0].q``), not one of a named connection (``.q(w)``).
 _MEMBER_RE = re.compile(r"(?<=[\w$\]])\s*\.\s*(\\?[A-Za-z_][\w$]*|\\[\w$]+)")
 
-#: The type of a port that may be of an interface type (``bif``, ``bif.m``).
-_BUS_TYPE_RE = re.compile(
-    r"\s*(?!(?:logic|reg|bit|wire|tri|int|integer|byte|time|real|string|input|output|inout|ref)\b)"
-    r"[A-Za-z_][\w$]*(?:\s*\.\s*[\w$]+)?\s*"
-)
-
 _ESCAPE = "\\"
 #: The label of a block, in front of it or behind its ``begin``.
 _BLOCK_RE = re.compile(
@@ -1249,9 +1243,7 @@ class _Walker(_WalkerBase[_Scope]):
         * ``unseen_reads``: ``{by: [names]}``, the nets of the unit read in a
           construct that is no process, assignment or connection of the graph.
           *by* is ``""``, or the name (a function, a named block, a modport
-          port) that has to be among some ``member_names`` for a reader outside;
-        * ``port_members``: ``{port: [names]}``, the members it names of the ports
-          without a direction, which may be of an interface (#572).
+          port) that has to be among some ``member_names`` for a reader outside.
         """
         code = _plain_code(self._text(node))
         for key, held in (
@@ -1260,8 +1252,6 @@ class _Walker(_WalkerBase[_Scope]):
         ):
             if held:
                 unit.attrs[key] = sorted(held)
-        if members := self._port_members(node, code):
-            unit.attrs["port_members"] = members
         found: dict[str, set[str]] = {}
 
         def names(region: TSNode) -> set[str]:
@@ -1301,27 +1291,6 @@ class _Walker(_WalkerBase[_Scope]):
         unseen = {by: sorted(read) for by, read in sorted(found.items()) if read}
         if unseen:
             unit.attrs["unseen_reads"] = unseen
-
-    def _port_members(self, node: TSNode, code: str) -> dict[str, list[str]]:
-        """What the unit *node*, whose text is *code*, names of each port that may be
-        of an interface type: one with a type that is one name, and no direction."""
-        header = self._child(node, *_HEADER_TYPES)
-        ports: list[TSNode] = []
-        if header is not None:
-            self._find_all(header, frozenset({"ansi_port_declaration"}), ports)
-        out: dict[str, list[str]] = {}
-        for port in ports:
-            idents = self._children(port, *_IDENTIFIER_TYPES)
-            typed = "".join(self._text(c) for c in port.children[:1])
-            if not idents or not _BUS_TYPE_RE.fullmatch(typed) or "\\" in self._text(idents[-1]):
-                continue
-            name = self._text(idents[-1])
-            found = re.findall(
-                rf"(?<![\w$.\\]){re.escape(name)}\s*(?:\[[^\]]*\]\s*)*\.\s*([A-Za-z_][\w$]*)", code
-            )
-            if found:
-                out[name] = sorted(set(found))
-        return out
 
     def _procedural_reads(self, region: TSNode) -> set[str]:
         """The names *region* reads, not those it only assigns."""

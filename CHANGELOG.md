@@ -375,6 +375,19 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A crossing through a SystemVerilog hierarchical name is listed (#571).** `u.q`, `g.q` of a
+  generate block, `top.a_q` from a unit below, `$root.top.u.q` and `b.q` of an interface
+  that the unit holds had no net, so a crossing through one was hidden without a warning. Such a
+  name is now read as a port, as an operand, a target, a clock, a reset or the actual of a
+  port, with a net for each instance. **More crossings are listed**, also in testbenches that
+  sample a net of the design in another clock. A testbench that looks at the first stage of
+  a synchronizer does not break it: the entry names the testbench in `read_by_name`, and only
+  a unit in `[build] top` counts as a reader. A name that leads to no net gives a warning. An
+  `update` after an edit of a file with such a name, or of a unit that one leads through, links
+  the whole design; other files are not parsed again. No schema or IR version change. Not yet
+  followed: a net of an interface port (#572) and VHDL external names. See
+  [the rules](docs/usage/analyses.md#hierarchical-names).
+
 - **A crossing through a variable of a package or of `$unit` is listed (#573).** `pk::v`,
   `v` after `import pk::*`, and a `v` declared outside of any module had no net, so a crossing through
   one was hidden, even with both flops in one module; so was one through `work.pk.v`
