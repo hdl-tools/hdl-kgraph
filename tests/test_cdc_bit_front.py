@@ -37,6 +37,11 @@ def _verdicts(root: Path, body: str, other: str = "cb", update: bool = False) ->
     (root / "top.sv").write_text(
         f"{_SY}  always_ff @(posedge ca) w[0] <= d[0];\n  {_OTHER[other]}\n  {body}\nendmodule\n"
     )
+    return _found(root, update)
+
+
+def _found(root: Path, update: bool = False) -> list[str]:
+    """What :func:`_verdicts` gives, for the sources in *root*."""
     (run_update if update else run_build)(root)
     store = SqliteStore(default_db_path(root))
     graph, _files, _meta = store.load()
@@ -91,6 +96,46 @@ def test_two_bits_that_cross_are_a_bus(tmp_path: Path) -> None:
     body = "sy u0 (cb, w[0], q[0]); sy u1 (cb, w[1], q[1]);"
     assert set(_verdicts(tmp_path, body, "ca")) == {"multi_bit_n_flop"}
     assert _verdicts(tmp_path, body, "cb") == ["n_flop"]
+
+
+_TWO_BITS = """module buf1 (input logic x, output logic y);
+  assign y = ~x;
+endmodule
+module top (input logic ca, cb, d, output logic [1:0] q);
+  logic a, b, c;
+  logic [1:0] m, e, f, g, h;
+  logic [2:0] w;
+  always_ff @(posedge ca) begin a <= d; end
+  always_ff @(posedge ca) begin b <= d; end
+  always_ff @(posedge cb) c <= d;
+  assign w[2] = c;
+  assign w[0] = a;
+"""
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("assign w[1] = a;", "n_flop"),
+        ("buf1 u (.x(a), .y(w[1]));", "n_flop"),
+        ("assign w[1] = b;", "logic_before_sync"),
+        # Through a module, and from farther away than is looked at: no weaker verdict.
+        ("buf1 u (.x(b), .y(w[1]));", "logic_before_sync"),
+        (
+            "assign e[1] = b; assign f[1] = e[1]; assign g[1] = f[1]; assign h[1] = g[1]; "
+            "assign w[1] = h[1];",
+            "logic_before_sync",
+        ),
+    ],
+)
+def test_a_second_register_on_the_other_bit_that_is_taken(
+    tmp_path: Path, body: str, expected: str
+) -> None:
+    (tmp_path / "top.sv").write_text(
+        f"{_TWO_BITS}  {body}\n"
+        "  always_ff @(posedge cb) m <= w[1:0];\n  always_ff @(posedge cb) q <= m;\nendmodule\n"
+    )
+    assert _found(tmp_path) == [expected]
 
 
 def test_update_gives_what_a_build_gives(tmp_path: Path) -> None:
