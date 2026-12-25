@@ -439,6 +439,15 @@ the major version, and schema changes ship with a migration.
   `query power-domains` (#528).** `create_power_domain PD -elements {u1[0]}` found the array and still
   listed `u1[0]` under `unresolved_elements`; so did `{g[0].w}` and a path. An instance that two
   objects name (`{u1[0] u1[1]}`) is listed once. No schema or IR version change.
+- **The names of tied nets and clock domains tell copies in generate blocks apart (#420).** With
+  `g2.u/sel` and `g3.u/sel` tied, `static_nets` said `["top.u.sel"]` and `static_net_count` 1; now
+  it says `["top.g2.u.sel", "top.g3.u.sel"]` and 2. The same goes for `static_derived`, the
+  `domains` of `same_clock`, `driver_domain` / `reader_domain` and the domains of reset-domain
+  crossings: a clock `div` of the copy `g1.u` reads `g1.u.div`, not `u.div`. Crossings from two such
+  clocks, which one entry held where their names were alike, are two entries (`cdc_group_count`); the
+  number of occurrences is the same. Three instances with
+  one name on one source line (`` `ifdef `` alternatives) no longer share a label. What is tied,
+  merged or waived is unchanged. No schema or IR version change.
 
 - **A crossing through a variable of a package or of `$unit` is listed (#573).** `pk::v`,
   `v` after `import pk::*`, and a `v` declared outside of any module had no net, so a crossing through

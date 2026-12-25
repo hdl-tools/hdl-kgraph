@@ -3156,10 +3156,17 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     each other appends its source line (the two sides of an `` `ifdef ``:
     `top.u`, `top.u@12`), or its file name and line when it is in another
     file (two definitions of one module: `u_core`,
-    `u_core@sram_model.sv:24`). This holds in `instances`,
+    `u_core@sram_model.sv:24`). Several on one line append what their node ids
+    do (`top.u`, `top.u@9`, `top.u@9:94`, #420). This holds in `instances`,
     `instance_contexts`, `launcher_instances`, the domain and reset-tree
-    `instances` and the `query cdc` / `query rdc` text; the domain names
-    (`u.ca`) are unchanged. `domains` and `instance_contexts`
+    `instances` and the `query cdc` / `query rdc` text, and since #420 in the
+    names of nets and domains: `static_nets` and `static_derived`
+    (`top.g2.u.sel`), `driver_domain` / `reader_domain`, the `domains` of
+    `same_clock` and those of the reset-domain crossings (`g1.u.div`); crossings
+    from `g1.u.div` and `g2.u.div` that no module's own names describe are two
+    entries, as those from `u0.div` and `u1.div` are. The
+    counts beside these lists count nets and domains, not their
+    names. `domains` and `instance_contexts`
     pick their (full) paths the same way; their `instance_count` is the
     number of paths, so a list there is cut exactly when it is larger. The
     optional keys are present only when they say something: the payload is

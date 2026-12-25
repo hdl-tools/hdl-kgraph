@@ -147,6 +147,7 @@ def clock_summary_sql(
     )
     view = index.view or view  # with the shared cells apart (#656)
     domain_objs = _clock_domain_objs(conn, view, clocked, names)
+    labels = clocks.path_labels(view)
     label = _labels_of(
         conn,
         {
@@ -156,6 +157,7 @@ def clock_summary_sql(
             for node_id in (site.formal_id, *site.net_ids)
         },
         names,
+        labels,
     )
     flow = NetFlow()
     other_rows: list[OtherRows] = []
@@ -254,21 +256,21 @@ def clock_summary_sql(
     return summary.assemble_clock_payload(
         summary.analysis_status(collapsed, ambiguous[0]),
         _clock_domains(conn, view, domain_objs, names),
-        added_rows(suspects, view.sources(flow), other_rows, names.name),
+        added_rows(suspects, view.sources(flow), other_rows, names.name, labels),
         summary.shape_alias_collapses(domain_objs, label),
         clocks.shape_instance_contexts(view, names.qual, names.name),
         ambiguous,
         clocks.capped_count(index),
-        clocks.shape_static(index, names.qual, names.name),
+        clocks.shape_static(index, names.qual, names.name, labels),
         rdc_keys,
         clocks.shape_same_clock(
-            index, groups, names.name, rdc_keys.pop("rdc_same_clock_suppressed_count", 0)
+            index, groups, names.name, rdc_keys.pop("rdc_same_clock_suppressed_count", 0), labels
         ),
         clocks.shape_unmatched(index),
         {
             **shape_compiles(compiles, names.qual),
             **shape_undecided(analyses, names.qual),
-            **shape_derived(index, names.qual, names.name),
+            **shape_derived(index, names.qual, names.name, labels),
         },
     )
 
@@ -1101,15 +1103,17 @@ def _scopes_of(conn: sqlite3.Connection, node_ids: set[str]) -> dict[str, dict[s
     return out
 
 
-def _labels_of(conn: sqlite3.Connection, node_ids: set[str], names: _Names) -> dict[str, str]:
+def _labels_of(
+    conn: sqlite3.Connection, node_ids: set[str], names: _Names, labels: Mapping[str, str]
+) -> dict[str, str]:
     """``id -> qualified_name or name``, for the alias-collapse evidence (#176).
 
     ``COALESCE(NULLIF(qualified_name, ''), name)`` matches the oracle's
     ``qualified_name or name`` on the empty string, which the parity test pins.
-    A per-instance copy (#180) is labelled through its instance path.
+    A per-instance copy (#180) is labelled through its instance path, with *labels*.
     """
     out: dict[str, str] = {
-        n: clocks.qualified_label(n, names.qual, names.name)
+        n: clocks.qualified_label(n, names.qual, names.name, labels)
         for n in node_ids
         if clocks.base_id(n) != n
     }
@@ -3069,9 +3073,9 @@ def _cdc_suspects(
             "file": attrs[base(sig)][1],
             "line": attrs[base(sig)][2],
             "driver_id": base(driver),
-            "driver_domain": clocks.display_name(root, names.name),
+            "driver_domain": clocks.display_name(root, names.name, labels),
             "reader_id": base(proc),
-            "reader_domain": clocks.display_name(reader_root, names.name),
+            "reader_domain": clocks.display_name(reader_root, names.name, labels),
             "confidence": conf,
             "declared_safe": verdict[0],
             "driver_instance": instance(driver),
