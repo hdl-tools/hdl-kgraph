@@ -151,6 +151,44 @@ def test_right_drivers_tell_no_instances_apart(tmp_path: Path) -> None:
     assert ("top.b_q", "top.z") in rows and ("top.a_q", "top.z") not in rows
 
 
+_IDLE = """module buff (input logic d, output logic q);
+  assign q = d;
+endmodule
+module top (input logic ca, cb, d, e, output logic x, q);
+  logic a, w;
+  always_ff @(posedge ca) a <= d;
+%s
+  buff s (.d(a), .q(q));
+  buff t (.d(w), .q());
+  always_ff @(posedge cb) x <= a;
+endmodule
+"""
+
+
+@pytest.mark.parametrize(
+    ("drive", "apart"),
+    [
+        ("", []),
+        ("  assign w = 1'b0;", []),
+        ("  assign w = e;", []),
+        ("  logic v; assign v = e & d; assign w = ~v;", []),
+        ("  always_ff @(posedge cb) w <= d;", []),  # on the reader's clock
+        ("  assign w = a & e;", []),  # the right register once more
+        ("  always_ff @(posedge ca) w <= d;", ["buff"]),
+        ("  logic v; always_ff @(posedge ca) v <= d; assign w = v & e;", ["buff"]),
+    ],
+    ids=["open", "tied", "input", "logic", "reader", "same", "register", "behind logic"],
+)
+def test_only_a_register_that_can_launch_tells_apart(
+    tmp_path: Path, drive: str, apart: list[str]
+) -> None:
+    """No module is analysed per instance for a net that brings no crossing."""
+    text = _IDLE % drive
+    payload = _build(tmp_path, text)
+    assert _rows(payload, text) == {("top.a", "top.x", payload["cdc_suspects"][0]["signal_name"])}
+    assert [c["module"] for c in payload["instance_contexts"]] == apart
+
+
 def test_more_ways_than_are_looked_at(
     tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
