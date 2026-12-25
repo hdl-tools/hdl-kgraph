@@ -1548,6 +1548,7 @@ class _Classifier:
         bits = self._bits if reader is not None else None
         wanted: dict[str, set[Any]] = defaultdict(set)
         judged: dict[str, set[Any]] = {}
+        narrowed = beside = False
         if bits is not None and reader is not None:
             wanted[sig] = bits.demands(reader, sig)
         for _ in range(4):
@@ -1560,6 +1561,7 @@ class _Classifier:
                 for proc in self._drivers(net):
                     if made is not None and proc != driver:
                         if proc not in made:
+                            narrowed = True
                             continue
                         for source, parts in made[proc].items():
                             wanted[source] |= parts
@@ -1577,6 +1579,8 @@ class _Classifier:
                             if chain and net != sig and not found and not links_met:
                                 self._through = True
                             links_met = True
+                        elif link[0] not in seen and made is not None:
+                            beside = True
                         continue
                     if proc in self._ix.proc_domain or proc in self._ix.ambiguous:
                         # another register drives it too
@@ -1587,10 +1591,17 @@ class _Classifier:
                     if net in shape.logic_lhs or shape.cond:
                         return None, Unsynchronized("logic_before_sync", self._base(proc))
                     copied = shape.copy_srcs.get(net, set()) - seen
-                    nxt |= copied if made is None else copied.intersection(made[proc])
+                    if made is not None and not copied <= made[proc].keys():
+                        narrowed = True
+                        copied = copied & made[proc].keys()
+                    nxt |= copied
             seen |= nxt
             # A net that a second way asks for more bits of is judged again.
             frontier = nxt | {net for net in judged if wanted[net] - judged[net]}
+        # The bits beside may make it a synchronizer only if every bit that is taken is
+        # known to come from *driver*: none by a link of another net, none out of the bound.
+        if narrowed and (beside or frontier):
+            return None, Unsynchronized("logic_before_sync" if found else "unknown")
         if len(found) == 1:
             return next(iter(found)), None
         # Several launching nets reach it, or none within the bound.
