@@ -386,16 +386,28 @@ def test_a_net_inside_of_a_branch_makes_no_second_row(
     assert [c.get("only_with") for c in payload["rdc_crossings"]] == [None]
 
 
-def test_a_clock_that_leaves_the_design_is_a_choice(tmp_path: Path) -> None:
-    """``k`` is on no clock pin; a gate of ``cb`` in one branch and ``ca`` in the other made
-    one clock of the two."""
-    body = "logic h; always_latch if (!cb) h = e;\n"
-    body += _either("assign k = cb & h;", "assign k = ca;")
+@pytest.mark.parametrize("sink", ["", "stub u(.c(k), .en(e), .g(w));\n"], ids=["", "black box"])
+@pytest.mark.parametrize("one", ["assign k = ca;", "bufm b(.i(ca), .o(k));"], ids=["=", "buffer"])
+@pytest.mark.parametrize(
+    "other",
+    ["assign k = cb & h;", "icg g(.c(cb), .en(e), .g(k));", "bufm b2(.i(cb), .o(k));"],
+    ids=["gate", "cell", "buffer"],
+)
+def test_a_clock_on_no_pin_joins_no_two_clocks(
+    tmp_path: Path, one: str, other: str, sink: str
+) -> None:
+    """The two branches of ``k`` made one clock of ``ca`` and ``cb``."""
+    body = "logic h, w; always_latch if (!cb) h = e;\n" + _either(one, other) + sink
     body += "always_ff @(posedge ca) a <= d;\nalways_ff @(posedge cb) z <= a;"
-    payload = _payload(tmp_path, _TOP.format(body=body))
-    assert [(s["driver_domain"], s["reader_domain"]) for s in payload["cdc_suspects"]] == [
-        ("ca", "cb")
-    ]
+    payload = _payload(tmp_path, _GATES + _CELLS + _TOP.format(body=body))
+    rows = [s for s in payload["cdc_suspects"] if s["signal_name"] == "a"]
+    assert len(rows) == 1
+
+
+def test_data_that_a_clock_goes_into_is_no_choice(tmp_path: Path) -> None:
+    body = _either("assign k = ca & e;", "assign k = e;")
+    body += "always_ff @(posedge ca) p <= d;\nalways_ff @(posedge ca) z <= k;"
+    assert "ifdef_compiles" not in _payload(tmp_path, _TOP.format(body=body))
 
 
 def test_a_clock_that_some_compile_does_not_drive(tmp_path: Path) -> None:

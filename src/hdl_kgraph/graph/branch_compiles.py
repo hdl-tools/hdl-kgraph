@@ -196,13 +196,16 @@ def branch_compiles(
     if not several and not contested:
         return NO_COMPILES
     clocked = on_clock({formal for _inst, formal in several} | contested)
+    # Clocks that two instances put on one net would be one clock, whoever reads the net.
+    beside = {net for net in contested - clocked if any(port for _i, port, _n in driven[net])}
     made: set[str] = set()
     alone = driven.keys() - contested
     if follow is not None and contested:
         origins = follow()
-        # Not one that only enables a clock, whatever its branches say. Clocks that two
-        # branches put on one net would be one clock, whoever reads the net.
-        made = origins.on_pins(contested) | on_clock(contested, behind=True)
+        # Not one that only enables a clock, whatever its branches say.
+        made = origins.on_pins(contested)
+        if ours := contested & clocked | beside:
+            made |= on_clock(ours, behind=True)
         unchanged = {
             net
             for net in made

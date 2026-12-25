@@ -4188,7 +4188,7 @@ Per task, median of 4 repetitions:
   instead of 6.7 s. One cell used 2000 times takes 1.4 s instead of 0.4 s, 4000 times 3 to 4 s
   instead of 0.6 s.
 
-  **Clock nets that `` `ifdef `` branches drive (#687, #689).** Base 638c628 (with #688): the
+  **Clock nets that `` `ifdef `` branches drive (#687, #689).** Base 0f5400a (with #688): the
   clock summary and all rows are byte-identical in the four runs (1 245 / 791 / 489 / 303
   crossings, 15 reset crossings). The clock gate and the clock mux of the SoC are written once
   per library, and give the same clock in each branch, so no further compile is analysed. The
