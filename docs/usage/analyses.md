@@ -1660,6 +1660,18 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   under `unresolved`, and `hdl-kgraph query unresolved` lists it. Two things are not read: a
   `generic map` in a binding, and the order of a component's ports where it is not
   that of the entity's and the instance connects by position.
+- <a id="vhdl-object-aliases"></a>**VHDL object aliases (#691).** With `alias x : std_logic is
+  q;`, `x` is read as `q`: a crossing, a clock and an SDC path have the name `q`, and no net `x`
+  is listed. An alias of a part is that part, in its own numbering: with `alias x :
+  std_logic_vector(1 to 4) is v(6 downto 3)`, `x(2)` is `v(5)`. The build warns where it cannot
+  tell what an alias stands for:
+  - the elements of an alias of a whole object that another file declares with another range;
+  - a bit of an alias used as a clock, where the alias has a type such as `byte_t`: it is read as
+    all of the object;
+  - an alias used where another net has the name of its object.
+
+  An alias of an external name (`<<signal ...>>`) is not read. `work.pk.x`, an alias with its
+  package in front, is read if the same file holds the package.
 - **A crossing is found whatever the depth of the logic in front of it
   (#213).** A net driven by combinational processes (no clock) takes the
   domains of every register reaching it through them, to a fixpoint: `assign
