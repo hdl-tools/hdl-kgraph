@@ -154,6 +154,18 @@ def test_a_configuration_gives_the_value(tmp_path: Path, decl: str, bound: str) 
     assert _listed(_build(tmp_path, files)) == {"[1]", "[2]", "[3]"}
 
 
+def test_a_configuration_adds_the_port_map(tmp_path: Path) -> None:
+    ports = "port (y, x : in std_logic; q : out std_logic_vector(3 downto 0));"
+    decl = f"component gc is generic (n : integer := 4); {ports} end component;"
+    decl += " for u : gc use entity work.ge;"
+    files = {
+        "e.vhd": _LEAF,
+        "t.vhd": _top("u : gc port map (a, cb, m);", decl),
+        "f.vhd": _CFG.format("port map (ck => x, d => y, q => q);"),
+    }
+    assert _listed(_build(tmp_path, files)) == {"[1]", "[2]", "[3]"}
+
+
 def test_two_instances_with_other_values(tmp_path: Path) -> None:
     text = _top(
         f"u : gc generic map (w => 2) {_MAP}; v : gc {_MAP.replace('m)', 'm2)')};",
