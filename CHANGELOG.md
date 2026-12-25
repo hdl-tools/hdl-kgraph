@@ -430,6 +430,15 @@ the major version, and schema changes ship with a migration.
   of a process. **More crossings are listed.** Arguments, locals and
   constants of that name are no variables. No schema or IR version change.
 
+- **A hierarchical name is no longer lost to a like-named declaration elsewhere (follow-up to #571
+  and #572).** `p.q` of an instance, a generate block or an interface port `p` was taken for a
+  variable `p` as soon as anything in the module was called `p`: a member of a struct, an
+  argument or local of a function, a loop variable, a parameter of another block. The crossing was
+  hidden without a warning. Now the innermost declaration that the reference sees decides, and
+  `top.p.q` leads past those of the blocks around it. `w[top.a_q]` in `top`, an index with the
+  name of the module itself, reads `a_q`, too. **More crossings are listed.** No schema or IR
+  version change.
+
 - **A crossing through an interface port is listed (#572).** `b.q` of a port `bif b`, `bif.m b` or
   `interface b` lost the `q`, and a connection `.b(bus)` said nothing about what is behind it, so
   a crossing between two modules on one interface was hidden without a warning. `b.q` now is a port

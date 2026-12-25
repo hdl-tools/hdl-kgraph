@@ -79,6 +79,9 @@ class _Hits:
     blocks: tuple[int, ...] = ()
     #: The name means something that is no net: a parameter, a function.
     constant: bool = False
+    #: The name starts at a parameter, a function or the like. The graph does not say in
+    #: which block that is declared, so another one may be meant.
+    stray: bool = False
 
 
 def _labels(node: Node) -> list[str]:
@@ -218,6 +221,8 @@ class HierNames:
                         hits.nets.append(_Found(net, child.id, part))
                     elif self._constant(target, behind):
                         hits.constant = True
+        elif rest:
+            hits.stray = True
         else:  # ``.b(bus.m)``, ``.b(g.bus)``: the modport or the instance itself, too
             hits.constant = True
 
@@ -284,7 +289,7 @@ class HierNames:
                 node = self._node(inst)
                 assert parent is not None
                 hits = self._look(parent, steps, _labels(node), node.attrs.get("blocks") or ())
-                constant = constant or (hits.constant and not hits.nets)
+                constant = constant or ((hits.constant or hits.stray) and not hits.nets)
                 if hits.nets:
                     own = own or self._make(unit, name, ())
                     net = self._stand_for(parent, steps, hits)
@@ -342,7 +347,7 @@ class HierNames:
 
     def _constant(self, unit: str, steps: Sequence[HierStep]) -> bool:
         hits = self._look(unit, steps, [], ())
-        return hits.constant and not hits.nets
+        return (hits.constant or hits.stray) and not hits.nets
 
     def _net(
         self, unit: str, steps: Sequence[HierStep], labels: list[str], blocks: Sequence[int]
@@ -384,7 +389,7 @@ class HierNames:
         outer, self._through = self._through, {self._unit_name(unit)}
         self._up[unit, name] = (None, False, self._through)  # in a unit that holds itself
         own: str | None = None
-        constant = False
+        constant = stray = False
         for inst in sorted(set(self._instances.get(self._entity(unit), ()))):
             parent = self._linker._enclosing_unit_id(inst)
             if parent is None or parent in seen:
@@ -393,8 +398,9 @@ class HierNames:
             hits = self._look(parent, steps, _labels(node), node.attrs.get("blocks") or ())
             rest = steps
             if not hits.nets and not hits.constant and self._unit_name(parent) == steps[0].name:
-                rest = steps[1:]
+                rest, stray = steps[1:], stray or hits.stray
                 hits = self._look(parent, rest, [], ()) if rest else hits
+            stray = stray or hits.stray
             constant = constant or (hits.constant and not hits.nets)
             if hits.nets:
                 plain = len(rest) == 1 and len(hits.nets) == 1
@@ -407,6 +413,7 @@ class HierNames:
             if net is not None:
                 own = own or self._make(unit, name, ())
                 self._tie(own, _Found(net, inst), down=False, several=False)
+        constant = constant or (stray and own is None)
         self._up[unit, name] = (own, constant, self._through)
         self._through = self._through | outer
         return own, constant
@@ -540,14 +547,19 @@ class HierNames:
         node = self._node(src)
         hits = self._look(unit, steps, _labels(node), node.attrs.get("blocks") or ())
         net: str | None = None
-        constant = hits.constant
+        constant, stray = hits.constant, hits.stray
         if hits.nets:
             net = self._stand_for(unit, steps, hits)
-        elif not constant:
+        elif not constant and len(steps) > 1 and steps[0].name == self._unit_name(unit):
+            # ``top.q`` in ``top``, in a block that has a ``q`` of its own.
+            hits = self._look(unit, steps[1:], [], ())
+            net = self._stand_for(unit, steps, hits) if hits.nets else None
+            constant, stray = hits.constant, stray or hits.stray
+        if net is None and not constant:
             net, constant = self._above(unit, steps)
             if net is None and not constant:
                 net = self._at_top(unit, steps)
-        return self._result(unit, name, net, constant)
+        return self._result(unit, name, net, constant or stray)
 
     def _result(
         self, unit: str, name: str, net: str | None, constant: bool
