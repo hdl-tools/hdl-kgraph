@@ -1579,7 +1579,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   variable index, an element that is itself a vector, a type name that does not
   lead to one plain packed vector or one-bit type, a parameter that instances
   give different values, that is overridden by position where an `` `ifdef ``
-  branch declares one of the parameters, or anywhere by `defparam`, a VHDL
+  branch holds a parameter or an override, or anywhere by `defparam`, a VHDL
   process as a reader, or a black box on the net.
   A hierarchical reference (`u.q[2]`, `bus.q[2]`, `$root.top.q[2]`, a VHDL
   external name) [can be a crossing of its own](#hierarchical-names), and it

@@ -4175,7 +4175,7 @@ Per task, median of 4 repetitions:
   24.4 s from the graph (22.3 to 27.7 s before) and 21.7 to 23.6 s from the database (18.8 to 24.4 s before; 3
   alternating runs on a busy machine).
 
-  **Type parameters among the parameters (#586).** Base e5c3f1e. On the SoC with its own SDC the clock
+  **Type parameters among the parameters (#586).** Base 694e0ac. On the SoC with its own SDC the clock
   summary is the same, with and without `SYNTHESIS`. It has no type parameter, and as many parameters as
   before.
 
