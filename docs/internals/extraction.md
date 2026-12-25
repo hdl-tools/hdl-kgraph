@@ -36,6 +36,10 @@
   the `FILE` (`attrs["shared"]`: `package` or `unit`). `pk::v` in a unit is a `SIGNAL` of
   that name without a file, a child of the unit, with a `REFERS_TO` edge to the
   variable; a bare `v` that an import brings is the variable itself
+- **Hierarchical names (#571):** `u.q` in a unit is a `SIGNAL` of that name without a file, too
+  (`attrs["hier"]`), with a `REFERS_TO` edge to `q` of the instance's unit, or to the
+  like net of the next unit on the way. The edge says which instance (`inst`) and
+  whether it leads into it (`down`) or out of it
 - **Interfaces / protocols (#170):** SV `modport`s → `MODPORT` nodes
   (`attrs["ports"]`: name + direction); per-unit port groups matching the
   `axi`/`axi-lite`/`apb`/`ahb`/`valid-ready` name families → `PROTOCOL` nodes

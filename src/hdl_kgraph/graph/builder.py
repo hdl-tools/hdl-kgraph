@@ -90,7 +90,7 @@ import functools
 import os
 import re
 from collections import defaultdict
-from collections.abc import Callable, Container, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Container, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from functools import partial
 from itertools import product, repeat
@@ -126,6 +126,7 @@ from hdl_kgraph.graph.const_expr import (
     sv_type_width,
 )
 from hdl_kgraph.graph.header_copies import split_header_copies
+from hdl_kgraph.graph.hier_names import HierNames, NamesElsewhere, link_names
 from hdl_kgraph.graph.name_globs import (
     CellGlob,
     every_bit,
@@ -143,7 +144,8 @@ from hdl_kgraph.graph.provenance import (
 from hdl_kgraph.graph.selects import vhdl_select
 from hdl_kgraph.graph.synchronizers import multi_bit
 from hdl_kgraph.graph.uvm import derive_test_covers
-from hdl_kgraph.graph.vhdl_bindings import Binding, Target, covered, governing
+from hdl_kgraph.graph.vhdl_bindings import Binding, Target, added, covered, governing
+from hdl_kgraph.graph.vhdl_generics import component_generics, generic_values, handed_on
 from hdl_kgraph.ids import (
     file_node_id,
     is_named,
@@ -154,7 +156,10 @@ from hdl_kgraph.ids import (
 )
 from hdl_kgraph.names import (
     EXTENDED_ID,
+    hier_name,
+    hier_steps,
     is_extended,
+    is_hier_name,
     vhdl_identifiers,
     vhdl_name,
 )
@@ -857,6 +862,24 @@ _VHDL_ELEMENT_RE = re.compile(
 )
 
 
+def _path_select(expr_text: str) -> tuple[str, str] | None:
+    """:func:`_select_shape` of a part of a net named by its path (``p.q[3]``, #571)."""
+    steps = hier_steps(expr_text)
+    if len(steps) < 2 or not steps[-1].selects:
+        return None
+    return hier_name(steps), " ".join(step.selects for step in steps)
+
+
+def _own_path(expr_text: str, paths: Collection[str]) -> str:
+    """*expr_text* with the path that it is alone, but for a select, as pass 1 names
+    it: one of *paths*, without ``$root`` and the name of the unit (#571)."""
+    steps = hier_steps(expr_text.strip().removeprefix("$root."))
+    for at in range(len(steps)):
+        if hier_name(steps[at:]) in paths:
+            return hier_name(steps[at:]) + steps[-1].selects
+    return expr_text
+
+
 def _vhdl_select(expr_text: str) -> tuple[str, str] | None:
     """``(base, index text)`` when the VHDL *expr_text* is ``base(...)...``: one
     name followed only by parentheses (#574), else ``None``. A call and a type
@@ -1051,6 +1074,8 @@ class _Linker:
         # first), and the memo of _bindings_of.
         self.bindings: defaultdict[tuple[str, str, str], list[Binding]] = defaultdict(list)
         self._bound: dict[str, list[tuple[Binding, Target] | None]] = {}
+        #: As ``bindings``, those that only add maps to another one (#697).
+        self._added_maps: defaultdict[tuple[str, str, str], list[Binding]] = defaultdict(list)
         # The same header spliced into several compilation units duplicates
         # its refs across IRs; emitted-edge identity keeps one of each.
         self._emitted: set[tuple[str, str, EdgeKind, float, tuple[tuple[str, str], ...]]] = set()
@@ -1103,14 +1128,18 @@ class _Linker:
         self._any_alias = any(
             "aliases" in n.attrs or "alias_ranges" in n.attrs for ir in file_irs for n in ir.nodes
         )
-        #: VHDL instance -> the ports of its component in order (#696), if known.
-        self._ports_of: dict[str, list[str] | None] = {}
+        #: VHDL instance -> the declaration of its component and the package that holds
+        #: it, if one does; ``None`` where the build has no declaration (#696, #697).
+        self._components: dict[str, tuple[dict[str, Any], str | None] | None] = {}
         #: VHDL unit -> ``(package, library, symbol)`` of its ``use`` clauses.
         self._used_packages: defaultdict[str, list[tuple[str, str | None, str]]] = defaultdict(list)
         #: SV scope -> ``(package, symbol)`` of its imports, ``*`` for all (#573).
         self._imports: defaultdict[str, list[tuple[str, str]]] = defaultdict(list)
         #: File -> name -> the nets declared in its ``$unit``.
         self._unit_nets: dict[str, dict[str, list[str]]] = {}
+        #: What resolves the references that name a net by its path (#571), once all
+        #: others are; ``None`` in the link of a part of the design.
+        self._waiting: list[Callable[[HierNames], None]] | None = None
         #: The packages that are not in the build -> the first ``pk::x`` that needs it.
         self._missing_packages: dict[str, str] = {}
         seen_local: set[tuple[str, str, EdgeKind]] = set()
@@ -1202,6 +1231,7 @@ class _Linker:
                     self._positional[id(ref)] = refs
 
     def link(self, file_irs: list[FileIR]) -> None:
+        self._waiting = []
         self.note_positional(file_irs)
         self.note_packages(file_irs)
         # BINDS first: configuration bindings must be on record before the
@@ -1234,8 +1264,10 @@ class _Linker:
             self._record_binding(ref)
         if self._any_alias:
             self._unalias_processes()
+        self._set_generics()
         for ref in deferred:
             self._resolve(ref)
+        link_names(self, self._waiting)
         self.check_alias_ranges()
         for src, by_pat in self.flat_ambiguous.items():
             if src in self.graph:
@@ -1285,9 +1317,9 @@ class _Linker:
 
     def _resolutions(
         self, ref: UnresolvedRef
-    ) -> list[tuple[list[str], float, dict[str, Any], list[list[Any]] | None]]:
+    ) -> list[tuple[list[str], float, dict[str, Any], Binding | None]]:
         """:meth:`_resolve_target` of *ref*, once per unit that the instance it is of
-        may be bound to, each with the port map of the binding (#686)."""
+        may be bound to, each with the binding, whose maps count (#686)."""
         src = self.node_obj.get(ref.src_id)
         if (
             src is not None
@@ -1370,14 +1402,14 @@ class _Linker:
 
     def _resolve_vhdl_instance(
         self, ref: UnresolvedRef, inst: Node
-    ) -> list[tuple[list[str], float, dict[str, Any], list[list[Any]] | None]]:
+    ) -> list[tuple[list[str], float, dict[str, Any], Binding | None]]:
         style = inst.attrs.get("style", "component")
         library = inst.attrs.get("library")
         if style == "configuration":
             return [(*self._resolve_via_configuration(ref, library), None)]
         if style != "component":
             return [(*self._resolve_entity_name(ref.target_name, ref, library), {}, None)]
-        out: list[tuple[list[str], float, dict[str, Any], list[list[Any]] | None]] = []
+        out: list[tuple[list[str], float, dict[str, Any], Binding | None]] = []
         for found in self._bindings_of(inst):
             if found is None:
                 # A component's default binding: a like-named entity, then the
@@ -1396,7 +1428,7 @@ class _Linker:
             if target.via is not None:
                 extra["via_configuration"] = target.via
             ids, confidence = self._resolve_entity_name(target.name, ref, target.library)
-            out.append((ids, confidence, extra, binding.port_map))
+            out.append((ids, confidence, extra, binding))
         if len({unit for ids, _c, _e, _m in out for unit in ids}) > 1:
             out = [(ids, min(c, CONFIDENCE_AMBIGUOUS), e, m) for ids, c, e, m in out]
         return out
@@ -1441,17 +1473,24 @@ class _Linker:
             arch = self.node_obj.get(self.parent.get(inst.id, ""))
             component = str(inst.attrs.get("target") or "")
             rows: list[Binding] = []
+            more: list[Binding] = []
             if arch is not None and arch.kind is NodeKind.ARCHITECTURE:
                 unit = self._library_unit(str(arch.attrs.get("of_entity") or ""), None, arch.id)
-                rows = [
-                    row
-                    for row in self.bindings.get((*unit, component), ())
-                    if row.block in (arch.name, None)
-                ]
+                rows, more = (
+                    [
+                        row
+                        for row in held.get((*unit, component), ())
+                        if row.block in (arch.name, None)
+                    ]
+                    for held in (self.bindings, self._added_maps)
+                )
             default = self.definitions.get((NodeKind.ENTITY, component)) or self._cross_language(
                 _SV_INSTANTIABLE, component
             )
             found = governing(inst, rows, bool(default)) if rows else [None]
+            if more:
+                library, name = self._library_unit(component, None, inst.id)
+                found = added(found, more, inst, Target(name, library))
             self._bound[inst.id] = found
         return found
 
@@ -1534,13 +1573,16 @@ class _Linker:
             blocks=tuple(attrs.get("blocks") or ()) if specification else None,
             targets=targets,
             port_map=attrs.get("port_map"),
+            generic_map=attrs.get("generic_map"),
         )
 
     def _record_binding(self, ref: UnresolvedRef) -> None:
-        targets = self._targets_of(ref.attrs, ref.target_name, ref.src_id)
+        adds = ref.attrs.get("aspect") == "incremental"
+        targets = () if adds else self._targets_of(ref.attrs, ref.target_name, ref.src_id)
         binding = self._binding(ref.attrs, targets, ref.src_id)
         for unit in self._units_bound(ref.attrs, ref.src_id):
-            self.bindings[(*unit, str(ref.attrs["component"]))].append(binding)
+            held = self._added_maps if adds else self.bindings
+            held[(*unit, str(ref.attrs["component"]))].append(binding)
         self._bound.clear()
 
     def _stub(self, ref: UnresolvedRef) -> str:
@@ -1782,25 +1824,63 @@ class _Linker:
             return [], 0.0
         ids, confidence = self._of_nets(nets)
         net = package_net_id(unit_id, name)
+        first = self.node_obj[ids[0]]
+        self.add_named_net(
+            unit_id,
+            net,
+            name,
+            {k: first.attrs[k] for k in ("type_text", "unpacked_dims") if k in first.attrs}
+            | {"refers_to": first.qualified_name},
+        )
+        for target in ids:
+            if not self.graph.has_edge(net, target):
+                self._emit_edge(net, target, EdgeKind.REFERS_TO, confidence, {})
+        return [net], confidence
+
+    def add_named_net(self, unit_id: str, net: str, name: str, attrs: dict[str, Any]) -> None:
+        """The net *net* of *unit_id*, if it is not there yet, that stands for one that
+        the unit names but does not declare (#571, #573)."""
         if net not in self.graph:
-            first = self.node_obj[ids[0]].attrs
             node = Node(
                 id=net,
                 kind=NodeKind.SIGNAL,
                 name=name,
                 qualified_name=f"{self.node_obj[unit_id].qualified_name}.{name}",
                 language=Language.SYSTEMVERILOG,
-                attrs={k: first[k] for k in ("type_text", "unpacked_dims") if k in first}
-                | {"refers_to": self.node_obj[ids[0]].qualified_name},
+                attrs=attrs,
             )
             _add_node(self.graph, node)
             self.node_obj[net] = node
         if not self.graph.has_edge(unit_id, net):
             _add_edge(self.graph, Edge(src=unit_id, dst=net, kind=EdgeKind.DECLARES))
-        for target in ids:
-            if not self.graph.has_edge(net, target):
-                self._emit_edge(net, target, EdgeKind.REFERS_TO, confidence, {})
-        return [net], confidence
+
+    def _by_path(self, unit_id: str, name: str) -> bool:
+        """Whether *name* in *unit_id* names a net by its path (``p.q``, #571)."""
+        return (
+            is_hier_name(name)
+            and self.node_obj[unit_id].language is not Language.VHDL
+            and name not in self._scope_index_for(unit_id)
+        )
+
+    def _wait(self, resolve: Callable[[HierNames], None]) -> None:
+        """Have *resolve* called when the instances are linked."""
+        if self._waiting is None:
+            raise NamesElsewhere
+        self._waiting.append(resolve)
+
+    def _path_target(
+        self, names: HierNames, unit_id: str, name: str, src_id: str
+    ) -> tuple[list[str], float]:
+        """:meth:`_scoped_signal_target` of the net of the path *name*. Its first step
+        may be a variable of a package (``s.a``), which is one net."""
+        shared = self._shared_items(unit_id, hier_steps(name)[0].name)
+        if not shared or names.starts(unit_id, name, src_id):
+            return names.resolve(unit_id, name, src_id)
+        nets = [item for item in shared if item.kind is NodeKind.SIGNAL]
+        if not nets:
+            return [], 0.0  # a member of a constant
+        ids, confidence = self._of_nets(nets)
+        return names.member(unit_id, name, ids, confidence)
 
     def _items_of(
         self, package: str, name: str, src_id: str, seen: frozenset[str] = frozenset()
@@ -1826,10 +1906,14 @@ class _Linker:
         return [self.node_obj[net] for net in nets.get(name, ())]
 
     def _shared_nets(self, unit_id: str, name: str) -> list[Node]:
-        """The nets that *name*, which *unit_id* does not declare, means: of a
-        package it uses, else of ``$unit``. The innermost scope that knows the name
-        decides, an import of the name before one of all; none if it means
-        something else there."""
+        """The nets that *name*, which *unit_id* does not declare, means
+        (:meth:`_shared_items`); none if it means something else."""
+        return [n for n in self._shared_items(unit_id, name) if n.kind is NodeKind.SIGNAL]
+
+    def _shared_items(self, unit_id: str, name: str) -> list[Node]:
+        """What *name*, which *unit_id* does not declare, means: an item of a package
+        it uses, else a net of ``$unit``. The innermost scope that knows the name
+        decides, an import of the name before one of all."""
         unit = self.node_obj[unit_id]
         if unit.language is Language.VHDL:
             return self._used_nets(unit_id, name)
@@ -1849,7 +1933,7 @@ class _Linker:
                     for item in self._items_of(package, name, unit_id)
                 }
                 if items:
-                    return [n for n in items.values() if n.kind is NodeKind.SIGNAL]
+                    return list(items.values())
         return []
 
     def _used_nets(self, unit_id: str, name: str) -> list[Node]:
@@ -1901,6 +1985,15 @@ class _Linker:
             if not self._declares_net(unit_id, ref.target_name):
                 return
             ref = replace(ref, attrs={k: v for k, v in ref.attrs.items() if k != "library_name"})
+        if self._by_path(unit_id, ref.target_name):
+
+            def resolve(names: HierNames) -> None:
+                nets, conf = self._path_target(names, unit_id, ref.target_name, ref.src_id)
+                for net in nets:
+                    self._emit(ref, net, conf)
+
+            self._wait(resolve)
+            return
         targets, confidence = self._scoped_signal_target(
             unit_id, ref.target_name, ref, ref.attrs.get("blocks")
         )
@@ -4643,9 +4736,15 @@ class _Linker:
             self._emit(ref, file_id, CONFIDENCE_RESOLVED)
 
     def _derive_port_dataflow(
-        self, ref: UnresolvedRef, port: Node, confidence: float, actual_text: str
+        self,
+        ref: UnresolvedRef,
+        port: Node,
+        confidence: float,
+        actual_text: str,
+        names: HierNames | None = None,
     ) -> None:
-        """Instance-level DRIVES/READS from a resolved CONNECTS binding."""
+        """Instance-level DRIVES/READS from a resolved CONNECTS binding; with *names*
+        if the actual names a net by its path (#571)."""
         direction = str(port.attrs.get("direction", ""))
         flows = _PORT_DIRECTION_FLOW.get(direction)
         if flows is None or not actual_text or actual_text == ".*":
@@ -4657,12 +4756,29 @@ class _Linker:
         # What the text does not name as such: an escaped name, a net that a
         # function called in it reads (#520).
         facts = ref.attrs.get("expr_facts") or {}
-        implied = {*facts.get("data", ()), *facts.get("index", ())}.difference(lexed)
+        said = {*facts.get("data", ()), *facts.get("index", ())}
+        paths = set() if vhdl else {name for name in said if is_hier_name(name)}
+        given = actual_text
+        if paths:  # the words of the text are not the names it holds
+            lexed = []
+            actual_text = _own_path(actual_text, paths)
+        implied = said.difference(lexed)
         identifiers = [*lexed, *sorted(implied)]
         if not identifiers:
             return  # a constant actual: no dataflow
         unit_id = self._enclosing_unit_id(ref.src_id)
         if unit_id is None:
+            return
+        paths = {name for name in paths if self._by_path(unit_id, name)}
+        if paths and names is None:
+            last = self._last_match
+
+            def resolve(names: HierNames) -> None:
+                held, self._last_match = self._last_match, last
+                self._derive_port_dataflow(ref, port, confidence, given, names)
+                self._last_match = held
+
+            self._wait(resolve)
             return
         base = confidence if len(identifiers) == 1 else min(confidence, CONFIDENCE_AMBIGUOUS)
         if len(flows) > 1:  # inout: direction is a guess either way
@@ -4673,8 +4789,12 @@ class _Linker:
         resolved = [
             (
                 name,
-                *self._scoped_signal_target(
-                    unit_id, vhdl_name(name) if vhdl else name, ref, blocks
+                *(
+                    self._path_target(names, unit_id, name, ref.src_id)
+                    if names is not None and name in paths
+                    else self._scoped_signal_target(
+                        unit_id, vhdl_name(name) if vhdl else name, ref, blocks
+                    )
                 ),
             )
             for name in identifiers
@@ -4771,7 +4891,7 @@ class _Linker:
         design does not declare — is dynamic: ``None``, as for any expression. So is
         one with a name of a package (``x[pk::K]``), which may not be in the build.
         """
-        shape = _select_shape(actual_text)
+        shape = _path_select(actual_text) or _select_shape(actual_text)
         if shape is None:
             return None
         base_name, index_text = shape
@@ -4845,23 +4965,28 @@ class _Linker:
         if ref.edge_kind in _SCOPED_REF_KINDS:
             self._resolve_scoped(ref)
             return
-        if ref.attrs.get("aspect") == "open":
+        if ref.attrs.get("aspect") in ("open", "incremental"):
             return  # a configuration's ``use open`` names no unit (#686)
         named = self._by_component(ref)
-        for targets, confidence, extra, port_map in self._resolutions(ref):
+        for targets, confidence, extra, binding in self._resolutions(ref):
             if ref.edge_kind not in (EdgeKind.CONNECTS, EdgeKind.PARAMETERIZES):
                 for target in targets:
                     self._emit(ref, target, confidence, extra=extra)
                 continue
             child_kind = NodeKind.PORT if ref.edge_kind is EdgeKind.CONNECTS else NodeKind.PARAMETER
             for target in targets:
-                for bound in self._mapped(ref, named, target, port_map):
+                for bound in self._mapped(ref, named, target, binding):
                     self._resolve_binding(bound, target, confidence, child_kind, extra)
 
-    def _component_ports(self, inst: Node) -> list[str] | None:
-        """The ports of the component that *inst* names, in the order of its
-        declaration (#696): the innermost in its architecture, then that of the entity,
+    def _component_of(self, inst: Node) -> tuple[dict[str, Any], str | None] | None:
+        """The declaration of the component that *inst* names (#696), and the package that
+        holds it, if one does: the innermost in its architecture, then that of the entity,
         then one of a package it names or uses. ``None`` if the build holds none."""
+        if inst.id not in self._components:
+            self._components[inst.id] = self._find_component(inst)
+        return self._components[inst.id]
+
+    def _find_component(self, inst: Node) -> tuple[dict[str, Any], str | None] | None:
         name = str(inst.attrs.get("target") or "")
         unit_id = self._enclosing_unit_id(inst.id)
         if inst.attrs.get("style", "component") != "component" or unit_id is None:
@@ -4880,8 +5005,118 @@ class _Linker:
                 if held["blocks"] == blocks[: len(held["blocks"])]
             ]
             if seen:
-                return list(max(seen, key=lambda held: len(held["blocks"]))["ports"])
+                node = self.node_obj[scope]
+                package = node.name if node.kind is NodeKind.VHDL_PACKAGE else None
+                return max(seen, key=lambda held: len(held["blocks"])), package
         return None
+
+    def _set_generics(self) -> None:
+        """Give each VHDL instance the generics of the unit it is bound to (#697): its
+        ``param_overrides``, by which all that follows computes values. The IR keeps what
+        the file says."""
+        for (kind, _name), ids in self.definitions.items():
+            for inst_id in ids if kind is NodeKind.INSTANCE else ():
+                inst = self.node_obj[inst_id]
+                if inst.language is not Language.VHDL:
+                    continue
+                before = inst.attrs.get("param_overrides")
+                given = self._generics_given(inst, before or [])
+                if given is None or given == (before or []):
+                    continue
+                attrs = {k: v for k, v in inst.attrs.items() if k != "param_overrides"}
+                if given:
+                    attrs["param_overrides"] = given
+                self.node_obj[inst_id] = replace(inst, attrs=attrs)
+                self.graph.nodes[inst_id]["attrs"] = attrs
+
+    def _generics_given(self, inst: Node, given: list[Any]) -> list[Any] | None:
+        """``[generic, expression]`` for each generic of the unit behind *inst* that does
+        not keep its own default; ``None`` if the build holds no such unit. One that the
+        bindings which may count do not agree on is not known (``c.n``)."""
+        component = str(inst.attrs.get("target") or "")
+        by_component = inst.attrs.get("style", "component") == "component"
+        held = self._component_of(inst) if by_component else None
+        defaults = component_generics(held[0].get("generics") or (), held[1]) if held else None
+        values: dict[str, set[str | None]] = {}
+        for unit, binding in self._units_behind(inst):
+            kids = self._generics_in(unit)
+            if by_component:
+                maps = (binding.generic_map, binding.rebound) if binding else (None, ())
+                found = generic_values(component, defaults, given, *maps, list(kids))
+            elif self.node_obj[unit].language is Language.VHDL and [None, "open"] not in given:
+                return None  # it is written that way
+            else:
+                found = generic_values(component, {}, given, given, (), list(kids))
+            for name, kid in kids.items():
+                values.setdefault(kid, set()).add(found.get(name))
+        if not values:
+            return None
+        return [
+            [name, next(iter(exprs)) if len(exprs) == 1 else f"{component}.{vhdl_name(name)}"]
+            for name, exprs in values.items()
+            if exprs != {None}
+        ]
+
+    def _generics_in(self, unit: str) -> dict[str, str]:
+        """Compared name -> name of the generics or parameters of *unit*, in order."""
+        kids = [
+            kid
+            for kid in self.children.get(unit, ())
+            if kid.kind is NodeKind.PARAMETER and not kid.attrs.get("is_localparam")
+        ]
+        kids.sort(key=lambda kid: kid.attrs.get("index", 0))
+        out: dict[str, str] = {}
+        for kid in kids:
+            out.setdefault(vhdl_name(kid.name), kid.name)
+        return out
+
+    def _units_behind(self, inst: Node) -> Iterator[tuple[str, Binding | None]]:
+        """The entities and modules of the design that the VHDL instance *inst* may be of,
+        each with the binding of a component."""
+        name = str(inst.attrs.get("target") or "")
+        library = inst.attrs.get("library")
+        ref = UnresolvedRef(edge_kind=EdgeKind.INSTANTIATES, src_id=inst.id, target_name=name)
+        if inst.attrs.get("style", "component") != "component":
+            found: list[tuple[Binding, Target] | None] = [None]
+            if inst.attrs.get("style") == "configuration":
+                name = self._bound_units(inst)[0]
+        else:
+            found = self._bindings_of(inst)
+        for row in found:
+            binding, target = row or (None, Target(name, library))
+            known = self.definitions.get((NodeKind.ENTITY, target.name)) or self._cross_language(
+                _SV_INSTANTIABLE, target.name
+            )
+            if target.missing is None and known:
+                for unit in self._resolve_entity_name(target.name, ref, target.library)[0]:
+                    yield unit, binding
+
+    def _generic_refs(
+        self, ref: UnresolvedRef, target: str, binding: Binding | None
+    ) -> list[UnresolvedRef]:
+        """The override *ref* of a component's generic as those of the generics of
+        *target* that get their value from it (#697)."""
+        inst = self.node_obj[ref.src_id]
+        held = self._component_of(inst)
+        names = [str(generic[0]) for generic in held[0].get("generics") or ()] if held else None
+        kids = self._generics_in(target)
+        name, at = ref.attrs.get("param_name"), ref.attrs.get("position")
+        if at is not None:
+            order = names if names is not None else list(kids)
+            name = order[at] if at < len(order) else None
+        if name is None or not kids:
+            return [ref]
+        maps = (binding.generic_map, binding.rebound) if binding is not None else (None, ())
+        value = str(ref.attrs.get("value_text") or "")
+        given = handed_on(vhdl_name(name), value, *maps, list(kids))
+        attrs = {**ref.attrs, "position": None}
+        # One that no generic gets its value from is an override of the unit itself.
+        found = [(kids[to], text) for to, text in given.items()] or [(name, value)]
+        return [
+            replace(ref, attrs={**attrs, "param_name": to, "value_text": text})
+            for to, text in found
+            if given or name not in kids
+        ]
 
     def _by_component(self, ref: UnresolvedRef) -> UnresolvedRef:
         """The connection *ref* of a VHDL component by position as one by the name of the
@@ -4895,10 +5130,9 @@ class _Linker:
             or inst.language is not Language.VHDL
         ):
             return ref
-        if inst.id not in self._ports_of:
-            self._ports_of[inst.id] = self._component_ports(inst)
-        ports = self._ports_of[inst.id]
-        if ports is None or position >= len(ports):
+        held = self._component_of(inst)
+        ports = held[0]["ports"] if held is not None else []
+        if position >= len(ports):
             return ref
         return replace(ref, attrs={**ref.attrs, "port_name": ports[position], "position": None})
 
@@ -4907,13 +5141,20 @@ class _Linker:
         ref: UnresolvedRef,
         named: UnresolvedRef,
         target: str,
-        port_map: list[list[Any]] | None,
+        binding: Binding | None,
     ) -> list[UnresolvedRef]:
         """The connection *ref* of a component's port, *named* by it (:meth:`_by_component`),
-        as those of the ports of *target* that the *port_map* of the binding maps it to
+        as those of the ports of *target* that the port map of the *binding* maps it to
         (#686), or that has its name."""
+        inst = self.node_obj.get(ref.src_id)
+        if inst is None or inst.language is not Language.VHDL:
+            return [ref]
+        if ref.edge_kind is not EdgeKind.CONNECTS:
+            style = inst.attrs.get("style", "component")
+            return self._generic_refs(ref, target, binding) if style == "component" else [ref]
         name = named.attrs.get("port_name")
-        if ref.edge_kind is not EdgeKind.CONNECTS or name is None:
+        port_map = binding.port_map if binding is not None else None
+        if name is None:
             return [ref]
         if not port_map and named is ref:
             return [ref]
@@ -5448,7 +5689,8 @@ def _settle_implicit_nets(linker: _Linker) -> None:
             continue
         edges = list(graph.in_edges(net, keys=True, data=True))
         attrs.pop("undeclared", None)
-        if not any(_makes_net(linker, src, d) for src, _, _, d in edges):
+        makes = not is_hier_name(str(data["name"]))  # ``p.q`` is no implicit net (#571)
+        if not makes or not any(_makes_net(linker, src, d) for src, _, _, d in edges):
             attrs["undeclared"] = True
         declared = {src for src, _, _, d in edges if d["kind"] is EdgeKind.DECLARES}
         if len(declared) == 1:
@@ -5497,4 +5739,8 @@ def _gc_orphan_stubs(graph: nx.MultiDiGraph) -> None:
         for u, _v, d in graph.in_edges(node_id, data=True):
             if d["kind"] is EdgeKind.DECLARES and u in stubs and u not in keep:
                 pending.append(u)
+        # The nets a hierarchical name leads through (#571) are there for it alone.
+        for _u, v, d in graph.out_edges(node_id, data=True):
+            if d["kind"] is EdgeKind.REFERS_TO and v in stubs and v not in keep:
+                pending.append(v)
     graph.remove_nodes_from(stubs - keep)

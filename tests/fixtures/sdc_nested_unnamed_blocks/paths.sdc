@@ -1,0 +1,6 @@
+create_clock -name a -period 5 [get_ports ca]
+create_clock -name b -period 7 [get_ports cb]
+set_false_path -from [get_cells u/genblk1.gg.a_q_reg]
+set_false_path -to [get_cells genblk1.hh.v/q_reg]
+set_false_path -to [get_cells yes.w/q_reg]
+set_false_path -from [get_cells u/gg.a_q_reg]

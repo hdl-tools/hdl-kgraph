@@ -322,6 +322,7 @@ _FIXTURE_SETS = [
     ["package_nets/pkg.sv", "package_nets/units.sv"],
     ["package_nets/unit.sv", "package_nets/unit.svh"],
     ["package_nets/pkg.vhd", "package_nets/units.vhd"],
+    ["hier_names/design.sv"],
     # #658: one buffer module on a clock and on data, without a plain net there.
     ["cdc_shared_clock_buffer/top.sv"],
     ["cdc_shared_clock_buffer/top.vhd"],
@@ -931,12 +932,19 @@ _FIXTURE_SETS = [
         f"vhdl_component_port_order/{n}"
         for n in ("leaf.vhd", "leaf.sv", "pk.vhd", "top.vhd", "clocks.sdc")
     ],
+    # #697: generics from the component's default and the generic map of a binding.
+    [
+        f"vhdl_component_generics/{n}"
+        for n in ("leaf.vhd", "leaf.sv", "pk.vhd", "top.vhd", "clocks.sdc")
+    ],
     # #481: names of set_case_analysis in braces, quotes and lists.
     ["sdc_case_spellings/top.sv", "sdc_case_spellings/ties.sdc"],
     # #431: get_pins globs that match pins of an instance and nets in it.
     ["sdc_pin_globs/base.sv", "sdc_pin_globs/globs.sdc"],
     # #589: Design Compiler's bits of arrays, of named types and of nets.
     ["sdc_net_bits/top.sv", "sdc_net_bits/bits.sdc"],
+    # #690: a named generate block that is alone in an unnamed one.
+    ["sdc_nested_unnamed_blocks/blocks.sv", "sdc_nested_unnamed_blocks/paths.sdc"],
     # #428: selects that are copies and inversions of a tied net.
     ["tie_copies/top.sv", "tie_copies/ties.sdc"],
     # #693: ties on some bits of a vector, and on one that it does not have.

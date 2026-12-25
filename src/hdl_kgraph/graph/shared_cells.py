@@ -120,6 +120,8 @@ class _JoinedNets:
         self._pieces = clocks.alias_uf(
             (formal, next(iter(nets))) for formal, nets in actuals.items() if len(nets) == 1
         )
+        for net, other in clocks.named_twice(every):  # #571
+            self._pieces.union(net, other)
         find = self._pieces.find
         #: net -> its joining ports, each with the nets of its instances
         self.ports: dict[str, list[tuple[str, set[str]]]] = defaultdict(list)

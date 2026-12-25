@@ -72,6 +72,20 @@ def _is_stub(g: nx.MultiDiGraph, node_id: str) -> bool:
     return bool(g.nodes[node_id]["attrs"].get("unresolved"))
 
 
+def _by_name(g: nx.MultiDiGraph, node_id: str, kinds: Iterable[EdgeKind]) -> bool:
+    """Whether a net that names the net *node_id* by its path has an edge of *kinds*
+    (#571)."""
+    seen, work = {node_id}, [node_id]
+    while work:
+        for name, _v, d in g.in_edges(work.pop(), data=True):
+            if d["kind"] is EdgeKind.REFERS_TO and name not in seen:
+                seen.add(name)
+                work.append(name)
+                if any(e["kind"] in kinds for _, _, e in g.in_edges(name, data=True)):
+                    return True
+    return False
+
+
 def _declaring_unit(g: nx.MultiDiGraph, node_id: str) -> str | None:
     for parent, _, d in g.in_edges(node_id, data=True):
         if d["kind"] is EdgeKind.DECLARES:
@@ -169,6 +183,8 @@ def undriven_signals(
             continue  # interface signals are driven through modports/instances
         if any(d["kind"] is EdgeKind.DRIVES for _, _, d in g.in_edges(node_id, data=True)):
             continue
+        if _by_name(g, node_id, (EdgeKind.DRIVES,)):
+            continue
         what = "output port" if kind is NodeKind.PORT else "signal"
         file, line = _location(g, node_id)
         findings.append(
@@ -200,6 +216,8 @@ def unread_signals(
         if unit is not None and g.nodes[unit]["kind"] is NodeKind.INTERFACE:
             continue
         if any(d["kind"] in _READ_LIKE for _, _, d in g.in_edges(node_id, data=True)):
+            continue
+        if _by_name(g, node_id, _READ_LIKE):
             continue
         file, line = _location(g, node_id)
         findings.append(
