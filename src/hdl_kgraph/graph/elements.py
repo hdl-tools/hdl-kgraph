@@ -464,6 +464,20 @@ class Declarations:
         known = frozenset(value for value in found if value is not None)
         return known if len(known) == len(found) else None
 
+    def choices(self, scope: str, name: str, texts: Iterable[str]) -> list[int]:
+        """The values of the parameter *name* of the unit *scope* where its instances
+        give it several (#753), for the selects *texts*. None of a parameter with a size
+        of its own (``2'd3``) in more than ``[K]``, where a number in its place would not
+        wrap as it does."""
+        found = self.values(scope, name)
+        if found is None or len(found) < 2:
+            return []
+        if (scope, name) in self._sized and any(
+            name in _NAME_RE.findall(text.replace(f"[{name}]", "")) for text in texts
+        ):
+            return []
+        return sorted(found)
+
     def _parameter(self, scope: str, name: str, depth: int) -> frozenset[int] | None:
         key = (scope, name)
         if key not in self._values:

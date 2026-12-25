@@ -2039,3 +2039,9 @@ one by position has in the INSTANCE attr `param_overrides`: its branches
 (`[["W", "4", [...]], ["V", "2"]]`). Its ref in a skipped branch has the confidence 0.6. No
 table, column, metadata key or IR encoding changes. `update` rebuilds a database another
 version of the tool wrote (#526); until then both overrides stay at 1.0.
+
+### Bits that a parameter selects need no bump (#753)
+
+#753 reads `w[K]` as the bits that the instances of the module select, so the stored
+`clock_domains` payload has fewer rows. No attr, table, column, metadata key or IR encoding changes.
+`update` rebuilds a database another version of the tool wrote (#526).

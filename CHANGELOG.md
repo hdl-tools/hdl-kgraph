@@ -11,6 +11,12 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **Instances that select different bits by a parameter read only these bits (#753). Fewer false
+  alarms.** `s <= w[K]` counted as a read of all of `w` as soon as two instances had different values
+  of `K`, so a bit of another clock that no instance reads was a crossing. The select now stands for
+  the bits of all known values. The rows of a module still stand for all its instances. No schema or
+  IR version change.
+
 - **A type parameter has its position among the parameters (#586). Fewer false alarms.** With
   `#(parameter type T = logic, parameter int K = 0)`, `el #(logic, 3)` set `K` to `logic` and `3` to
   nothing. `T` is a PARAMETER node now, with `is_type`, and `K` is 3. The same goes for parameters

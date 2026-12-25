@@ -15959,3 +15959,42 @@ def test_incremental_matches_full_type_parameters(
     assert updated != before
     run_build(tmp_path)
     assert updated == _tables(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "listed"),
+    [
+        (".K(2)", ".K(1)", True),
+        ("  rx #(.K(3)) u1 (cb, w, q[1]);", "", False),
+        (".K(3)", ".K(d)", True),
+        ("endmodule", "  defparam u1.K = 1;\nendmodule", True),
+    ],
+    ids=["value", "one", "unknown", "defparam"],
+)
+@pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
+def test_incremental_matches_full_parameter_values(
+    tmp_path: Path, fixtures_dir: Path, old: str, new: str, listed: bool, back: bool
+) -> None:
+    """#753: the select stands in a file that the edit of an instance does not touch."""
+
+    def crosses() -> bool:
+        return bool(json.loads(_clock_summary(tmp_path) or "{}")["cdc_suspects"])
+
+    text = (fixtures_dir / "cdc_parameter_values" / "top.sv").read_text()
+    unit, top = text.split("endmodule\n", 1)
+    (tmp_path / "rx.sv").write_text(unit + "endmodule\n")
+    (tmp_path / "top.sv").write_text(top)
+    if back:
+        _replace(tmp_path, "top.sv", old, new)
+        old, new = new, old
+    run_build(tmp_path)
+    assert crosses() is (listed and back)
+    if old:
+        _replace(tmp_path, "top.sv", old, new)
+    else:
+        (tmp_path / "top.sv").write_text(top)
+    _update(tmp_path)
+    updated = _tables(tmp_path)
+    assert crosses() is (listed and not back)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
