@@ -18,6 +18,40 @@ the major version, and schema changes ship with a migration.
   out. A bit that a parameter selects (`d[K]`) counts as one bit also when an instance gives `K`
   by position. `lint` has no finding for a type. No schema or IR version change.
 
+- **A header that a skipped `` `ifdef `` branch includes keeps the confidence 1.0 where the
+  build without defines reads it, too (#537).** With the `` `include `` in a branch of a file
+  that compiles first, its modules, connections and crossings were at 0.6, although a later
+  file includes it for real, and a filter on the confidence dropped them. Now the copy of the
+  selected code counts, whichever comes first. A file that includes a header twice, in two
+  branches or in a branch and outside of it, had each module and each crossing twice; now it
+  has them once. No schema version change; needs a rebuild, which `update` does.
+
+- **A named parameter override in a skipped `` `ifdef `` branch has the confidence 0.6 (#539).**
+  `` `ifdef S .W(4), `else .W(8), `endif `` gave `W` two values at 1.0, and the widths in the
+  design followed the last one, whichever branch it is in. The one of the selected code now has
+  1.0 and gives the value, as an override by position and a port connection by name do. An
+  override that only a skipped branch has, by name or by position, no longer gives a value: the
+  compile without defines has the default. The bit that a synchronizer module picks by a
+  parameter (`s <= d[K]`) is judged by that value: `n_flop` instead of `multi_bit_n_flop` where
+  the override of `K` is in both branches. A `redundant-override` finding has the confidence of
+  its override. No schema version change; needs a rebuild, which `update` does.
+
+- **A bit that a constant of a package or of `$unit` selects is one bit (#587). Fewer false
+  alarms.** `s <= q[K];` with `import pk::*;` read as a multiplexer (`logic_in_chain`), as `K` was
+  taken for a net that nothing declares, and `q[pk::K]` as all of `q` (`multi_bit_n_flop`). Both are
+  `n_flop` now, as with a `K` of the module. `K` may be a parameter, a localparam or an enum member,
+  also one of the module, and part of an expression, a loop bound or a range. Nets, names that no
+  package of the build has and names that two packages have read as before. `q[1]` in one process
+  and `q[K]` in another are one bit if `K` is 1. An `update` after a package lost
+  a constant, or got one that another file uses, links the whole design. No schema or IR version change.
+
+- **A comment in a SystemVerilog expression or behind an attribute no longer counts as code (#588).
+  Fewer false alarms.** `q <= b ^ /* gray */ (b >> 1);` was no gray code, `{s[2:0], /* in */ a}` no
+  shift, `q[1 /* ready */]` not one bit, and `(* ASYNC_REG = "TRUE" *) // first stage` in front of
+  the next line no attribute. The parser now reads the code as if the comments were not there, so
+  parameter defaults and expressions in the graph have none either. No schema or IR version change;
+  a database that another version wrote is rebuilt by the next `update`.
+
 - **A bus through one synchronizer module per bit is no longer `n_flop` (#570). More crossings read
   unsynchronized.** A generate loop, an instance array or instances by hand that give each bit
   of a register a synchronizer of one bit were judged by the width of its port. The bits that get
@@ -35,6 +69,16 @@ the major version, and schema changes ship with a migration.
   open. Where the connection by name is in an `` `ifdef `` branch, the `.*` connects the port
   in the compiles without it, and the crossings of each are listed (`only_with`). No schema or IR
   version change.
+
+- **`` `ifdef `` branches of a port list may end without a comma, whatever they end with (#735).
+  Crossings that were hidden come back.** Where a branch ended in `.name`, `.*` or a plain
+  expression and another one followed, or one branch connected by name and the other by position,
+  the file did not parse with all branches. The list was then read as in a compile without defines,
+  with a warning about the parse only, and the crossings of its other branches were not listed.
+  The ports and the parameters of a module header and `#(...)` overrides, whose skipped branches
+  were left out in the same way, are read as well.
+  Two branches that together make a valid expression (`q` and `.c(c)`) were read as one, with no
+  warning at all. No schema or IR version change.
 
 - **A clock net that `` `ifdef `` branches drive differently is analysed in each choice
   (#689). More crossings are listed.** With `assign k = ca;` in a branch that the build
@@ -477,6 +521,19 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A name of a modport continues no direction of a skipped `` `ifdef `` branch (#541).** In `modport
+  master (output tlast,` then `` `ifdef S `` with `input dbg,`, then `tvalid, tdata, ...)` the names behind the
+  branch were inputs in a build without `S`, so `query protocols` lost the role of the bus (0.4 instead of
+  0.8, `missing: direction`). They now continue the entry before them in the same compile, as ANSI ports
+  do (#488). A name that stands in both branches is stored once, as the compile has it: with `.x(a)` in the
+  skipped branch and `.x(b)` in the other one, `p.x` was the net `a`, which could hide a crossing.
+  No schema or IR version change.
+
+- **A port of an interface has no direction behind another port either (#542).** `bus_if.m b` and `bus_if b`
+  behind an `output` were stored as outputs, so `lint` reported `output port 'b' is never driven`. They
+  have no direction now, as the first port of a list has none. A port of a `typedef` (`output logic a, byte_t
+  b`) keeps that of the port before it. No schema or IR version change.
+
 - **`power_domains` reads the same after an `update` as after a `build` (#592).** The keys of a
   strategy came in the order of the UPF parser after a build and sorted after an update. Now they
   have one order in both. No schema or IR version change.
@@ -490,6 +547,15 @@ the major version, and schema changes ship with a migration.
   in an input of a gate primitive (`and u(w, d, f(d))`) is followed, too, and so is an `import` in a block
   of a process. **More crossings are listed.** Arguments, locals and
   constants of that name are no variables. No schema or IR version change.
+
+- **A constant index of a hierarchical name means that element only (#727).** `i[1].d` of an array of
+  interfaces, `g[1].r` of a net in a generate loop and `g[1].u.q` of an instance in one were read as
+  every element, so a driver of `i[0].d` on another clock was listed as a crossing into a reader of
+  `i[1].d`. **Fewer false crossings are listed.** The index may be a number or an expression of
+  parameters, and `.b(i[j])` in a loop is another interface in each iteration. An index that is not
+  known (a variable, the genvar of the reader's own loop) still means every element, so that no
+  crossing is lost; one that does not exist gives a warning. No schema or IR version change. See
+  [the rules](docs/usage/analyses.md#path-index).
 
 - **A crossing through a task, a function or a clocking block of an interface is listed (#721).**
   `b.put(x)` drove nothing, and `b.get()`, `u.f()` of a module instance and `b.cb.d` read

@@ -285,6 +285,7 @@ def redundant_overrides(g: nx.MultiDiGraph) -> list[LintFinding]:
                 line=line,
                 message=f"parameter '{param['name']}' is overridden with its "
                 f"default value ({_normalize_expr(str(default))})",
+                confidence=d["confidence"],
                 unit=_unit_name(g, _declaring_unit(g, param_id)),
             )
         )

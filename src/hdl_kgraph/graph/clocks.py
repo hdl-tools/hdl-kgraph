@@ -435,15 +435,18 @@ def alias_bindings(g: nx.MultiDiGraph) -> list[Binding]:
         for formal in _formal_ports(g, inst_id, str(attrs.get("via_port", ""))):
             bindings.append((inst_id, formal, actual, data["confidence"]))
     for net, target, data in _edges(g, EdgeKind.REFERS_TO):
-        bindings.append(name_binding(net, target, data["attrs"], data["confidence"]))
+        if not data["attrs"].get("apart"):
+            bindings.append(name_binding(net, target, data["attrs"], data["confidence"]))
     return bindings
 
 
 def name_binding(net: str, target: str, attrs: Mapping[str, Any], conf: float) -> Binding:
     """The binding of a REFERS_TO edge: *net* names *target*, in the module of the
     instance ``inst`` if ``down``, else out of it (#571); with no instance both are in
-    one unit or *target* is one for all instances (#573)."""
-    inst = str(attrs.get("inst") or "")
+    one unit or *target* is one for all instances (#573). With ``elem`` it holds for that
+    element of the instance (#727). An edge that is ``apart`` is no binding: the element
+    of a net that it names is a net of its own."""
+    inst = keyed_id(str(attrs.get("inst") or ""), str(attrs.get("elem") or ""))
     return (inst, target, net, conf) if attrs.get("down") else (inst, net, target, conf)
 
 
@@ -455,8 +458,8 @@ def named_twice(bindings: Iterable[Binding]) -> list[tuple[str, str]]:
     named = {formal for _inst, formal, actual, _conf in bindings if PACKAGE_NET in actual}
     held: dict[str, dict[tuple[str, InstancePath | None], list[str]]] = defaultdict(dict)
     for inst, formal, actual, _conf in bindings:
-        if formal in named:
-            held[formal].setdefault((inst, ctx_path(actual)), []).append(actual)
+        if formal in named:  # a name of one element is a second one of the instance
+            held[formal].setdefault((step_id(inst), ctx_path(actual)), []).append(actual)
     out: list[tuple[str, str]] = []
     for formal, sites in held.items():
         # A member of a variable is the variable in every instance.
@@ -485,6 +488,25 @@ class Looks(NamedTuple):
     #: The interfaces that several instances of have nets named through (#572): each
     #: instance has its own.
     buses: frozenset[str] = frozenset()
+    #: The instances whose elements have nets named one by one (#727) -> the index ranges
+    #: and the elements, as in :attr:`~hdl_kgraph.graph.bits.ClockBits.elements`.
+    elements: Mapping[str, Elements] = {}
+
+
+#: The index ranges of an instance's elements, and the index tuples there are.
+Elements = tuple[tuple[tuple[int, int], ...], tuple[tuple[int, ...], ...]]
+
+
+def named_elements(held: Iterable[Mapping[str, Mapping[str, Any]]]) -> dict[str, Elements]:
+    """:attr:`Looks.elements` of the ``inst_elements`` attrs *held*. Shared by both builders."""
+    return {
+        inst: (
+            tuple((int(low), int(high)) for low, high in found["ranges"]),
+            tuple(tuple(map(int, each)) for each in found["valid"]),
+        )
+        for attrs in held
+        for inst, found in attrs.items()
+    }
 
 
 NO_LOOKS = Looks()
@@ -507,7 +529,12 @@ def graph_looks(g: nx.MultiDiGraph) -> Looks:
         if d["attrs"].get("hier")
         for unit in d["attrs"].get("buses", ())
     }
-    return Looks(frozenset(held), outside, frozenset(ports), frozenset(buses))
+    elements = named_elements(
+        d["attrs"]["inst_elements"]
+        for _n, d in g.nodes(data=True)
+        if d["attrs"].get("hier") and "inst_elements" in d["attrs"]
+    )
+    return Looks(frozenset(held), outside, frozenset(ports), frozenset(buses), elements)
 
 
 class SplitLooks(NamedTuple):
@@ -2849,6 +2876,7 @@ def alias_view(
         bits,
         resets,
         apart,
+        looks.elements,
     )
     view.looks = looks
     gate_sources(view, gates, drives)
@@ -2893,9 +2921,9 @@ def _resolve_aliases(
     bits: ClockBits | None = None,
     resets: Iterable[tuple[str, str]] = (),
     cells: Iterable[str] = (),
+    elements: Mapping[str, Elements] = MappingProxyType({}),
 ) -> AliasView:
     clocked = list(clocked)
-    cells = sorted(set(cells))
     clock_nets = {dst for _src, dst in clock_edges or ()}
     resets = list(resets)
     pairs = [(formal, actual) for _inst, formal, actual, _conf in bindings]
@@ -2906,6 +2934,10 @@ def _resolve_aliases(
             cached.append(hierarchy())
         return cached[0]
 
+    if elements:  # each step of a path to one of these is an element
+        of_inst = hierarchy_once().targets(sorted(elements))
+        cells = {*cells, *(t for inst in elements for t in of_inst.get(inst, []))}
+    cells = sorted(set(cells))
     copies = followed_copies(pairs, sorted(copies), [d for _s, d in clocked], hierarchy_once)
     uf = alias_uf(pairs)
     local = [((lhs, rhs), conf) for _p, lhs, rhs, conf in copies]
@@ -2930,7 +2962,7 @@ def _resolve_aliases(
         # Only nets that can coexist in one elaboration are a harmful merge.
         collapses = coexisting_collapses(collapses, linked.bindings, h, taken)
         if collapses:
-            split = bit_splits(bits, h)
+            split = bit_splits(bits, h, elements)
             ctx = instance_contexts(collapses, bindings, h, split=split)
     every = with_links(bindings, links) if sdc is not None or resets else bindings
     merging = merging_formals(  # #516
@@ -2974,7 +3006,7 @@ def _resolve_aliases(
             # a step of every path to its copies.
             targets = hierarchy_once().targets(sorted(split))
             extra = sorted({*extra, *(t for inst in split for t in targets.get(inst, []))})
-        split = {**split, **bit_splits(bits, hierarchy_once())}
+        split = {**split, **bit_splits(bits, hierarchy_once(), elements)}
         if extra:
             ctx = instance_contexts(collapses, bindings, hierarchy_once(), extra, split) or ctx
     if ctx is None:
@@ -3018,14 +3050,18 @@ def _resolve_aliases(
     )
 
 
-def bit_splits(bits: ClockBits | None, hierarchy: Hierarchy) -> dict[str, list[str]]:
-    """The steps of each instance whose elements are on several clocks (#661), one
-    per element: as :func:`element_splits` for those an SDC object names."""
-    if bits is None or not bits.elements:
+def bit_splits(
+    bits: ClockBits | None, hierarchy: Hierarchy, named: Mapping[str, Elements]
+) -> dict[str, list[str]]:
+    """The steps of each instance whose elements are on several clocks (#661), or are
+    *named* one by one (#727), one per element: as :func:`element_splits` for those an SDC
+    object names."""
+    elements = {**named, **(bits.elements if bits is not None else {})}
+    if not elements:
         return {}
     out: dict[str, list[str]] = {}
-    for inst, info in sorted(hierarchy.step_infos(sorted(bits.elements)).items()):
-        ranges, valid = bits.elements[inst]
+    for inst, info in sorted(hierarchy.step_infos(sorted(elements)).items()):
+        ranges, valid = elements[inst]
         name, scopes = info[0], info[4]
         loops = sum(scope.endswith("[*]") for scope in scopes)
         label = ".".join([*scopes, name]) + "[*]" * (len(ranges) - loops)
@@ -14555,9 +14591,17 @@ class GraphDesign:
                         d["file"],
                         d["language"].value,
                         d["attrs"],
+                        d.get("unit") or d["file"],
                     )
                 )
         return self._by_name.get(name, [])
+
+    def imports(self, scope: str) -> list[tuple[str, str]]:
+        return [
+            (str(self._g.nodes[package]["name"]), str(d["attrs"].get("symbol") or "*"))
+            for _u, package, d in self._g.out_edges(scope, data=True)
+            if d["kind"] is EdgeKind.IMPORTS
+        ]
 
     def instances(self, unit: str) -> set[str]:
         g = self._g

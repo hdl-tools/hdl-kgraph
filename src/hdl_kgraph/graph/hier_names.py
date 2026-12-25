@@ -17,18 +17,26 @@ each instance it is ``bus.q`` for the connection ``.b(bus)``, a name of the unit
 An external name of VHDL (``<<signal .tb.u.q : std_logic>>``) is the same, but says
 where it starts: at the top level, or so many regions up. Nothing is searched for.
 
-The names are looked up when all else is linked, as they follow the instances. An
-element is not told from the others: ``g[1].p.q`` is ``p.q`` of every ``g``.
+The names are looked up when all else is linked, as they follow the instances.
+
+A constant index says which element is meant (#727). ``g[1].p.q`` is ``q`` of ``p`` in
+that iteration only: the edge has the element (``elem``, ``[1]``), and the net has the
+``inst_elements`` of ``p``, which the analysis takes one by one. ``g[1].r`` of a net that all
+name by a constant index is a net of its own (``apart``). Any other index, as that of the
+reader's own loop, means every element.
 """
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from itertools import product
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from hdl_kgraph.graph.selects import without_comments
+from hdl_kgraph.graph.const_expr import eval_const_int, may_wrap, split_array_dims
+from hdl_kgraph.graph.selects import range_bounds, without_comments
 from hdl_kgraph.ids import is_placeholder, package_net_id
 from hdl_kgraph.names import (
     ExternalPath,
@@ -60,7 +68,14 @@ _UNITS = (NodeKind.MODULE, NodeKind.PROGRAM, NodeKind.INTERFACE, NodeKind.ENTITY
 MAX_UP = 64
 #: How many names a warning lists.
 MAX_LISTED = 3
+#: How many elements of an instance are told apart.
+MAX_ELEMENTS = 64
 
+
+_INDEX_RE = re.compile(r"[\[(]([^\[\]()]*)[\])]")
+_WORD_RE = re.compile(r"(?<![\w$'])[A-Za-z_]\w*")
+#: The elements of an instance: the index ranges, and the index tuples there are.
+_Extent = tuple[tuple[tuple[int, int], ...], tuple[tuple[int, ...], ...]]
 
 _NO_NET = "no such net in the design"
 _FAR_CALL = (
@@ -80,6 +95,9 @@ class _Found(NamedTuple):
     net: str
     inst: str = ""
     member: bool = False  # the name goes on into a variable: ``s.a``
+    #: Of which element of *inst*, or which iteration of the loops around *net*: ``[1]``,
+    #: ``[1][*]``. Empty for all.
+    elem: str = ""
 
 
 @dataclass
@@ -102,6 +120,27 @@ def _labels(node: Node) -> list[str]:
         label = str(scope).removesuffix("[]")
         out.append(label or (str(implicit[at]) if at < len(implicit) else ""))
     return out
+
+
+def _indices(selects: str) -> list[str]:
+    """What stands in the selects ``[0][K]`` or ``(0)``; an empty list if they are
+    anything else."""
+    found = _INDEX_RE.findall(selects)
+    return found if "".join(f"[{i}]" for i in found) == selects.translate(_BRACKETS) else []
+
+
+_BRACKETS = str.maketrans("()", "[]")
+
+
+def _is_loop(scope: object) -> bool:
+    return str(scope).endswith("[]")
+
+
+def _key(indices: Iterable[object]) -> str:
+    """The element *indices* as a key; empty if none of them is known."""
+    held = [str(i) for i in indices]
+    known = any(i != "*" for i in held)
+    return "".join(f"[{i}]" for i in held) if known else ""
 
 
 def _said(name: str) -> str:
@@ -147,6 +186,11 @@ class HierNames:
         self._subroutines: set[str] | None = None
         #: The nets that stand for one of an interface port: they are as good as ports.
         self._ported: set[str] = set()
+        self._extents: dict[str, _Extent | None] = {}
+        self._constants: dict[str, dict[str, int]] = {}
+        self._givers: dict[str, set[str]] = {}
+        #: The instances whose elements a port is connected to different things in.
+        self._varied: set[str] = set()
 
     # -- the units ---------------------------------------------------------------
 
@@ -176,6 +220,168 @@ class HierNames:
                     found[child.id] = child
         return list(found.values())
 
+    # -- elements (#727) -------------------------------------------------------------
+
+    def _values(self, unit: str) -> dict[str, int]:
+        """The parameters of *unit* that have one value wherever they stand in it."""
+        if unit not in self._constants:
+            env = dict(self._linker._unit_param_env(unit))
+            count: dict[str, int] = defaultdict(int)
+            for child in self._linker.children.get(unit, ()):
+                if child.kind is NodeKind.PARAMETER:
+                    count[child.name] += 2 if child.attrs.get("blocks") else 1
+                loops = (child.attrs.get("loops") or {}).get("vars") or ()
+                for var in (*loops, *(child.attrs.get("loop_vars") or ())):
+                    count[str(var)] += 2
+            hidden = self._node(unit).attrs.get("index_locals") or ()
+            self._constants[unit] = {
+                n: v for n, v in env.items() if count.get(n, 0) < 2 and n not in hidden
+            }
+        return self._constants[unit]
+
+    def _depend(self, unit: str) -> None:
+        """Note the units that may give a parameter of *unit* its value, for an ``update``."""
+        if unit not in self._givers:
+            found = self._givers[unit] = set()
+            todo = [unit]
+            while todo:
+                each = self._entity(todo.pop())
+                if any(not p.attrs.get("is_localparam") for p in self._linker._unit_params(each)):
+                    for inst in self._instances.get(each, ()):
+                        parent = self._linker._enclosing_unit_id(inst)
+                        if parent is not None and self._unit_name(parent) not in found:
+                            found.add(self._unit_name(parent))
+                            todo.append(parent)
+        self._through |= self._givers[unit]
+
+    def _known(
+        self, unit: str, steps: Sequence[HierStep], loops: Mapping[str, int] | None = None
+    ) -> list[HierStep]:
+        """*steps*, written in *unit*, with the numbers that their indices are. *loops*
+        are the values of the genvars around them."""
+        if all(i.isdigit() for step in steps for i in _indices(step.selects)):
+            return list(steps)
+        self._depend(unit)
+        vhdl = self._node(unit).language is Language.VHDL
+        env = {**self._values(unit), **(loops or {})}
+
+        def number(text: str) -> str:
+            value = None if may_wrap(text, vhdl) else eval_const_int(text, env, ci=vhdl)
+            return text if value is None else str(value)
+
+        out = []
+        for step in steps:
+            found = _indices(step.selects)
+            left, right = step.selects[:1], step.selects[-1:]
+            selects = "".join(f"{left}{number(i)}{right}" for i in found)
+            out.append(step._replace(selects=selects or step.selects))
+        return out
+
+    def _extent(self, inst: str) -> _Extent | None:
+        """The elements of the instance *inst*: the iterations of the loops around it, then
+        its own. None without either, and if they are not known or too many."""
+        if inst not in self._extents:
+            self._extents[inst] = self._read_extent(inst)
+        unit = self._linker._enclosing_unit_id(inst)
+        if self._extents[inst] is not None and unit is not None:
+            self._depend(unit)
+        return self._extents[inst]
+
+    def _read_extent(self, inst: str) -> _Extent | None:
+        node = self._node(inst)
+        loops = sum(map(_is_loop, node.attrs.get("generate") or ()))
+        unit = self._linker._enclosing_unit_id(inst)
+        if unit is None or not (loops or node.attrs.get("array")):
+            return None
+        vhdl = node.language is Language.VHDL
+        env = self._values(unit)
+        bounds = self._linker._resolve_loop_bounds(node, loops, env, vhdl)
+        array = self._linker._array_ranges_of(inst, env)
+        if node.attrs.get("array") and not array:
+            return None
+        ranges = [bound for bound in (*bounds, *(array or ())) if bound is not None]
+        size = 1
+        for low, high in ranges:
+            size *= high - low + 1
+        if len(ranges) != len(bounds) + len(array or ()) or not 0 < size <= MAX_ELEMENTS:
+            return None
+        status, valid = self._linker._eval_loop_conds(node, bounds, ["*"] * loops, array, env, vhdl)
+        if status == "all":
+            valid = tuple(product(*(range(low, high + 1) for low, high in ranges)))
+        return (tuple(ranges), valid) if valid else None
+
+    @staticmethod
+    def _element(child: Node, depth: int, path: Sequence[HierStep], step: HierStep) -> str:
+        """Which element of *child* is meant by *step* behind the generate blocks *path*,
+        *depth* blocks into its unit."""
+        out = []
+        for at, scope in enumerate(child.attrs.get("generate") or ()):
+            if _is_loop(scope):
+                index = _indices(path[at - depth].selects) if at >= depth else []
+                out.append(index[0] if len(index) == 1 else "*")
+        if child.kind is NodeKind.INSTANCE:
+            dims = split_array_dims(child.attrs.get("array")) or []
+            own = _indices(step.selects)
+            out += own if len(own) == len(dims) else ["*"] * len(dims)
+        return _key(i if i.lstrip("-").isdigit() else "*" for i in out)
+
+    def _is_there(self, inst: str, elem: str) -> bool:
+        """Whether *inst* has the element *elem*, as far as its elements are known."""
+        extent, wanted = self._extent(inst), _indices(elem)
+        return extent is None or any(
+            all(want in ("*", str(at)) for want, at in zip(wanted, each, strict=False))
+            for each in extent[1]
+        )
+
+    def _order(self, node: Node, unit: str) -> list[int] | None:
+        """The indices of the only dimension of the array *node* of *unit*, from the left."""
+        dims = split_array_dims(node.attrs.get("array") or node.attrs.get("unpacked_dims")) or []
+        if len(dims) != 1:
+            return None
+        env, (left, _op, right) = self._values(unit), range_bounds(f"[{dims[0]}]")
+        first = eval_const_int(left, env)
+        last = eval_const_int(right, env) if right else None
+        if first is None or (right and last is None):
+            return None
+        if last is None:
+            first, last = 0, first - 1
+        step = 1 if first <= last else -1
+        return list(range(first, last + step, step))[: MAX_ELEMENTS + 1]
+
+    def _by_element(
+        self, inst: str, parent: str, port: Node, actual: list[HierStep]
+    ) -> list[tuple[str, list[HierStep]]]:
+        """What the elements of *inst* have on *port* for its connection *actual* in
+        *parent*: ``(element, steps)``, the element empty for all of them. It is
+        ``i[j]`` in a loop over ``j``, and one of ``i`` for each instance of an array."""
+        extent, attrs = self._extent(inst), self._node(inst).attrs
+        whole = [("", self._known(parent, actual))]
+        if extent is None:
+            return whole
+        genvars = [str(var) for var in attrs.get("loop_vars") or ()]
+        out: list[tuple[str, list[HierStep]]] = []
+        if not set(genvars).isdisjoint(_WORD_RE.findall(" ".join(s.selects for s in actual))):
+            for each in extent[1]:
+                loops = dict(zip(genvars, each, strict=False))
+                steps = self._known(parent, actual, loops)
+                if not all(i.lstrip("-").isdigit() for s in steps for i in _indices(s.selects)):
+                    return whole
+                out.append((_key(each), steps))
+        elif attrs.get("array") and not actual[-1].selects and not port.attrs.get("unpacked_dims"):
+            mine = self._order(self._node(inst), parent)
+            for child in self._children(parent, actual[-1].name) if len(actual) == 1 else ():
+                theirs = self._order(child, parent)
+                if out or mine is None or theirs is None or len(mine) != len(theirs):
+                    return whole
+                there = dict(zip(mine, theirs, strict=True))
+                for each in extent[1]:
+                    step = actual[-1]._replace(selects=f"[{there[each[-1]]}]")
+                    out.append((_key(each), [step]))
+        if not out:
+            return whole
+        self._varied.add(inst)
+        return out
+
     # -- one unit ------------------------------------------------------------------
 
     def _look(
@@ -191,7 +397,7 @@ class HierNames:
         with *exact*, only the innermost of all."""
         hits = _Hits()
         #: Depth of the block -> what it holds, with the steps that are left.
-        by_depth: dict[int, list[tuple[Node, Sequence[HierStep]]]] = defaultdict(list)
+        by_depth: dict[int, list[tuple[Node, Sequence[HierStep], str]]] = defaultdict(list)
         for at, step in enumerate(steps):
             for child in self._children(unit, step.name):
                 path = _labels(child)
@@ -205,17 +411,19 @@ class HierNames:
                     or path[depth:] != [s.name for s in steps[:at]]
                 ):
                     continue
-                by_depth[depth].append((child, steps[at:]))
+                elem = self._element(child, depth, steps[:at], step)
+                by_depth[depth].append((child, steps[at:], elem))
         for depth in sorted(by_depth, reverse=True):
-            for child, left in by_depth[depth]:
-                self._into(child, left, hits)
+            for child, left, elem in by_depth[depth]:
+                self._into(child, left, hits, elem)
             if hits.nets or hits.constant:
                 hits.blocks = tuple(blocks[:depth])
                 break
         return hits
 
-    def _into(self, child: Node, steps: Sequence[HierStep], hits: _Hits) -> None:
-        """Add to *hits* what *steps*, the first of which is *child*, mean."""
+    def _into(self, child: Node, steps: Sequence[HierStep], hits: _Hits, elem: str) -> None:
+        """Add to *hits* what *steps*, the first of which is the element *elem* of *child*,
+        mean."""
         rest = steps[1:]
         if rest and self._is_bus(child):
             net, constant = self._through_port(child, steps)
@@ -227,8 +435,10 @@ class HierNames:
                 unit = self._linker._enclosing_unit_id(child.id)
                 assert unit is not None
                 self._absent[bus].add((hier_name(steps), unit))
-            hits.nets.append(_Found(child.id, "", bool(rest)))
+            hits.nets.append(_Found(child.id, "", bool(rest), elem))
         elif child.kind is NodeKind.INSTANCE and rest:
+            if not self._is_there(child.id, elem):
+                return
             for target in self._targets.get(child.id, ()):
                 if target not in self._linker.node_obj:
                     continue
@@ -238,7 +448,7 @@ class HierNames:
                 for behind, part in self._behind(target, rest):
                     net = self._net(target, behind, [], ())
                     if net is not None:
-                        hits.nets.append(_Found(net, child.id, part))
+                        hits.nets.append(_Found(net, child.id, part, elem))
                     elif self._constant(target, behind):
                         hits.constant = True
         elif rest and child.kind is NodeKind.CLOCKING_BLOCK:
@@ -351,8 +561,13 @@ class HierNames:
         constant = joined = False
         for inst in sorted(set(self._instances.get(unit, ()))):
             parent = self._linker._enclosing_unit_id(inst)
-            for actual in self._actuals(inst, port) if parent is not None else ():
-                joined = True
+            actuals = self._actuals(inst, port) if parent is not None else []
+            joined = joined or bool(actuals)
+            for elem, actual in (
+                pair
+                for each in actuals
+                for pair in self._by_element(inst, parent or "", port, each)
+            ):
                 viewed = len(actual) > 1 and actual[-1].name == view
                 at = -2 if viewed else -1  # ``b[1]`` for ``bus`` is ``bus[1]``
                 steps = list(actual)
@@ -369,7 +584,7 @@ class HierNames:
                 if hits.nets:
                     own = own or self._make(unit, name, ())
                     net = self._stand_for(parent, steps, hits)
-                    self._tie(own, _Found(net, inst), down=False, several=False)
+                    self._tie(own, _Found(net, inst, elem=elem), down=False, several=False)
         if own is None and not constant:
             own, constant = self._unconnected(unit, name, port, rest, joined)
         if own is not None:
@@ -439,8 +654,11 @@ class HierNames:
             return hits.nets[0].net
         return self._stand_for(unit, steps, hits)
 
-    def _stand_for(self, unit: str, steps: Sequence[HierStep], hits: _Hits) -> str:
-        name = hier_name(steps)
+    def _stand_for(
+        self, unit: str, steps: Sequence[HierStep], hits: _Hits, name: str | None = None
+    ) -> str:
+        """The net of *unit*, called *name*, for *hits*, what *steps* mean in it."""
+        name = name or hier_name(steps)
         key = (unit, name, hits.blocks)
         held = self._nets.get(key)
         if held is None:
@@ -453,11 +671,15 @@ class HierNames:
     # -- upwards -------------------------------------------------------------------
 
     def _above(
-        self, unit: str, steps: Sequence[HierStep], seen: frozenset[str] = frozenset()
+        self,
+        unit: str,
+        steps: Sequence[HierStep],
+        seen: frozenset[str] = frozenset(),
+        name: str | None = None,
     ) -> tuple[str | None, bool]:
-        """The net of *unit* that stands for *steps* in the units around it, and
-        whether these mean something that is no net."""
-        name = hier_name(steps)
+        """The net of *unit*, called *name*, that stands for *steps* in the units around
+        it, and whether these mean something that is no net."""
+        name = name or hier_name(steps)
         held = self._up.get((unit, name))
         if held is not None:
             self._through |= held[2]
@@ -519,6 +741,7 @@ class HierNames:
     ) -> tuple[list[str], float]:
         """:meth:`resolve` for the external name *name* with *path*."""
         self._through = {self._unit_name(unit)}
+        path = path._replace(steps=tuple(self._known(unit, path.steps)))
         node = self._node(src)
         labels, blocks = _labels(node), tuple(node.attrs.get("blocks") or ())
         if path.root or path.unit:
@@ -608,6 +831,8 @@ class HierNames:
         shape = {k: held[k] for k in ("type_text", "unpacked_dims", "undeclared") if k in held}
         if found.member:
             shape = {"undeclared": True}  # of a width that is not known
+        if found.elem:
+            attrs["elem"] = found.elem
         if first:
             own.update(shape)
         elif shape != {k: own[k] for k in ("type_text", "unpacked_dims", "undeclared") if k in own}:
@@ -621,22 +846,22 @@ class HierNames:
         """(ids, confidence) of the net that *name* means in *unit* for the reference
         of *src*. ([], 0) for what is no net."""
         self._through = {self._unit_name(unit)}
-        steps = hier_steps(name)
+        steps = self._known(unit, hier_steps(name))
         node = self._node(src)
         hits = self._look(unit, steps, _labels(node), node.attrs.get("blocks") or ())
         net: str | None = None
         constant, stray = hits.constant, hits.stray
         if hits.nets:
-            net = self._stand_for(unit, steps, hits)
+            net = self._stand_for(unit, steps, hits, name)
         elif not constant and len(steps) > 1 and steps[0].name == self._unit_name(unit):
             # ``top.q`` in ``top``, in a block that has a ``q`` of its own.
             hits = self._look(unit, steps[1:], [], ())
-            net = self._stand_for(unit, steps, hits) if hits.nets else None
+            net = self._stand_for(unit, steps[1:], hits, name) if hits.nets else None
             constant, stray = hits.constant, stray or hits.stray
         if net is None and not constant:
-            net, constant = self._above(unit, steps)
+            net, constant = self._above(unit, steps, name=name)
             if net is None and not constant:
-                net = self._at_top(unit, steps)
+                net = self._at_top(unit, steps, name)
         return self._result(unit, name, net, constant or stray)
 
     def _result(
@@ -676,6 +901,7 @@ class HierNames:
     def finish(self) -> list[str]:
         """Mark what the analysis has to know of each net, and say which names were
         not found."""
+        self._split()
         for net in self._made:
             self._mark(net)
         out = []
@@ -699,6 +925,84 @@ class HierNames:
                 "crossing through it is not listed"
             )
         return out
+
+    def _split(self) -> None:
+        """Keep the element (``elem``) of a name only where that makes a difference: of an
+        instance whose elements may differ, and of a net in a loop that everything names
+        by a constant index. Such nets are ``apart`` from the declared one."""
+        graph = self._graph
+        named: dict[str, list[tuple[str, int, dict[str, Any]]]] = defaultdict(list)
+        for net in self._made:
+            for _u, target, key, data in list(graph.out_edges(net, keys=True, data=True)):
+                if data["kind"] is EdgeKind.REFERS_TO and "elem" in data["attrs"]:
+                    named[data["attrs"].get("inst") or target].append((net, key, data["attrs"]))
+        for at, ties in named.items():
+            if self._node(at).kind is not NodeKind.INSTANCE:
+                self._part(at, [(net, attrs) for net, _key, attrs in ties])
+                continue
+            extent = self._extent(at)
+            if (
+                extent is not None
+                and len(extent[1]) > 1
+                and self._differ(at, [net for net, _key, _attrs in ties])
+            ):
+                held = {
+                    "ranges": [list(r) for r in extent[0]],
+                    "valid": [list(v) for v in extent[1]],
+                }
+                for net, _key, _attrs in ties:
+                    graph.nodes[net]["attrs"].setdefault("inst_elements", {})[at] = held
+                continue
+            seen: set[tuple[str, str]] = set()
+            for net, key, attrs in ties:
+                del attrs["elem"]
+                target = next(v for _u, v, k in graph.out_edges(net, keys=True) if k == key)
+                if (net, target) in seen:
+                    graph.remove_edge(net, target, key)
+                seen.add((net, target))
+
+    def _differ(self, inst: str, nets: Iterable[str]) -> bool:
+        """Whether the elements of *inst*, which *nets* name, may be on different clocks or
+        driven by different things: its connections say so, or a name does."""
+        node = self._node(inst)
+        genvars = {str(var) for var in node.attrs.get("loop_vars") or ()}
+        return bool(
+            inst in self._varied
+            or node.attrs.get("array")
+            or any(self._node(t).kind is NodeKind.INTERFACE for t in self._targets.get(inst, ()))
+            or any(
+                data["kind"] is EdgeKind.CONNECTS
+                and not genvars.isdisjoint(_WORD_RE.findall(str(data["attrs"].get("expr_text"))))
+                for _u, _v, data in self._graph.out_edges(inst, data=True)
+            )
+            or any(
+                data["kind"] in (EdgeKind.DRIVES, EdgeKind.REFERS_TO)
+                for net in nets
+                for _u, _v, data in self._graph.in_edges(net, data=True)
+            )
+        )
+
+    def _part(self, net: str, ties: Sequence[tuple[str, dict[str, Any]]]) -> None:
+        """Make a net of its own of each element of *net*, which a generate loop declares,
+        if all that is said of it is *ties*, names with constant indices."""
+        others = [
+            data
+            for _u, _v, data in (
+                *self._graph.in_edges(net, data=True),
+                *self._graph.out_edges(net, data=True),
+            )
+            if data["kind"] is not EdgeKind.DECLARES
+        ]
+        if len(others) != len(ties) or any("*" in attrs["elem"] for _net, attrs in ties):
+            for _net, attrs in ties:
+                del attrs["elem"]
+            return
+        first: dict[str, str] = {}
+        for name, attrs in sorted(ties, key=lambda tie: (tie[1]["elem"], tie[0])):
+            attrs["apart"] = True
+            one = first.setdefault(attrs["elem"], name)
+            if one != name:
+                self._linker._emit_edge(name, one, EdgeKind.REFERS_TO, self._confidence[name], {})
 
     def _mark(self, net: str) -> None:
         """``buses`` on a net that leads into interfaces with several instances, which the

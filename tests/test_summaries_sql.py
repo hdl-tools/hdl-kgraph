@@ -321,6 +321,9 @@ _FIXTURE_SETS = [
     ["cdc_bit_synchronizers/cells.sv", "cdc_bit_synchronizers/top.sv"],
     ["cdc_bit_synchronizers/cells.sv", "cdc_bit_synchronizers/fifo.sv"],
     ["type_parameter/el.sv", "type_parameter/top.sv"],  # #586
+    # #587
+    [f"cdc_shared_constants/{name}.sv" for name in ("again", "pk", "top")],
+    ["cdc_comments/top.sv"],  # #588
     # Variables of a package and of $unit (#573).
     ["package_nets/pkg.sv", "package_nets/units.sv"],
     ["package_nets/unit.sv", "package_nets/unit.svh"],
@@ -332,6 +335,8 @@ _FIXTURE_SETS = [
     ["bind/design.sv"],
     # #721: subroutines and clocking blocks of an interface and a module.
     [f"interface_calls/{n}" for n in ("bif.sv", "design.sv")],
+    # #727: an index of a hierarchical name, constant or not.
+    [f"path_index/{n}" for n in ("bif.sv", "design.sv")],
     # #658: one buffer module on a clock and on data, without a plain net there.
     ["cdc_shared_clock_buffer/top.sv"],
     ["cdc_shared_clock_buffer/top.vhd"],
@@ -354,6 +359,8 @@ _FIXTURE_SETS = [
     ["branch_signals/top.sv"],
     # #720: `.*` beside connections by name.
     ["wildcard_named/top.sv"],
+    # #735: `ifdef branches of a list that end without a comma.
+    ["branch_ends/top.sv"],
     # #577: attributes in positional connection lists.
     ["connection_attribute/top.sv"],
     # #569: an instance whose first positional connection is a bit select.
@@ -1461,6 +1468,10 @@ _FIXTURE_SETS = [
     ],
     # #660: `s++`, `s--` and streaming targets are writes; loop variables are not.
     ["increment_writes/writes.sv", "increment_writes/loops.sv"],
+    # #537: a header of a skipped branch that another file includes for real.
+    ["include_in_branch/x.svh", "include_in_branch/a.sv", "include_in_branch/b.sv"],
+    # #539: a named parameter override per branch decides what an array element reads.
+    ["override_branches/top.sv"],
     # #661: clock pins on bits of vectors, through ports, loops, gates and branches.
     ["clock_vector_bits/bits.sv"],
     ["clock_vector_bits/gated.sv", "clock_vector_bits/unknown.sv"],

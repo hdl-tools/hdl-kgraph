@@ -4158,6 +4158,12 @@ Per task, median of 4 repetitions:
   nested, list the same crossings as the same design with ports or nets of one module in
   place of the variables, and call the same ones synchronized.
 
+  **Branches of a list without a comma between them (#735).** Base 7b3a41d, on the whole repository of the
+  design: the clock summary is the same with and without `SYNTHESIS`. Without it, one file less is read
+  with the branches of a compile without defines only. A build takes 68.6 and 56.9 s of CPU time on a busy
+  machine (80.8 and 55.4 s before), with the same memory. 600 small random designs with such lists show the
+  crossings of each compile that they were made from; before, 167 of 300 missed some.
+
   **`.*` beside connections by name (#720).** Base 2e1c2ba, on the whole repository of the design: the clock
   summary is the same with and without `SYNTHESIS`. The design has no `.*`, so it shows only that other
   designs are as before. A build takes 52.6 and 49.0 s of CPU time (54.3 and 51.0 s before). 700 small random
@@ -4173,6 +4179,15 @@ Per task, median of 4 repetitions:
   summary is the same, with and without `SYNTHESIS`. It has no type parameter, and as many parameters as
   before.
 
+  **Constants of packages as indices (#587).** Base: the change for a bus through one synchronizer per
+  bit and the others joined with it. On the SoC with its own SDC the clock summary is the same, with and without
+  `SYNTHESIS`.
+
+  **Comments between the tokens (#588).** Base: the change for a bus through one synchronizer per bit
+  and the others joined with it. On the SoC with its own SDC the clock summary is the same, with and
+  without `SYNTHESIS`. 6 of its processes have better facts (an assignment in a `case` behind a
+  comment is a copy, not logic), and 28 parameter defaults have lost the comments in them.
+
   **A bus through one synchronizer per bit (#570).** Base: the changes for interface ports (#572) and for
   register globs (#705). Five crossings go from `n_flop` to `multi_bit_n_flop`: `uart_rx_i`, `spi_miso_i`,
   `i2c_scl_i`, `i2c_sda_i` and `tdi_i`, all from the shift register of an FPGA timing harness, which stands in
@@ -4182,6 +4197,12 @@ Per task, median of 4 repetitions:
   list has one crossing more, `tdi_i`, which counted as synchronized between asynchronous clocks. No row goes, and the
   RDC counts are the same. The build with `SYNTHESIS` takes 25.0 to 30.0 s of CPU time (26.9 to 34.9 s before; 3 alternating runs on a busy
   machine). 1500 loops of eight one-bit synchronizers take 12.0 s (18.2 s before).
+
+  **Constant indices of hierarchical names (#727).** Base: the changes of #721 and those joined with it. The
+  clock summary is the same with and without `SYNTHESIS`, warnings included; the SoC names no
+  element of an array or a loop. Small random designs name interfaces, instances and nets of arrays and
+  loops by constants, parameters and genvars, inside a unit, from above and from below: 958 of them list
+  the 1,967 crossings that an elaboration of their own expects, none missing and none too many.
 
   **Calls into an interface or a module (#721).** Base: the change for bound instances. The rows of the
   clock summary are the same with and without `SYNTHESIS`, and there is no new warning; the SoC has

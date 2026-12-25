@@ -167,6 +167,67 @@ def package_nets_edited(
     return False
 
 
+def _package_constants(rows: Iterable[tuple[str, str, str]]) -> set[tuple[str, str]]:
+    """``(package, name)`` of the parameters and enum members of packages among the
+    nodes *rows*, ``(kind, name, qualified name)``, and ``(package, "")`` of each
+    package."""
+    rows = list(rows)
+    packages = {name for kind, name, _qualified in rows if kind == NodeKind.PACKAGE.value}
+    out = {(package, "") for package in packages}
+    for kind, name, qualified in rows:
+        package, _dot, rest = qualified.partition(".")
+        if kind in _CONSTANT_KINDS and rest and package in packages:
+            out.add((package, name))
+    return out
+
+
+_CONSTANT_KINDS = (NodeKind.PARAMETER.value, NodeKind.ENUM_MEMBER.value)
+
+
+def package_constants_edited(
+    conn: sqlite3.Connection, file_irs: Iterable[FileIR], dirty_files: set[str]
+) -> bool:
+    """Whether the files *dirty_files* no longer declare a package or a constant of one
+    that they did when the database behind *conn* was written, or declare one that a
+    name in another file may mean (#587). A name is a constant or a net by that. A
+    new value needs no link."""
+    kinds = (NodeKind.PACKAGE.value, *_CONSTANT_KINDS)
+    now = _package_constants(
+        (node.kind.value, node.name, node.qualified_name)
+        for ir in file_irs
+        for node in ir.nodes
+        if node.kind.value in kinds and (ir.path in dirty_files or node.file in dirty_files)
+    )
+    held: list[tuple[str, str, str]] = []
+    ordered = sorted(dirty_files)
+    for at in range(0, len(ordered), 400):
+        some = ordered[at : at + 400]
+        held += conn.execute(
+            f"SELECT kind, name, qualified_name FROM nodes WHERE kind IN ({_marks(kinds)}) "
+            f"AND (unit IN ({_marks(some)}) OR file IN ({_marks(some)}))",
+            (*kinds, *some, *some),
+        )
+    before = _package_constants(held)
+    if before - now:
+        return True
+    for package, name in sorted(now - before):
+        if not name:
+            wanted, sought = [NodeKind.PACKAGE.value], package
+        else:  # the net that stands for a name that nothing declares, or another constant
+            wanted, sought = [NodeKind.SIGNAL.value, *_CONSTANT_KINDS], name
+        for kind, qualified, attrs in conn.execute(
+            "SELECT kind, qualified_name, attrs FROM nodes "
+            f"WHERE kind IN ({_marks(wanted)}) AND name = ?",
+            (*wanted, sought),
+        ):
+            if kind == NodeKind.SIGNAL.value:
+                if json.loads(attrs).get("unresolved"):
+                    return True
+            elif kind == NodeKind.PACKAGE.value or qualified.partition(".")[0] != package:
+                return True
+    return False
+
+
 def named_units_edited(
     conn: sqlite3.Connection,
     file_irs: Iterable[FileIR],
@@ -207,6 +268,38 @@ def named_units_edited(
             sorted(kind.value for kind in MODULE_KINDS),
         )
     )
+
+
+def bus_ports_edited(
+    conn: sqlite3.Connection, file_irs: Iterable[FileIR], dirty_files: set[str]
+) -> bool:
+    """Whether the direction of a port ``bif b`` behind another one may change (#542): it
+    is in one of *dirty_files*, or one of them, now or when the database behind *conn* was
+    written, makes ``bif`` an interface or none."""
+    dirty = [
+        node
+        for ir in file_irs
+        for node in ir.nodes
+        if ir.path in dirty_files or node.file in dirty_files
+    ]
+    edited = {str(n.attrs["type_text"]) for n in dirty if "inherited_direction" in n.attrs}
+    others = {
+        str(json.loads(attrs)["type_text"])
+        for (attrs,) in conn.execute(
+            "SELECT attrs FROM nodes WHERE kind = ? AND attrs LIKE '%\"inherited_direction\"%'",
+            (NodeKind.PORT.value,),
+        )
+    }
+    if not edited and not others:
+        return False
+    now = {node.name for node in dirty if node.kind is NodeKind.INTERFACE}
+    clean: set[str] = set()
+    before: set[str] = set()
+    for name, unit, file in conn.execute(
+        "SELECT name, unit, file FROM nodes WHERE kind = ?", (NodeKind.INTERFACE.value,)
+    ):
+        (before if unit in dirty_files or file in dirty_files else clean).add(name)
+    return not edited.isdisjoint(now | clean) or not others.isdisjoint(now ^ before)
 
 
 def _marks(values: Collection[object]) -> str:

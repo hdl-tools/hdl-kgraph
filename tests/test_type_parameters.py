@@ -132,6 +132,33 @@ def test_a_type_in_a_branch(tmp_path: Path, branch: str) -> None:
     assert (_bound(graph), kinds) == ([("T", "logic"), ("K", "3")], [_MANY])
 
 
+def _branch(there: str, otherwise: str = "") -> str:
+    return f"\n`ifdef X\n{there}\n`else\n{otherwise}\n`endif\n"
+
+
+@pytest.mark.parametrize(
+    ("params", "overrides", "bound", "kind"),
+    [
+        (_T_K, f"#({_branch('.T(bit),')} .K(3))", ["K=3", "T=bit"], _ONE),
+        (_T_K, f"#(.T(logic), {_branch('.K(2)', '.K(3)')})", ["K=2", "K=3", "T=logic"], _ONE),
+        (_T_K, f"#(logic {_branch(', 2', ', 3')})", ["K=2", "K=3", "T=logic"], _MANY),
+        (_T_K, f"#({_branch('bit,', 'logic,')} 3)", ["K=3", "T=bit", "T=logic"], _MANY),
+        (f"#(type T = logic {_branch(', int A = 1')}, int K = 0)", "#(logic, 3)",
+         ["K=3", "T=logic"], _MANY),
+    ],
+    ids=["type", "value", "comma", "position", "declared"],
+)  # fmt: skip
+def test_overrides_in_branches(
+    tmp_path: Path, params: str, overrides: str, bound: list[str], kind: str
+) -> None:
+    """A type binds as a number at its place does (#539, #735). By position beside a
+    branch the crossing stays wide."""
+    (tmp_path / "t.sv").write_text(_design(params, overrides))
+    graph, kinds = _built(tmp_path)
+    assert sorted(f"{name}={value}" for name, value in _bound(graph)) == bound
+    assert kinds == [kind]
+
+
 @pytest.mark.parametrize(
     ("params", "expected"),
     [

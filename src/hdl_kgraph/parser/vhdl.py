@@ -81,7 +81,7 @@ from tree_sitter import Node as TSNode
 from tree_sitter import Parser as TSParser
 
 from hdl_kgraph.graph import protocols
-from hdl_kgraph.graph.selects import nets_in, read_net_expr, vhdl_net_text, vhdl_select
+from hdl_kgraph.graph.selects import closing, nets_in, read_net_expr, vhdl_net_text, vhdl_select
 from hdl_kgraph.ids import decl_node_id, file_node_id, unique_node_id
 from hdl_kgraph.names import (
     EXTENDED_ID,
@@ -207,6 +207,37 @@ def _record_external_names(ir: FileIR, text: str) -> None:
             before = vhdl_name(name)
     if names:
         ir.nodes[min(1, len(ir.nodes) - 1)].attrs["member_names"] = sorted(names)
+
+
+_GENERICS_RE = re.compile(r"\bgeneric\s*(?=\()", re.IGNORECASE)
+_DECLARED_RE = re.compile(r"(\w+(?:\s*,\s*\w+)*)\s*:(?!=)|\bfor\s+(\w+)\s+in\b", re.IGNORECASE)
+
+
+def _record_index_locals(ir: FileIR, text: str) -> None:
+    """Record as ``index_locals`` of the architectures of *text* the names in an index of
+    an external name that may be no generic there: the file declares one that is none, or
+    a loop has it (#727)."""
+    used = {
+        vhdl_name(word)
+        for path in _EXTERNAL_NAME_RE.findall(text)
+        for index in re.findall(r"\(([^()]*)", path)
+        for word in re.findall(r"[A-Za-z]\w*", index)
+    }
+    if not used:
+        return
+    plain = re.sub(r"--[^\n]*", "", text)
+    for clause in reversed(list(_GENERICS_RE.finditer(plain))):
+        end = closing(plain, clause.end())
+        plain = plain[: clause.end()] + plain[end:] if end > 0 else plain
+    declared = {
+        vhdl_name(name.strip())
+        for names, var in _DECLARED_RE.findall(plain)
+        for name in (names or var).split(",")
+    }
+    if held := sorted(used & declared):
+        for node in ir.nodes:
+            if node.kind is NodeKind.ARCHITECTURE:
+                node.attrs["index_locals"] = held
 
 
 @dataclass
@@ -1601,6 +1632,7 @@ class VhdlParser:
             walker.scopes.append(_Scope(node_id=file_node.id, path=""))
             walker.visit(tree.root_node)
             _record_external_names(ir, text)
+            _record_index_locals(ir, text)
             # #170: recognise protocol port groups from the unit's own ports.
             protocols.annotate_ir(ir)
         except Exception as exc:  # defensive: a walker bug must not abort the build

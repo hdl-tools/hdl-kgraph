@@ -611,6 +611,7 @@ def _alias_bindings(conn: sqlite3.Connection) -> list[clocks.Binding]:
             "SELECT src, dst, attrs, confidence FROM edges WHERE kind = ?",
             (EdgeKind.REFERS_TO.value,),
         )
+        if not json.loads(attrs).get("apart")
     ]
     return (
         names
@@ -1490,7 +1491,16 @@ def _sql_looks(conn: sqlite3.Connection) -> clocks.Looks:
         )
         for unit in json.loads(units)
     }
-    return clocks.Looks(frozenset(held), outside, frozenset(ports), frozenset(buses))
+    elements = clocks.named_elements(
+        json.loads(found)
+        for (found,) in conn.execute(
+            "SELECT json_extract(attrs, '$.inst_elements') FROM nodes "
+            "WHERE kind = ? AND json_extract(attrs, '$.hier') "
+            "AND json_extract(attrs, '$.inst_elements') IS NOT NULL ORDER BY id",
+            (NodeKind.SIGNAL.value,),
+        )
+    )
+    return clocks.Looks(frozenset(held), outside, frozenset(ports), frozenset(buses), elements)
 
 
 def clock_view_sql(
@@ -3264,14 +3274,22 @@ class _SqlDesign:
         # Every kind, for the (kind, name) index.
         kinds = [k.value for k in NodeKind]
         rows = self._conn.execute(
-            "SELECT id, kind, name, qualified_name, file, language, attrs FROM nodes "
+            "SELECT id, kind, name, qualified_name, file, language, attrs, unit FROM nodes "
             f"WHERE kind IN ({', '.join('?' for _ in kinds)}) AND name = ?",
             (*kinds, name),
         )
         return [
-            decl_from(nid, kind, held, qualified, file, language, json.loads(attrs))
-            for nid, kind, held, qualified, file, language, attrs in rows.fetchall()
+            decl_from(nid, kind, held, qualified, file, language, json.loads(attrs), unit or file)
+            for nid, kind, held, qualified, file, language, attrs, unit in rows.fetchall()
         ]
+
+    def imports(self, scope: str) -> list[tuple[str, str]]:
+        rows = self._conn.execute(
+            "SELECT p.name, json_extract(e.attrs, '$.symbol') "
+            "FROM edges e JOIN nodes p ON p.id = e.dst WHERE e.src = ? AND e.kind = ?",
+            (scope, EdgeKind.IMPORTS.value),
+        )
+        return [(package, symbol or "*") for package, symbol in rows.fetchall()]
 
     def instances(self, unit: str) -> list[str]:
         if unit not in self._instances:  # a scan: no index on the name
