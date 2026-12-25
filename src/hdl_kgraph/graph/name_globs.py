@@ -106,12 +106,12 @@ class CellGlob:
         )
         self._steps = steps = _glob_steps(self._pattern)
         #: What has to fit the name before the bits, for the rest to fit those of a vector
-        #: of any width.
-        self._heads = [
-            "".join("[[]" if step == "[" else step for step in steps[:at])
+        #: of any width. A ``*`` may fit some of both.
+        self._heads = {
+            "".join("[[]" if step == "[" else step for step in _head(steps, at))
             for at in range(len(steps) + 1)
             if any(_may_index(steps, _closure(steps, {at}), *ends) for ends in ("[]", "__"))
-        ]
+        }
 
     @property
     def is_glob(self) -> bool:
@@ -135,6 +135,11 @@ class CellGlob:
 
 def _matches(name: str, pattern: str, vhdl: bool) -> bool:
     return vhdl_name_matches(name, pattern) if vhdl else fnmatch.fnmatchcase(name, pattern)
+
+
+def _head(steps: list[str], at: int) -> list[str]:
+    """The glob *steps* before *at*, with a ``*`` that stands there."""
+    return steps[: at + (steps[at : at + 1] == ["*"])]
 
 
 def _may_index(steps: list[str], places: set[int], left: str, right: str) -> bool:
