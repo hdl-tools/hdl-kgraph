@@ -1042,7 +1042,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   to an instance has: `u/gg.a_q`, `u/gg/a_q`, `u:gg:a_q`, `u_gg_a_q`,
   `u/gg.a_q_reg`, `u/gg.a_q_reg/Q`, and `gt.t_q` for a block of the top level.
   Every block is named, outermost first (`gt.nn.n_q`), an unnamed one by its
-  `genblk<n>` name; VHDL in any case. A path of blocks alone starts at the top
+  `genblk<n>` name, also when it holds only the next block (`genblk1.gg.a_q` in `if (1)
+  begin if (1) begin : gg`, #690); VHDL in any case. A path of blocks alone starts at the top
   level, also with a glob (`*/a_q`); `-hierarchical gg.a_q` finds the block at
   every level.
 
@@ -3102,7 +3103,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     SDC object names has its own step, `top.g[0].u`, as before (#349). An
     unnamed block reads by its IEEE 1800 §27.6 name, `genblk<n>`, `<n>`
     being the position of its generate construct among those of its scope
-    (an `else if` chain or a `case` is one construct; leading zeros when the
+    (an `else if` chain or a `case` is one construct, with an `if` or `case` that is in it
+    without `begin` / `end`; leading zeros when the
     scope declares that name): `top.genblk1[*].u`, `top.genblk2.u`,
     `top.o.genblk1[0].genblk1.u`. An element an SDC object names through an
     unnamed block reads the block's own name too (`{genblk*[0].u}` reads

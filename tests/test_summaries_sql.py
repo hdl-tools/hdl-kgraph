@@ -942,6 +942,8 @@ _FIXTURE_SETS = [
     ["sdc_pin_globs/base.sv", "sdc_pin_globs/globs.sdc"],
     # #589: Design Compiler's bits of arrays, of named types and of nets.
     ["sdc_net_bits/top.sv", "sdc_net_bits/bits.sdc"],
+    # #690: a named generate block that is alone in an unnamed one.
+    ["sdc_nested_unnamed_blocks/blocks.sv", "sdc_nested_unnamed_blocks/paths.sdc"],
     # #428: selects that are copies and inversions of a tied net.
     ["tie_copies/top.sv", "tie_copies/ties.sdc"],
     # #693: ties on some bits of a vector, and on one that it does not have.

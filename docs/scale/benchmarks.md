@@ -4115,6 +4115,13 @@ Per task, median of 4 repetitions:
   no such value; 70 of 226 that have one stay listed, behind an input port that instances of a
   module connect to different nets.
 
+  **Unnamed blocks around one block (#690).** The clock summary is byte-identical in the four
+  runs. In 300 small random modules with nested `if`, `case` and `for` blocks, named and not,
+  with and without `begin` / `end`, up to five deep (1110 nets), a false path with the name
+  that IEEE 1800 §27.5 and §27.6 give waives that net's crossing, and one with a level left
+  out or added waives nothing. Without the change 42 of the 203 nets of the first 60 modules
+  differ, and 6 of the 203 wrong names waive.
+
   **Design Compiler's bits of arrays, named types and nets (#589).** The clock summary is
   byte-identical in the four runs, as the SDC has no such name. In 600 small random designs (4317
   crossings, eleven kinds of declaration, up to three levels of instances, some registers in

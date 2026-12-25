@@ -23,6 +23,13 @@ the major version, and schema changes ship with a migration.
   declaration of the component, a constant of a package, two configurations that differ), a
   waiver of one iteration waives no other one, and the summary says so
   (`sdc_undecided_false_path`). No schema or IR version change.
+- **An unnamed `begin` / `end` that holds only another generate block is part of a path (#690).
+  A false path with the wrong name no longer waives.** In `if (1) begin if (1) begin : gg ... end
+  end` the outer block was read as a chained `else if`, so `u/gg.a_q_reg` waived and the right
+  name, `u/genblk1.gg.a_q_reg`, matched no net. Now it is the other way round, with a warning
+  for the wrong name; the same goes for ties, clocks and instances (`genblk1.gg.u`), and for the
+  instance paths in the output. A lone `if` or `case` in a `case` item without `begin` / `end`
+  adds no block, as in an `else if` (IEEE 1800 §27.5). No schema or IR version change.
 
 - **A VHDL instance that connects by position goes by the ports of its component (#696). More
   crossings are listed.** With `component ea is port (d, ck : ...)` and `u : ea port map (a, cb,

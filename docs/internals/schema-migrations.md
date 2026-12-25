@@ -1806,6 +1806,14 @@ and `IR_CODEC_VERSION` stay put. The meta key `header_scope` ([#497](#the-module
 is still written; it matters for the headers that like-named packages share, whose
 nodes stay stored once.
 
+### Unnamed blocks around one block need no bump (#690)
+
+#690 changes the values of the attrs `generate`, `implicit_blocks` and `blocks` for what is in
+an unnamed `begin` / `end` that holds only an `if` or `case`, or in an `if` or `case` that is a
+`case` item without `begin` / `end`. The first `update` since the tool changed parses the files
+again ([#526](#the-tool-that-wrote-the-database-needs-no-bump-526)). `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put.
+
 ### A false path on some bits of a vector needs no bump (#692)
 
 #692 reads which bits a `set_false_path` names from the pattern on its CONSTRAINS edge, and
