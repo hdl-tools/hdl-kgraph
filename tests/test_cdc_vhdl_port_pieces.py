@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from hdl_kgraph.graph import summary
-from hdl_kgraph.pipeline import default_db_path, run_build
+from hdl_kgraph.pipeline import default_db_path, run_build, run_update
 from hdl_kgraph.schema import EdgeKind
 from hdl_kgraph.storage.sqlite_store import SqliteStore
 from hdl_kgraph.storage.summaries import clock_summary_sql
@@ -155,3 +155,25 @@ def test_a_port_that_does_not_exist(tmp_path: Path) -> None:
         for _src, dst, d in graph.edges(data=True)
         if d["kind"] is EdgeKind.CONNECTS and dst.endswith("entity:rd")
     ] == ["nope"]
+
+
+def test_the_file_of_the_ports_changes(tmp_path: Path) -> None:
+    """The link tells ``to_x(d)``, a conversion, from an element of a port ``to_x``."""
+    cell = f"{_LIB}entity late is port (c : in std_logic; {{}}; q : out std_logic); end;\n"
+    cell += "architecture rtl of late is begin\n"
+    cell += "  process (c) begin if rising_edge(c) then q <= {}(0); end if; end process;\nend;\n"
+    vector = "in std_logic_vector(1 downto 0)"
+    _built(tmp_path, "u : entity work.late port map (c => cb, to_x(d) => v, q => x);")
+    for ports, read, rows in [
+        (f"d : {vector}", "d", 1),
+        (f"to_x : {vector}", "to_x", 1),
+        (f"e : {vector}", "e", 0),
+        (f"d : {vector}", "d", 1),
+    ]:
+        (tmp_path / "late.vhd").write_text(cell.format(ports, read))
+        run_update(tmp_path)
+        store = SqliteStore(default_db_path(tmp_path))
+        after = json.loads(store.load_summary("clock_domains") or "")
+        assert len(after["cdc_suspects"]) == rows
+        run_build(tmp_path)
+        assert json.loads(store.load_summary("clock_domains") or "") == after
