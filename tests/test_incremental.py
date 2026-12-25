@@ -514,6 +514,51 @@ def test_scan_changes_clean_with_skipped_file(tmp_path: Path) -> None:
     assert not scan_changes(tmp_path, report.db_path, options)
 
 
+_PAD = "// pad\n" * 200
+
+
+@pytest.mark.parametrize("bounded", [True, False])
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (_PAD, _PAD * 2),  # too large, as before
+        ("", _PAD),  # grows past the limit
+        (_PAD, ""),  # shrinks below it
+    ],
+    ids=["large", "grows", "shrinks"],
+)
+@pytest.mark.parametrize("name", ["big.sv", "out/skip.sv", "locked.sv"])
+def test_an_update_stores_the_size_of_a_file_left_out(
+    tmp_path: Path, name: str, before: str, after: str, bounded: bool
+) -> None:
+    """#593: the `files` table is that of a fresh build, whatever left the file out."""
+    options = BuildOptions(max_file_size_kb=1, exclude=["out/*"], bounded_link=bounded)
+    first = "`pragma protect\n" if name == "locked.sv" else ""
+    path = tmp_path / name
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(f"{first}module big;\nendmodule\n{before}")
+    (tmp_path / "a.sv").write_text("module a;\nendmodule\n")
+    run_build(tmp_path, options=options)
+    path.write_text(f"{first}module big;\nendmodule\n{after}")
+    (tmp_path / "a.sv").write_text("module a;\n  wire w;\nendmodule\n")
+    report = run_update(tmp_path, options=options)
+    assert report.full_rebuild_reason is None
+    store = SqliteStore(report.db_path)
+    updated = {meta.path: meta for meta in store.load_file_metas()}
+    assert updated[name].size_bytes == path.stat().st_size
+    run_build(tmp_path, options=options)
+    assert updated == {meta.path: meta for meta in store.load_file_metas()}
+
+
+def test_a_changed_file_that_is_left_out_is_no_reason_to_update(tmp_path: Path) -> None:
+    (tmp_path / "a.sv").write_text("module a;\nendmodule\n")
+    (tmp_path / "big.sv").write_text(f"module big;\nendmodule\n{_PAD}")
+    options = BuildOptions(max_file_size_kb=1)
+    run_build(tmp_path, options=options)
+    (tmp_path / "big.sv").write_text(f"module big;\nendmodule\n{_PAD * 2}")
+    assert run_update(tmp_path, options=options).up_to_date
+
+
 def test_detect_git_changes(tmp_path: Path) -> None:
     import shutil
     import subprocess

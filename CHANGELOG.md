@@ -506,6 +506,11 @@ the major version, and schema changes ship with a migration.
   `mem[$root.top.a_q[0]].x`. So are `w[p.q[0]]`, and `.d(top.p.q[i])` on a port. **More crossings are listed.** No schema or IR
   version change.
 
+- **`update` stores the present size of a file that is left out of the build (#593).** The row of a
+  file that `exclude` or `max_file_size_kb` leaves out kept its old size when the file changed,
+  so `files` differed from that of a fresh build. An `update` that has something to do now writes
+  it; when only such a file changed, the database still counts as up to date. No schema or IR version change.
+
 - **A crossing through an interface port is listed (#572).** `b.q` of a port `bif b`, `bif.m b` or
   `interface b` lost the `q`, and a connection `.b(bus)` said nothing about what is behind it, so
   a crossing between two modules on one interface was hidden without a warning. `b.q` now is a port
