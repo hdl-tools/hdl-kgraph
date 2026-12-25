@@ -138,9 +138,13 @@ from hdl_kgraph.graph.name_globs import (
 from hdl_kgraph.graph.provenance import (
     EdgeKey,
     ProvenancePlan,
+    best_edges,
+    best_producers,
     declaring_scope,
     node_unit,
+    node_weakness,
     plan_provenance,
+    superseded_refs,
 )
 from hdl_kgraph.graph.selects import vhdl_select
 from hdl_kgraph.graph.synchronizers import multi_bit
@@ -322,6 +326,7 @@ DEFINITION_KINDS: frozenset[NodeKind] = frozenset(
 
 _SIGNAL_KINDS = (NodeKind.PORT, NodeKind.SIGNAL)
 _ASSERTABLE_KINDS = (NodeKind.PROPERTY, NodeKind.SEQUENCE)
+_CONSTANT_KINDS = (NodeKind.PARAMETER, NodeKind.ENUM_MEMBER)
 
 #: SDC ``get_*`` query kind → the design NodeKinds a CONSTRAINS ref may resolve
 #: to (M10). ``pins`` and ``nets`` (#222) are best-effort: a hierarchical path
@@ -1051,6 +1056,19 @@ def _definition_items(
     return definitions.items_for_kinds(kinds)
 
 
+def file_constants(nodes: Iterable[Node]) -> set[str]:
+    """The names of the parameters and enum members among *nodes*, those of one file,
+    that no design unit declares: they are of ``$unit`` (#587)."""
+    nodes = [n for n in nodes if n.language is not Language.VHDL]
+    enums = {n.name for n in nodes if n.kind is NodeKind.ENUM and n.qualified_name == n.name}
+    return {
+        n.name
+        for n in nodes
+        if (n.kind is NodeKind.PARAMETER and n.qualified_name == n.name)
+        or (n.kind is NodeKind.ENUM_MEMBER and n.qualified_name[: -len(n.name) - 1] in enums)
+    }
+
+
 class _Linker:
     def __init__(
         self,
@@ -1146,38 +1164,32 @@ class _Linker:
         self._imports: defaultdict[str, list[tuple[str, str]]] = defaultdict(list)
         #: File -> name -> the nets declared in its ``$unit``.
         self._unit_nets: dict[str, dict[str, list[str]]] = {}
+        #: The parameters and enum members of the ``$unit`` of each file (#587).
+        self._unit_constants: dict[str, set[str]] = {}
         #: What resolves the references that name a net by its path (#571), once all
         #: others are; ``None`` in the link of a part of the design.
         self._waiting: list[Callable[[HierNames], None]] | None = None
         #: The packages that are not in the build -> the first ``pk::x`` that needs it.
         self._missing_packages: dict[str, str] = {}
-        seen_local: set[tuple[str, str, EdgeKind]] = set()
-        for ir in file_irs:
-            for node in ir.nodes:
-                if node.id in self.node_obj:
-                    # The same header spliced into several compilation units
-                    # (or a FILE node emitted by both the parser and the
-                    # preprocessor/filelist adapters): first occurrence wins.
-                    continue
-                _add_node(self.graph, node, node_unit(node, ir.path))
-                self.node_obj[node.id] = node
-                self.node_file[node.id] = ir.path
-                if node.attrs.get("shared"):
-                    continue
-                self.definitions[(node.kind, node.name)].append(node.id)
-                self.definitions_ci[(node.kind, vhdl_name(node.name))].append(node.id)
-        for ir in file_irs:
-            for edge in ir.local_edges:
-                key = (edge.src, edge.dst, edge.kind)
-                if key in seen_local:
-                    continue
-                seen_local.add(key)
-                self._ensure_endpoint(edge.src, edge.kind, edge.dst, ir.path)
-                self._ensure_endpoint(edge.dst, edge.kind, edge.src, ir.path)
-                _add_edge(self.graph, edge, ir.path)
-                if edge.kind is EdgeKind.DECLARES:
-                    self.children[edge.src].append(self.node_obj[edge.dst])
-                    self.parent[edge.dst] = edge.src
+        # The same header spliced into several compilation units (or a FILE node
+        # emitted by both the parser and the preprocessor/filelist adapters): the
+        # first occurrence wins, but one of selected code over one of a skipped
+        # branch (#537).
+        for ir, node in best_producers(file_irs).values():
+            _add_node(self.graph, node, node_unit(node, ir.path))
+            self.node_obj[node.id] = node
+            self.node_file[node.id] = ir.path
+            if node.attrs.get("shared"):
+                continue
+            self.definitions[(node.kind, node.name)].append(node.id)
+            self.definitions_ci[(node.kind, vhdl_name(node.name))].append(node.id)
+        for ir, edge in best_edges(file_irs).values():
+            self._ensure_endpoint(edge.src, edge.kind, edge.dst, ir.path)
+            self._ensure_endpoint(edge.dst, edge.kind, edge.src, ir.path)
+            _add_edge(self.graph, edge, ir.path)
+            if edge.kind is EdgeKind.DECLARES:
+                self.children[edge.src].append(self.node_obj[edge.dst])
+                self.parent[edge.dst] = edge.src
 
     def _ensure_endpoint(
         self, node_id: str, edge_kind: EdgeKind, other: str, source: str = ""
@@ -1227,6 +1239,8 @@ class _Linker:
                 if node.attrs.get("shared") == "unit":
                     nets = self._unit_nets.setdefault(ir.path, {})
                     nets.setdefault(node.name, []).append(node.id)
+            if constants := file_constants(ir.nodes):
+                self._unit_constants[ir.path] = constants
 
     def note_positional(self, file_irs: Iterable[FileIR]) -> None:
         """Record the positional lists of *file_irs*, whose refs resolve next:
@@ -1253,6 +1267,7 @@ class _Linker:
         # component instantiations they override resolve.
         deferred: list[UnresolvedRef] = []
         inner: list[UnresolvedRef] = []
+        superseded = superseded_refs(file_irs)
         for ir in file_irs:
             for ref in ir.unresolved_refs:
                 self.ref_records.append(
@@ -1264,6 +1279,8 @@ class _Linker:
                         scoped=ref.edge_kind in _SCOPED_REF_KINDS,
                     )
                 )
+                if id(ref) in superseded:
+                    continue
                 if ref.edge_kind is not EdgeKind.BINDS:
                     deferred.append(ref)
                     continue
@@ -1282,6 +1299,7 @@ class _Linker:
         if self._any_alias:
             self._unalias_processes()
         self._set_generics()
+        self._drop_bus_directions()
         for ref in deferred:
             self._resolve(ref)
         for node in list(self.node_obj.values()):
@@ -1816,6 +1834,8 @@ class _Linker:
             return self._of_nets(nets) if nets else ([], 0.0)
         if nets := self._shared_nets(unit_id, name):
             return self._of_nets(nets)
+        if self._is_shared_constant(unit_id, name):
+            return [], 0.0
         called = (ref.attrs.get("expr_facts") or {}).get("called", ())
         if (ref.attrs.get("role") == "call" or name in called) and not self._misses_a_package(
             unit_id
@@ -1958,6 +1978,49 @@ class _Linker:
                 if items:
                     return list(items.values())
         return []
+
+    def _is_shared_constant(self, unit_id: str, name: str) -> bool:
+        """Whether *name*, which the SV unit *unit_id* does not declare, is a parameter
+        or an enum member of a package it imports or of ``$unit`` (#587). Not when two
+        packages have the name, or when one that may have it is not in the build."""
+        if self.node_obj[unit_id].language is Language.VHDL:
+            return False
+        file_scope = file_node_id(self.node_file.get(unit_id, ""))
+        for scope in self._import_scopes(unit_id):
+            if scope == file_scope and name in self._unit_constants.get(
+                self.node_file.get(unit_id, ""), ()
+            ):
+                return True
+            for wanted in (name, "*"):
+                packages = {p for p, symbol in self._imports.get(scope, ()) if symbol == wanted}
+                items = {
+                    item.id: item
+                    for package in packages
+                    for item in self._items_of(package, name, unit_id)
+                }
+                if items:
+                    return (
+                        all(item.kind in _CONSTANT_KINDS for item in items.values())
+                        and len({self._unit_of(item) for item in items}) == 1
+                    )
+                if any(not self.definitions.get((NodeKind.PACKAGE, p)) for p in packages):
+                    return False
+        return False
+
+    def _is_scoped_constant(self, unit_id: str, name: str) -> bool:
+        """Whether ``pk::K`` or ``$unit::K`` in *unit_id* is a constant of the build."""
+        package, _, item = name.partition("::")
+        if package == "$unit":
+            return item in self._unit_constants.get(self.node_file.get(unit_id, ""), ())
+        items = self._items_of(package, item, unit_id)
+        return bool(items) and all(i.kind in _CONSTANT_KINDS for i in items)
+
+    def _unit_of(self, node_id: str) -> str | None:
+        """The design unit that declares *node_id*, an enum member in its enum."""
+        above = self.parent.get(node_id)
+        if above is not None and self.node_obj[above].kind is NodeKind.ENUM:
+            above = self.parent.get(above)
+        return above
 
     def _import_scopes(self, unit_id: str) -> list[str]:
         """Where the SV unit *unit_id* may import: itself, what is around it, its file."""
@@ -3177,7 +3240,7 @@ class _Linker:
         if not raw:
             return {}
         entries = [e for e in raw if isinstance(e, list) and len(e) in (2, 3)]
-        # The third element: the `ifdef branches of a positional one (#487, #579).
+        # The third element: the `ifdef branches it is in (#487, #579, #539).
         branches = [read_branches(e[2]) if len(e) == 3 else () for e in entries]
         positional = [
             (here, str(e[1])) for here, e in zip(branches, entries, strict=True) if e[0] is None
@@ -3198,10 +3261,13 @@ class _Linker:
                 name = params[at].name if at is not None else None
             if name is not None:
                 key = vhdl_name(str(name)) if vhdl else str(name)
-                # Branches may each declare the parameter: the selected one counts.
+                # Branches may each override the parameter: the selected one counts.
                 into = skipped if is_skipped(here) else out
                 into[key] = eval_const_int(str(entry[1]), caller_env, ci=vhdl)
-        return {**skipped, **out}
+        # One of a skipped branch only counts where the parameter is of one, too:
+        # otherwise a compile without defines has the default (#539).
+        own = {p.name for p in params if p.attrs.get("conditional")}
+        return {**{key: value for key, value in skipped.items() if key in own}, **out}
 
     def _unit_param_env(
         self,
@@ -4847,7 +4913,9 @@ class _Linker:
             for blocks in called.get(name, [None])
         ]
         meant_in = self._meant_in
-        static_base = None if vhdl else self._static_select_base(ref, actual_text, resolved)
+        static_base = (
+            None if vhdl else self._static_select_base(unit_id, ref, actual_text, resolved)
+        )
         array_sliced = (
             None
             if vhdl or static_base is not None
@@ -4928,9 +4996,12 @@ class _Linker:
             return targets[0]
         return None
 
-    @staticmethod
     def _static_select_base(
-        ref: UnresolvedRef, actual_text: str, resolved: list[tuple[str, list[str], float]]
+        self,
+        unit_id: str,
+        ref: UnresolvedRef,
+        actual_text: str,
+        resolved: list[tuple[str, list[str], float]],
     ) -> str | None:
         """The net a constant or genvar bit/part-select actual selects from (#224).
 
@@ -4939,7 +5010,8 @@ class _Linker:
         parser) and ``W`` a constant (a name resolving to no signal) name ``x``.
         A select with any other name in it — a run-time index, or a name the
         design does not declare — is dynamic: ``None``, as for any expression. So is
-        one with a name of a package (``x[pk::K]``), which may not be in the build.
+        one with a name of a package (``x[pk::K]``) unless the build has it as a
+        constant (#587).
         """
         shape = _path_select(actual_text) or _select_shape(actual_text)
         if shape is None:
@@ -4948,7 +5020,9 @@ class _Linker:
         genvars = {str(g) for g in ref.attrs.get("genvars") or ()}
         signals = {name: targets for name, targets, _cap in resolved}
         for name in _lex_identifiers(index_text):
-            if name not in genvars and ("::" in name or signals.get(name, [])):
+            if name in genvars:
+                continue
+            if not self._is_scoped_constant(unit_id, name) if "::" in name else signals.get(name):
                 return None  # a signal (or an undeclared name) in the index
         return base_name if signals.get(base_name) else None
 
@@ -5059,6 +5133,19 @@ class _Linker:
                 package = node.name if node.kind is NodeKind.VHDL_PACKAGE else None
                 return max(seen, key=lambda held: len(held["blocks"])), package
         return None
+
+    def _drop_bus_directions(self) -> None:
+        """Take from each port of an interface type (``bif b``) the direction that pass 1
+        gave it from the port before it, as it does for a ``typedef`` (#542). The IR keeps it."""
+        for (kind, _name), ids in list(self.definitions.items()):
+            for port_id in ids if kind is NodeKind.PORT else ():
+                port = self.node_obj[port_id]
+                if "inherited_direction" not in port.attrs:
+                    continue
+                if (NodeKind.INTERFACE, str(port.attrs["type_text"])) in self.definitions:
+                    attrs = {k: v for k, v in port.attrs.items() if k != "direction"}
+                    self.node_obj[port_id] = replace(port, attrs=attrs)
+                    self.graph.nodes[port_id]["attrs"] = attrs
 
     def _set_generics(self) -> None:
         """Give each VHDL instance the generics of the unit it is bound to (#697): its
@@ -5574,12 +5661,11 @@ def link_incremental(
     # node_file maps a ref's src to its *owning compilation unit* (ir.path),
     # which _score()/_referrer_library() read for same-file/library context —
     # not the node's own `file` attr, which differs for a node declared in a
-    # spliced include. Reconstruct it by first occurrence over the full IR set,
-    # exactly as _Linker.__init__ does, so re-resolved refs match a full build
+    # spliced include. Reconstruct it over the full IR set, exactly as
+    # _Linker.__init__ does, so re-resolved refs match a full build
     # even when their src lives in an included header (#99 review).
-    for ir in file_irs:
-        for node in ir.nodes:
-            linker.node_file.setdefault(node.id, ir.path)
+    for node_id, (ir, _node) in best_producers(file_irs).items():
+        linker.node_file.setdefault(node_id, ir.path)
 
     # 2b. Splice the planned pass-1 edges in (replacing a copy another unit
     #     produced before), then the clean ones the removed nodes took along.
@@ -5619,6 +5705,7 @@ def link_incremental(
             prior_graph.nodes[src]["attrs"].pop("flat_ambiguous", None)
     linker.note_positional(file_irs)
     linker.note_packages(file_irs)
+    superseded = superseded_refs(file_irs)
     for ir in file_irs:
         live_unit = ir.path in dirty_files
         for ref in ir.unresolved_refs:
@@ -5631,6 +5718,8 @@ def link_incremental(
                     scoped=ref.edge_kind in _SCOPED_REF_KINDS,
                 )
             )
+            if id(ref) in superseded:
+                continue
             if live_unit or ref.src_id in affected_srcs:
                 linker._resolve(ref)
     for src, by_pat in linker.flat_ambiguous.items():
@@ -5667,39 +5756,41 @@ def _plan_in_memory(
     edges to a removed node from one that stays: a process in one header may
     read a signal another header declares, which a dirty unit splices too."""
     removed: list[str] = []
-    contested_nodes: dict[str, tuple[str, str]] = {}
+    contested_nodes: dict[str, tuple[str, float, str]] = {}
     for node_id, data in prior_graph.nodes(data=True):
         unit = data.get("unit", "")
         file = data.get("file", "")
         if unit in dirty_files or (not unit and file in dirty_files):
             removed.append(node_id)
             if unit:
-                contested_nodes[node_id] = (unit, file)
+                contested_nodes[node_id] = (unit, node_weakness(data["attrs"]), file)
     removed_set = set(removed)
-    contested_edges: dict[EdgeKey, tuple[str, str]] = {}
+    contested_edges: dict[EdgeKey, tuple[str, float, str]] = {}
     dirty_edges: list[tuple[str, str, int]] = []
     kept_edges: list[tuple[str, str, dict]] = []
     kept_refs: list[tuple[str, str, dict]] = []
     for u, v, k, data in prior_graph.edges(keys=True, data=True):
         unit = data.get("unit", "")
         if unit in dirty_files:
-            contested_edges[(u, v, data["kind"])] = (unit, prior_graph.nodes[u].get("file", ""))
+            file = prior_graph.nodes[u].get("file", "")
+            contested_edges[(u, v, data["kind"])] = (unit, -data["confidence"], file)
             dirty_edges.append((u, v, k))
         elif unit and (u in removed_set or v in removed_set):
             kept_edges.append((u, v, dict(data)))
         elif v in removed_set and u not in removed_set and data["kind"] in _SCOPED_REF_KINDS:
             kept_refs.append((u, v, dict(data)))
 
-    def stored_owner(ids: set[str]) -> dict[str, str]:
-        return {i: prior_graph.nodes[i].get("unit", "") for i in ids if i in prior_graph}
+    def stored_owner(ids: set[str]) -> dict[str, tuple[str, float]]:
+        found = {i: prior_graph.nodes[i] for i in ids if i in prior_graph}
+        return {i: (d.get("unit", ""), node_weakness(d["attrs"])) for i, d in found.items()}
 
-    def stored_edge_owner(keys: set[EdgeKey]) -> dict[EdgeKey, str]:
-        owners: dict[EdgeKey, str] = {}
+    def stored_edge_owner(keys: set[EdgeKey]) -> dict[EdgeKey, tuple[str, float]]:
+        owners: dict[EdgeKey, tuple[str, float]] = {}
         for src, dst, kind in keys:
             if prior_graph.has_edge(src, dst):
                 for data in prior_graph[src][dst].values():
                     if data["kind"] is kind and data.get("unit"):
-                        owners[(src, dst, kind)] = data["unit"]
+                        owners[(src, dst, kind)] = (data["unit"], -data["confidence"])
                         break
         return owners
 

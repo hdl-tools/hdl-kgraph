@@ -1027,6 +1027,20 @@ port looks like one that is spelled out, so a database with any
 SystemVerilog/Verilog port is rebuilt. `SCHEMA_VERSION` and `IR_CODEC_VERSION`
 stay put.
 
+### Modport names continued per branch need no bump (#541)
+
+The same rule holds for the names of a `MODPORT`. Its `ports` have each name once, and an entry
+that only a skipped branch has gets `conditional: true`. The key is added, so `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put, and the first `update` after an upgrade is a full build anyway (#526).
+
+### Ports of an interface need no bump (#542)
+
+A PORT with an interface header (`bus_if.m b`) has no `direction`. One whose type is a single name
+(`t b`) and that takes the direction of the port before it gets `inherited_direction` as well, and the link
+drops the `direction` if `t` is an interface. The key is added, so `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put, and the first `update` after an upgrade is a full build anyway (#526). An
+`update` that touches such a port or makes `t` an interface links the design as a whole.
+
 ### Macros of a skipped branch need no bump, but one rebuild (#493)
 
 #493 makes a macro that only a skipped `` `ifdef `` branch defines open for a
@@ -1494,6 +1508,23 @@ database another version of the tool wrote (#526); until then such a register ha
 attr, table or metadata key changes. `clock_domains` can list more modules in
 `instance_contexts`. `update` rebuilds a database another version of the tool wrote (#526).
 
+### Constants of packages as indices need no bump (#587)
+
+A name that a unit does not declare, but a package that it imports or `$unit` has as a parameter or
+an enum member, gets no stub SIGNAL and no READS edge any more. ENUM_MEMBER nodes have a new
+optional attr `default`, the text of the value (`"3'd4"`, `"(3'd4) + 1"`, `"2"`; none behind a
+range `K[3]`). PROCESS `elements` can hold `pk::K`. No table, column or IR encoding changes;
+`update` rebuilds a database another version of the tool wrote (#526). An `update` links the design
+as a whole when a changed file takes a constant out of a package, or adds one that a name in
+another file may mean; a new value needs no link.
+
+### SystemVerilog comments are gone before the parse, no bump (#588)
+
+Texts of the code that the graph keeps (a parameter's `default`, a connection's `expr_text`) no
+longer hold the comments within them, and the facts of a process are those of the same code without
+comments. No attr, table, column or IR encoding changes; `update` rebuilds a database another
+version of the tool wrote (#526).
+
 ### A bus through one synchronizer per bit needs no bump (#570)
 
 #570 changes the verdict on crossings, `n_flop` to `multi_bit_n_flop` or `gray`, from facts that
@@ -1776,6 +1807,15 @@ gives every connection of an `` `ifdef `` branch its `branches`, also if no othe
 `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put, and the first `update` after an upgrade is
 a full build anyway (#526).
 
+### Branches of a list without a comma between them need no bump (#735)
+
+An instance whose `` `ifdef `` branches connect by name in one and by position in another has
+CONNECTS edges of both kinds: those by name have a `port_name`, the others a `position`, which
+counts the connections by position only. Each has its `branches`. The nodes and edges of files that
+fell back to the branches of a compile without defines are now those of all branches.
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put, and the first `update` after an upgrade is
+a full build anyway (#526).
+
 ### Calls into an interface or a module need no bump (#721)
 
 A `TASK` or `FUNCTION` of a design unit that uses nets of the unit gets `of_unit: true` and the attrs
@@ -1789,6 +1829,17 @@ edges (`[["posedge", "ck"]]`) that `@(b.cb)` in another file waits for. That pro
 so `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put, and the first `update` after an
 upgrade is a full build anyway (#526). An `update` parses the callers again when
 the subroutine or the block's event changes.
+
+### Elements of hierarchical names need no bump (#727)
+
+The `REFERS_TO` edge of a hierarchical name can have two more attrs: `elem`, the element of `inst` that
+the name means (`[1]`, `[*][0]`), and `apart`, for a net in a generate loop whose elements are
+nets of their own. The net of such a name can have `inst_elements`: for each instance the
+`ranges` of its indices, those of the loops first, and the index tuples that exist (`valid`). A
+design unit gets `index_locals`, the names in an index that something inside the unit hides. All
+of this is added, so `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put, and the first `update` after an
+upgrade is a full build anyway (#526). In `through` there are now also the units that may give a
+parameter in an index its value.
 
 ### Hierarchical names need no bump (#571)
 
@@ -1972,3 +2023,11 @@ instance, as for #583 below.
 keeps its keys; rows may split into one per instance. No attr, table, column,
 metadata key or IR encoding changes. `update` rebuilds a database another version
 of the tool wrote (#526); until then its summary may waive too much.
+
+### Named overrides in branches need no bump (#539)
+
+#539 gives a named parameter override in an `` `ifdef `` branch the third element that
+one by position has in the INSTANCE attr `param_overrides`: its branches
+(`[["W", "4", [...]], ["V", "2"]]`). Its ref in a skipped branch has the confidence 0.6. No
+table, column, metadata key or IR encoding changes. `update` rebuilds a database another
+version of the tool wrote (#526); until then both overrides stay at 1.0.

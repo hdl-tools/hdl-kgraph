@@ -1,5 +1,5 @@
 // #408: port lists whose branches end differently (no comma before `else):
-// the two lists side by side do not parse.
+// the two lists side by side parse since #735.
 module top(
   input logic ca, cb,
 `ifdef SYNTHESIS

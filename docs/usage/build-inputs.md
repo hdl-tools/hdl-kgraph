@@ -308,8 +308,9 @@ the text of a macro](#directives-in-the-text-of-a-macro)).
 
 Keeping both branches can make text a compiler never sees (#408). A stub
 branch that closes its module early, two alternative module headers, or
-port lists whose branches end differently put two `endmodule`s, two
-headers or two lists side by side, which does not parse; before, the build
+argument lists whose branches end differently put two `endmodule`s, two
+headers or two lists side by side, which does not parse (port lists do,
+[below](#ifdef-lists)); before, the build
 reported a parse error a simulator does not, and lost what followed (a
 module ended at the stub's `endmodule`). Two things now happen:
 
@@ -463,6 +464,10 @@ in a skipped branch that starts without a direction the port before the
 conditional. Conditions are compared as written, so two conditionals on `DBG`
 go together, but not one on `(!DBG)` with the `` `else `` of one on `DBG`.
 
+A port of an interface (`bus_if.m b`, `bus_if b`) has no direction and continues none (#542), nor
+does a name behind it (`bus_if.m a, b`). `bus_if b` alone reads like a port of a `typedef`, which does
+continue the direction: it is of an interface if the build has an interface of that name.
+
 A port that only a skipped branch lists stays `conditional` at 0.6. It takes an
 `index`, so the ports behind it have a higher one than a compile without defines
 gives them. `index` is only the order of the list: an instance connected by
@@ -506,6 +511,32 @@ cap u_cap(clk_b,
 `endif
   , q);
 ```
+
+**Parameter overrides (#539).** An override of a skipped branch is at 0.6, by name
+(`.W(4)`) as by position, and gives the parameter no value: that comes from the override
+that a compile without defines reads, or else from the default. Only a parameter that
+is itself declared in a skipped branch takes it. The bit that a synchronizer module picks
+by a parameter (`s <= d[K]`) is judged by that value, too.
+
+<a id="ifdef-lists"></a>The same holds for the last connection of the list, whatever it ends with, and for branches
+that write their connections differently (#735): one by name, one with `.*`, one by position.
+Each connection has the port it has in the compile that reads it. The ports and the
+parameters in the header of a module, interface or program, and parameter overrides
+(`#(...)`), may have such branches, too:
+
+```systemverilog
+cap u_cap(
+`ifdef X
+  .c(ca), .*                     // this crossing is listed, `only_with` X
+`else
+  cb, b_q, q
+`endif
+  );
+```
+
+In other lists, such as the arguments of a function or its header, each branch needs a comma of
+its own. Without one the file does not parse with all branches, and the build warns that
+it read this list as a compile without defines does.
 
 <a id="ifdef-clocks"></a>
 **Branches that connect another net (#639, #640).** Two clocks on one port must not
