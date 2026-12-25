@@ -11,6 +11,16 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **The bits and record fields of VHDL nets are told apart (#664).** A process that reads `v(0)` got
+  a crossing from the clock of `v(1)`, too; so did one that reads `r.a` of a record with `r.b` on
+  another clock. Such false rows are gone, in processes, concurrent assignments and port maps, and
+  behind copies (`w <= b & a;`). `v(k)` with a run-time index, a `constant` or a variable still
+  means all of `v`. One bit through two flops (`x <= v(1) when rising_edge(cb);`, then `y <= x`) is
+  an `n_flop` now, not a `multi_bit_n_flop`, and a second flop on another bit is no second stage.
+  A variable of a process is no longer an undeclared net in the graph.
+- **A port with a parameter on the right side of its range (`[W:1]`, `[L+W-1:L]`) is read bit by bit
+  (#664)**, on data and on a vector of clocks, where the range is the same in all instances.
+  No schema or IR version change; both need a rebuild, which `update` does.
 - **The SystemVerilog grammar is `tree-sitter-systemverilog` 0.5 (#775), up from 0.3.** The members
   of a struct are told apart in more places: of `(s.b & c)`, `{s.b, c}` and `.i({s.b, c})`, only
   `s.b` counts as read now, not all of `s`, so a false crossing over another member goes. The count

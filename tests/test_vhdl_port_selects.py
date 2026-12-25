@@ -142,13 +142,20 @@ def test_bits_of_a_clock_bus_stay_two_domains(tmp_path: Path, fixtures_dir: Path
     assert entry["driver_id"] != entry["reader_id"]
 
 
+def _copy(net: str, select: str, element: str | None = None) -> dict[str, Any]:
+    """The facts of a copy of the part *select* of *net* (#664)."""
+    facts = {"op": "copy", "data": [net], "index": [], "text": net + select}
+    facts["parts"] = {"r": {net: [select]}}
+    return {**facts, "elements": {net: [element]}} if element else facts
+
+
 @pytest.mark.parametrize(
     ("actual", "facts"),
     [
-        ("Q(1)", {"op": "copy", "data": ["q"], "index": [], "elements": {"q": ["1"]}}),
-        ("q (G + 1)", {"op": "copy", "data": ["q"], "index": [], "elements": {"q": ["g + 1"]}}),
-        ("q(2 downto 1)", {"op": "copy", "data": ["q"], "index": []}),
-        ("m(1)(2)", {"op": "copy", "data": ["m"], "index": []}),
+        ("Q(1)", _copy("q", "[1]", "1")),
+        ("q (G + 1)", _copy("q", "[g+1]", "g + 1")),
+        ("q(2 downto 1)", _copy("q", "[2:1]")),
+        ("m(1)(2)", _copy("m", "[1][2]")),
         ("q", None),
         ("q(idx)", None),
         ("q(1) and w", None),

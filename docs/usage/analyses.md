@@ -2244,9 +2244,16 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     `for (genvar g = 0; g < 2; g++) always_ff @(posedge ca) v[g] <= d[g];` writes `v[0]` and
     `v[1]`, no other bit. A bound may be a parameter, an `if (g > 1)` around the process counts.
     A net declared in the loop is one net for all iterations.
-  - Not told apart yet (#664): VHDL, a `union` or a `struct` without a `typedef` in a copy, a
-    port range with a parameter on its right side (`[W:1]`), and two `` `ifdef `` branches that
-    connect two bits of one net to a port. Their false rows stay.
+  - <a id="vhdl-bits"></a>**VHDL bits and record fields (#664)** are told apart like those of
+    SystemVerilog: `v(0)`, `v(3 downto 2)`, `m(1, 0)`, `r.a` and `r.w(1)` in a process, a
+    concurrent assignment or a port map, also in a `for ... generate` and with a generic as index.
+    A copy (`w <= b & a;`, `w <= (b, a);`, `w <= v;`) is followed bit by bit, from the left end of
+    both sides. The whole net counts behind a `constant` as index (it has no node in the graph), a
+    variable, the parameter of a `for ... loop`, an attribute (`v'low`), a based literal
+    (`16#1#`) and in an aggregate with names (`(1 => b, 0 => a)`), and for a record that is copied
+    as a whole.
+  - Not told apart yet (#664): a `union` or a `struct` without a `typedef` in a copy, and two
+    `` `ifdef `` branches that connect two bits of one net to a port. Their false rows stay.
 - <a id="port-expressions"></a>**An expression on a port is followed like an `assign` in front of the
   instance (#520).** `sync u (.d(~a_q), ...);` lists what `assign t = ~a_q;`
   and `.d(t)` list, with the same verdict: logic (`&`, `?:`, a cast, a
@@ -2258,8 +2265,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   an output, which drives every net it names (`.q({x, y})`). An expression on
   a reset port (`.rn(!r_q)`) counts in the CDC and in the RDC view. With several
   names in it the confidence is at most 0.6. In VHDL (`d => not a_q`, `d =>
-  s.a`, `d => to_x01(a_q)`) the parser does not record what such an expression
-  does, so nothing behind it reads as synchronized: the verdict is `unknown`.
+  r.a`, `d => to_x01(a_q)`) the graph does not say what such an expression does, or
+  how wide it is, so nothing behind it reads as synchronized: the verdict is `unknown`.
   <a id="vhdl-port-selects"></a>Only a static part of a declared VHDL net is known
   to be a copy (#574): behind `d => v(1)` two flops are `n_flop`, and different
   bits through a synchronizer each, a slice `v(2 downto 1)`, `v(i)` in a `for ...

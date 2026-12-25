@@ -117,6 +117,52 @@ def test_the_row_names_the_register_of_the_bit(tmp_path: Path) -> None:
         assert f"v[{bit}] <=" in lines[line - 1]
 
 
+#: ``v[1]`` and ``v[2]`` on ``ca``, ``v[0]`` and ``v[3]`` on ``cb``.
+_FOUR = """module top(input ca, cb, cc, i, output [1:0] o);
+  logic [3:0] v;
+  always_ff @(posedge ca) v[2:1] <= {i, i};
+  always_ff @(posedge cb) begin v[0] <= i; v[3] <= i; end
+"""
+
+
+@pytest.mark.parametrize(
+    ("ports", "body", "expected"),
+    [
+        # (1) of the port is the lowest bit of the part, (W) of ``[1:W]``.
+        ("#(parameter W = 4) (input ck, input [W:1] d,", "rd #(2) u(ca, v[2:1], o[0]);", set()),
+        ("#(parameter W = 4) (input ck, input [W:1] d,", "rd #(2) u(ca, v[1:0], o[0]);", {"cb"}),
+        ("#(parameter W = 4) (input ck, input [W:1] d,", "rd u(ca, v, o[0]);", {"cb"}),
+        ("#(parameter W = 4) (input ck, input [W:1] d,", "rd u(cb, v, o[0]);", set()),
+        ("#(parameter W = 4) (input ck, input [1:W] d,", "rd #(2) u(ca, v[2:1], o[0]);", set()),
+        ("#(parameter W = 4) (input ck, input [1:W] d,", "rd #(2) u(ca, v[3:2], o[0]);", {"cb"}),
+        ("#(parameter L = 0) (input ck, input [L+1:L] d,", "rd #(1) u(ca, v[2:1], o[0]);", set()),
+        ("#(parameter L = 0) (input ck, input [L+1:L] d,", "rd #(0) u(ca, v[1:0], o[0]);", set()),
+        # Two widths: which bit is the first is not known.
+        (
+            "#(parameter W = 4) (input ck, input [1:W] d,",
+            "rd #(2) u(ca, v[2:1], o[0]); rd #(3) u2(ca, v[2:0], o[1]);",
+            {"cb"},
+        ),
+    ],
+)
+def test_a_parameter_at_the_right_of_a_port_range(
+    tmp_path: Path, ports: str, body: str, expected: set[str]
+) -> None:
+    cell = f"module rd {ports} output logic q); always_ff @(posedge ck) q <= d[1]; endmodule\n"
+    payload = _build(tmp_path, cell + _FOUR + body + "\nendmodule\n")
+    assert {entry["driver_domain"] for entry in payload["cdc_suspects"]} == expected
+
+
+def test_a_clock_vector_with_a_parameter_at_the_right_of_its_range(tmp_path: Path) -> None:
+    cell = "module rd #(parameter W = 4) (input [W:1] ck, input d, output logic q);\n"
+    cell += "  always_ff @(posedge ck[1]) q <= d;\nendmodule\n"
+    top = "module top(input ca, cb, cc, i, output [1:0] o);\n  logic s;\n"
+    top += "  always_ff @(posedge ca) s <= i;\n"
+    top += "  rd #(2) u(.ck({cc, cb}), .d(s), .q(o[0]));\n"
+    top += "  rd #(2) u2(.ck({cb, ca}), .d(s), .q(o[1]));\nendmodule\n"
+    assert _pairs(_build(tmp_path, cell + top)) == {("ca", "cb")}
+
+
 @pytest.mark.parametrize("element", range(4))
 def test_an_array_of_vectors_on_a_port(tmp_path: Path, element: int) -> None:
     """``a[0]`` is ``v[3]``: the unpacked dimension is the first one of a select."""

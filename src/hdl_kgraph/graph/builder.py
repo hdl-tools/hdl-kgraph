@@ -863,7 +863,8 @@ def _select_shape(expr_text: str) -> tuple[str, str] | None:
     return head.group(1), rest
 
 
-_VHDL_SELECT_RE = re.compile(rf"({EXTENDED_ID}|[A-Za-z]\w*)\s*\(")
+_VHDL_SELECT_RE = re.compile(rf"({EXTENDED_ID}|[A-Za-z]\w*)\s*(?=[(.])")
+_VHDL_FIELD_RE = re.compile(rf"\s*\.\s*({EXTENDED_ID}|[A-Za-z]\w*)")
 #: One index: no range, no list, no attribute, nothing nested.
 _VHDL_ELEMENT_RE = re.compile(
     r"\(((?:(?!\b(?:downto|to|range)\b)[^(),'])+)\)", re.IGNORECASE | re.DOTALL
@@ -889,18 +890,23 @@ def _own_path(expr_text: str, paths: Collection[str]) -> str:
 
 
 def _vhdl_select(expr_text: str) -> tuple[str, str] | None:
-    """``(base, index text)`` when the VHDL *expr_text* is ``base(...)...``: one
-    name followed only by parentheses (#574), else ``None``. A call and a type
-    conversion look the same."""
+    """``(base, select)`` when the VHDL *expr_text* is ``base(...)...``: one name
+    followed only by parentheses (#574) and fields (#664), else ``None``. A call and
+    a type conversion look the same."""
     head = _VHDL_SELECT_RE.match(expr_text)
     if head is None:
         return None
-    rest, depth = _LITERAL_RE.sub("0", expr_text[head.end() - 1 :]).rstrip(), 0
-    for ch in rest:
+    rest, depth = _LITERAL_RE.sub("0", expr_text[head.end() :]).rstrip(), 0
+    for ch in _outside_fields(rest):
         depth += (ch == "(") - (ch == ")")
         if depth < 0 or (depth == 0 and ch != ")" and not ch.isspace()):
-            return None  # ``q(1) and y``, ``m(1).f``: not a plain select
+            return None  # ``q(1) and y``: not a plain select
     return (head.group(1), rest) if depth == 0 else None
+
+
+def _outside_fields(select: str) -> str:
+    """The VHDL *select* without the names of fields: ``(1)`` of ``(1).f``."""
+    return _VHDL_FIELD_RE.sub("", select)
 
 
 #: The units whose object aliases pass 1 may have read with a range it did not know.
@@ -5051,7 +5057,7 @@ class _Linker:
     def _vhdl_select_facts(self, ref: UnresolvedRef) -> dict[str, Any] | None:
         """The ``expr_facts`` (#520) of a VHDL connection to a static part of a
         net (#574): ``q(1)``, ``q(K)``, ``q(i)`` in a ``for ... generate``,
-        ``q(2 downto 1)``. It copies ``q``; the parser cannot tell, as ``f(x)``
+        ``q(2 downto 1)``, a field ``r.a``. It copies ``q``; the parser cannot tell, as ``f(x)``
         looks the same.
 
         *q* has to be declared in the unit, and no name of the index may be a net
@@ -5073,13 +5079,19 @@ class _Linker:
         if not nets(base) or any(n.attrs.get("unresolved") for n in nets(base)):
             return None
         genvars = set(ref.attrs.get("genvars") or ())
-        names = [vhdl_name(name) for name in _lex_identifiers(index, vhdl=True)]
+        names = [vhdl_name(n) for n in _lex_identifiers(_outside_fields(index), vhdl=True)]
         if any(n not in genvars and (nets(n) or not declared.get(n)) for n in names):
             return None
         facts: dict[str, Any] = {"op": "copy", "data": [base], "index": []}
+        if _outside_fields(index) != index:
+            del facts["op"]  # how many bits a field has is not known
         one = _VHDL_ELEMENT_RE.fullmatch(index)
         if one is not None and genvars.isdisjoint(names):
             facts["elements"] = {base: [one.group(1).strip().lower()]}
+        select = vhdl_select(index)
+        facts["text"] = base + select
+        if genvars.isdisjoint(names):
+            facts["parts"] = {"r": {base: [select]}}
         return facts
 
     def _emit_edge(
