@@ -1602,6 +1602,14 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   has it, when the build lacks a package that may have it, or when two imported packages do. A constant that two
   `` `ifdef `` branches declare has no known value, so its crossing is wide.
 
+  <a id="cdc-generate-stages"></a>**Flops in place in a generate loop (#749).** In
+  `for (genvar g = 0; g < 4; g++) always_ff @(posedge cb) begin m[g] <= q[g]; o[g] <= m[g]; end`
+  the genvar is one constant per iteration, so the two flops are stages, as in `m <= q; o <= m;`.
+  Each iteration has to read a part of its own: `[g]`, the select that is written
+  (`m[g*8+:8] <= q[g*8+:8]`), or a net that the loop declares. What several iterations may read
+  (`o[g] <= m;`, `m[0]`, `m[g/2]`), and any other index of the genvar (`m[3-g]`), stays
+  `logic_in_chain`, as does a run-time index.
+
   <a id="cdc-bit-synchronizers"></a>**A bus through one synchronizer per bit (#570).** In
   `for (genvar g = 0; g < 4; g++) sync1 u(.clk(cb), .d(q[g]), .q(r[g]));` the port of `sync1`
   has one bit, but its copies resolve in different cycles, so the crossing is judged like `q`

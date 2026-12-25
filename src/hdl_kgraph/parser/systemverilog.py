@@ -541,6 +541,10 @@ _COPY_RHS_TYPES = frozenset(
 #: One name and a constant or run-time select of it, without blanks.
 _PART_RE = re.compile(r"([A-Za-z_][\w$]*)((?:\[[^\[\]]+\])+)")
 
+#: A select that names another part for each value of a genvar in it (#749):
+#: ``[g]``, ``[g][0].a``; not ``[g/2]``, and no range, which may overlap.
+_STEP_SELECT_RE = re.compile(r"(?:\[\w+\]|\.\w+)+")
+
 #: The assignment ops that only move bits, some inverted (#606), least first.
 _MOVES = ("copy", "invert", "not")
 
@@ -3965,6 +3969,52 @@ class _Walker(_WalkerBase[_Scope]):
             parent = parent.parent
         return frozenset(out)
 
+    def _fixed_genvars(
+        self, site: TSNode, lvalue: TSNode | None, expr: TSNode, data: Container[str]
+    ) -> frozenset[str]:
+        """The names in an index of the assignment of *expr* at *site* that select
+        one fixed part per iteration (#749): the variables of the generate loops
+        around it, if each net of *data* it reads is another part, or another net,
+        in each iteration. One that all iterations read (``o[g] <= m;``) fans out to
+        several registers, so there the variables count as an index like any other,
+        as they do in a task, whose arguments may hide them.
+        """
+        genvars = self._loop_genvars(site) - self._block_nets
+        if not genvars or self._inline_frame is not None:
+            return frozenset()
+        roots: list[TSNode] = []
+        if lvalue is not None:
+            self._lvalue_roots(lvalue, roots)
+        targets = {self._part_of(node) for node in roots}
+        idents: list[TSNode] = []
+        self._collect_signal_idents(expr, idents)
+        for node in idents:
+            name = self._hier_root(node)
+            if name not in data:
+                continue
+            part = self._part_of(node)
+            if genvars.issubset(_WORD_RE.findall(part)) and (
+                part in targets or _STEP_SELECT_RE.fullmatch(part)
+            ):
+                continue
+            if name not in self._block_nets or not self._in_iteration(site, name):
+                return frozenset()
+        return genvars
+
+    def _in_iteration(self, site: TSNode, name: str) -> bool:
+        """Whether *name* at *site* is a net that the innermost generate loop around
+        it declares, so that each iteration has its own."""
+        parent = site.parent
+        while parent is not None and parent.type not in _UNIT_DECL_TYPES:
+            if parent.type == "generate_block":
+                names, inner = self._unit_signal_names(parent)
+                if name in names - inner:
+                    return True
+            if parent.type == "loop_generate_construct":
+                return False
+            parent = parent.parent
+        return False
+
     def _collect_connections(
         self, hier: TSNode, inst: Node, target: str, genvars: frozenset[str] = frozenset()
     ) -> None:
@@ -5288,6 +5338,7 @@ class _Walker(_WalkerBase[_Scope]):
         concatenations, literals), ``gray`` for the binary-to-gray idiom
         ``b ^ (b >> 1)``, else ``logic``. Identifiers inside a select (on either
         side) are *index* roots: a non-constant index is a mux, not a copy.
+        The variable of a generate loop is none (:meth:`_fixed_genvars`).
         """
         lvalue = self._child(assignment, "variable_lvalue", "net_lvalue")
         if lvalue is None:
@@ -5322,6 +5373,7 @@ class _Walker(_WalkerBase[_Scope]):
             op = "logic"  # it follows its value until the release: no stage of flops
         data = set(data_t) - locals_
         index = (index | set(index_t)) - locals_
+        index -= self._fixed_genvars(assignment, lvalue, expr, data_t)
         index.discard("")
         return [(lhs, op, tuple(sorted(data)), tuple(sorted(index))) for lhs in lhs_names]
 
@@ -5618,7 +5670,8 @@ class _Walker(_WalkerBase[_Scope]):
                 blocks=None if where is None else list(where),
             )
         op, data, index = self._rhs_facts(expr)
-        proc.attrs["assigns"] = [[name, op, list(data), list(index)]]
+        fixed = self._fixed_genvars(decl, None, expr, data)
+        proc.attrs["assigns"] = [[name, op, list(data), [n for n in index if n not in fixed]]]
         self._copies.process(proc, False, ()).copies.append((name, self._text(expr)))
         proc.attrs["cond_reads"] = []
         picks: dict[tuple[str, str], list[TSNode]] = {}
