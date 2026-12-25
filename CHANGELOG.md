@@ -375,6 +375,14 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A variable of a package or of `$unit` is followed into functions and tasks (#704).** A bare
+  `v` of an imported package in a task or function of a module, and any variable that a
+  package's own subroutine uses (`function g(); return v; endfunction`, called as `pk::g()`),
+  hid the crossing through it, with no warning. Now the caller reads or writes the variable: a
+  process, an `assign`, a declaration or a port expression, also when the subroutine
+  is in another file or calls another one. **More crossings are listed.** Arguments, locals and
+  constants of that name are no variables. No schema or IR version change.
+
 - **A crossing through a variable of a package or of `$unit` is listed (#573).** `pk::v`,
   `v` after `import pk::*`, and a `v` declared outside of any module had no net, so a crossing through
   one was hidden, even with both flops in one module; so was one through `work.pk.v`

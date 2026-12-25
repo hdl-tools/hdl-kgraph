@@ -14794,3 +14794,76 @@ def test_random_edits_of_package_variables(tmp_path: Path, seed: int) -> None:
         updated = _tables(tmp_path)
         run_build(tmp_path)
         assert updated == _tables(tmp_path), (seed, step, file)
+
+
+# -- #704: variables of a package in its subroutines -----------------------------
+
+_SUB_FILES = {
+    "o.sv": (
+        "package o;\n  logic z, y;\n  function logic g(); return z; endfunction\nendpackage\n"
+    ),
+    "pk.sv": "package pk;\n  function logic h(); return o::g(); endfunction\nendpackage\n",
+    "wr.sv": (
+        "module wr(input logic c, d);\n"
+        "  always_ff @(posedge c) begin o::z <= d; o::y <= d; end\nendmodule\n"
+    ),
+    "rd.sv": (
+        "module rd(input logic c, output logic q);\n"
+        "  always_ff @(posedge c) q <= pk::h();\nendmodule\n"
+    ),
+    "as.sv": (
+        "module as(input logic c, output logic q);\n  wire w = pk::h();\n"
+        "  always_ff @(posedge c) q <= w;\nendmodule\n"
+    ),
+    "top.sv": (
+        "module top(input logic ca, cb, d, output logic q, p);\n"
+        "  wr u_w(.c(ca), .d);\n  rd u_r(.c(cb), .q);\n  as u_a(.c(cb), .q(p));\nendmodule\n"
+    ),
+}
+_BOTH = [("w", "logic_before_sync"), ("z", "logic_in_chain")]
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["there", "back"])
+@pytest.mark.parametrize(
+    ("file", "old", "new", "rows"),
+    [
+        ("o.sv", "return z;", "return 1'b0;", []),
+        ("o.sv", "return z;", "return y;", [_BOTH[0], ("y", "logic_in_chain")]),
+        ("o.sv", "function logic g()", "function logic g2()", []),
+        ("o.sv", None, None, []),
+        ("pk.sv", "o::g()", "1'b0", []),
+        ("pk.sv", "o::g()", "o::y", [_BOTH[0], ("y", "logic_in_chain")]),
+        ("pk.sv", None, None, []),
+        ("rd.sv", "pk::h()", "o::g()", _BOTH),
+        ("as.sv", "pk::h()", "1'b0", [_BOTH[1]]),
+        ("wr.sv", "o::z <= d;", "", []),
+    ],
+)
+def test_incremental_matches_full_package_subroutines(
+    tmp_path: Path, file: str, old: str | None, new: str | None, rows: list, back: bool
+) -> None:
+    """What a package's function reads changes the callers in other files, also through
+    a function of a third file, although none of them is edited."""
+    for name, text in _SUB_FILES.items():
+        (tmp_path / name).write_text(text)
+    path, text = tmp_path / file, _SUB_FILES[file]
+
+    def edit() -> None:
+        if old is None:
+            path.unlink()
+        else:
+            assert text.count(old) == 1
+            path.write_text(text.replace(old, new or ""))
+
+    if back:
+        edit()
+        run_build(tmp_path)
+        path.write_text(text)
+    else:
+        run_build(tmp_path)
+        edit()
+    _update(tmp_path)
+    updated, listed = _tables(tmp_path), _package_crossings(tmp_path)
+    assert sorted(listed) == sorted(_BOTH if back else rows)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)

@@ -7,6 +7,11 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, NamedTuple
 
 from hdl_kgraph.parser.positional import Branches, read_branches, stored_branches
+from hdl_kgraph.schema import NodeKind
+
+#: The nodes whose ``task_calls`` name the subroutines of other files that they looked
+#: up: a process, and a design unit for its other expressions (#704).
+CALLER_KINDS = (NodeKind.PROCESS, NodeKind.MODULE, NodeKind.INTERFACE, NodeKind.PROGRAM)
 
 
 class Formal(NamedTuple):
@@ -24,6 +29,37 @@ class Formal(NamedTuple):
 Moved = tuple[tuple[str, ...], tuple[str, ...]]
 
 
+class SharedUse(NamedTuple):
+    """The variables of packages (``pk::v``) that the body of a package subroutine
+    reads and writes (#704), and those of them that it does in a compile without
+    defines too."""
+
+    reads: tuple[str, ...] = ()
+    writes: tuple[str, ...] = ()
+    sure_reads: tuple[str, ...] = ()
+    sure_writes: tuple[str, ...] = ()
+    #: The subroutines of packages in other files (``pkg.name``) it calls, and whether
+    #: a compile without defines does.
+    calls: tuple[tuple[str, bool], ...] = ()
+
+    @classmethod
+    def of(cls, stored: Mapping[str, Any] | None) -> SharedUse:
+        """What :meth:`stored` made."""
+        held = stored or {}
+        reads, writes, sure_reads, sure_writes = (
+            tuple(held.get(key) or ()) for key in cls._fields[:4]
+        )
+        calls = tuple((str(key), bool(sure)) for key, sure in held.get("calls") or ())
+        return cls(reads, writes, sure_reads, sure_writes, calls)
+
+    def stored(self) -> dict[str, Any] | None:
+        """As an attr of the subroutine: None if it uses nothing."""
+        held: dict[str, Any] = {key: list(v) for key, v in self._asdict().items() if v}
+        if self.calls:
+            held["calls"] = [list(call) for call in self.calls]
+        return held or None
+
+
 class PackageTask(NamedTuple):
     """One declaration of a package task or function, as calls in other files see it."""
 
@@ -34,6 +70,7 @@ class PackageTask(NamedTuple):
     formals: tuple[Formal, ...] = ()
     #: What the code of skipped branches that *text* leaves out moves, per statement.
     skipped: tuple[Moved, ...] = ()
+    shared: SharedUse = SharedUse()
 
     @classmethod
     def of(cls, attrs: Mapping[str, Any]) -> PackageTask:
@@ -43,13 +80,16 @@ class PackageTask(NamedTuple):
             read_branches(attrs.get("branches")),
             tuple(read_formals(attrs.get("arguments") or ())),
             tuple((tuple(w), tuple(r)) for w, r in attrs.get("skipped_code") or ()),
+            SharedUse.of(attrs.get("shared_use")),
         )
 
     @property
     def moves(self) -> bool:
         """Whether a call of it does more than to read its arguments, which is what
         a call of an unknown name does."""
-        return bool(self.text) or any(f.direction != "input" for f in self.formals)
+        return bool(self.text or self.shared.reads or self.shared.writes) or any(
+            f.direction != "input" for f in self.formals
+        )
 
 
 def stored_formals(formals: Iterable[Formal]) -> list[list[Any]]:
