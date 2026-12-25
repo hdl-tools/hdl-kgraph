@@ -50,6 +50,7 @@ from types import MappingProxyType
 from typing import Any, Protocol
 
 from hdl_kgraph.graph.const_expr import eval_const_int, may_wrap, split_array_dims
+from hdl_kgraph.graph.selects import range_bounds
 from hdl_kgraph.names import vhdl_name
 from hdl_kgraph.schema import Language, NodeKind
 
@@ -367,7 +368,7 @@ class Declarations:
             return None
         if shared or decl.kind is NodeKind.PORT:
             for dim in dims:
-                msb, colon, lsb = dim.partition(":")
+                _msb, colon, lsb = range_bounds(f"[{dim}]")
                 if colon and lsb.strip() != "0" and _NAME_RE.search(dim):
                     return None
         return decl.scope, dims
@@ -534,12 +535,14 @@ class Declarations:
         The innermost scope decides, an import of the name before one of all. ``None``
         when that is not known, ``[]`` when nothing has the name."""
         package, _sep, item = name.rpartition("::")
+        if package and package != "$unit":
+            return self._item(package, item)
         if scope[:1] == _FILE_SCOPE:
+            if package:
+                return self._held_by(scope, item)
             return self._imported(f"file:{scope[1:]}", name)
         path, _dot, last = scope.rpartition(".")
         units = [d for d in self._in_scope(last, path) if d.kind in _UNITS]
-        if package and package != "$unit":
-            return self._item(package, item)
         found: dict[str, Decl] = {}
         for unit in units:
             held = self._seen_in_unit(unit, item, bool(package))

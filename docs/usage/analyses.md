@@ -1597,9 +1597,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `pk::K`, in the module, its header or the file, or handed on by an `export`) or of `$unit`: what
   the file declares outside its units, with its headers. `q[pk::K]`, `q[$unit::K]`, `K - 1`, a
   localparam with the value `K` and a parameter with the value `pk::K` are known, too, and so are
-  loop bounds and ranges with such names. A net of the module is what it says, whatever a package
-  has under the name. `K` stays a run-time index when no package of the build has it, when the
-  build lacks a package that may have it, or when two imported packages do. A constant that two
+  loop bounds, ranges and selects on ports with such names. A net of the module is what it says,
+  whatever a package has under the name. `K` stays a run-time index when no package of the build
+  has it, when the build lacks a package that may have it, or when two imported packages do. A constant that two
   `` `ifdef `` branches declare has no known value, so its crossing is wide.
 
   <a id="cdc-bit-synchronizers"></a>**A bus through one synchronizer per bit (#570).** In

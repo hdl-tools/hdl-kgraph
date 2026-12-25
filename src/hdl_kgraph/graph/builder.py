@@ -2007,6 +2007,14 @@ class _Linker:
                     return False
         return False
 
+    def _is_scoped_constant(self, unit_id: str, name: str) -> bool:
+        """Whether ``pk::K`` or ``$unit::K`` in *unit_id* is a constant of the build."""
+        package, _, item = name.partition("::")
+        if package == "$unit":
+            return item in self._unit_constants.get(self.node_file.get(unit_id, ""), ())
+        items = self._items_of(package, item, unit_id)
+        return bool(items) and all(i.kind in _CONSTANT_KINDS for i in items)
+
     def _unit_of(self, node_id: str) -> str | None:
         """The design unit that declares *node_id*, an enum member in its enum."""
         above = self.parent.get(node_id)
@@ -4902,7 +4910,9 @@ class _Linker:
             for blocks in called.get(name, [None])
         ]
         meant_in = self._meant_in
-        static_base = None if vhdl else self._static_select_base(ref, actual_text, resolved)
+        static_base = (
+            None if vhdl else self._static_select_base(unit_id, ref, actual_text, resolved)
+        )
         array_sliced = (
             None
             if vhdl or static_base is not None
@@ -4983,9 +4993,12 @@ class _Linker:
             return targets[0]
         return None
 
-    @staticmethod
     def _static_select_base(
-        ref: UnresolvedRef, actual_text: str, resolved: list[tuple[str, list[str], float]]
+        self,
+        unit_id: str,
+        ref: UnresolvedRef,
+        actual_text: str,
+        resolved: list[tuple[str, list[str], float]],
     ) -> str | None:
         """The net a constant or genvar bit/part-select actual selects from (#224).
 
@@ -4994,7 +5007,8 @@ class _Linker:
         parser) and ``W`` a constant (a name resolving to no signal) name ``x``.
         A select with any other name in it — a run-time index, or a name the
         design does not declare — is dynamic: ``None``, as for any expression. So is
-        one with a name of a package (``x[pk::K]``), which may not be in the build.
+        one with a name of a package (``x[pk::K]``) unless the build has it as a
+        constant (#587).
         """
         shape = _path_select(actual_text) or _select_shape(actual_text)
         if shape is None:
@@ -5003,7 +5017,9 @@ class _Linker:
         genvars = {str(g) for g in ref.attrs.get("genvars") or ()}
         signals = {name: targets for name, targets, _cap in resolved}
         for name in _lex_identifiers(index_text):
-            if name not in genvars and ("::" in name or signals.get(name, [])):
+            if name in genvars:
+                continue
+            if not self._is_scoped_constant(unit_id, name) if "::" in name else signals.get(name):
                 return None  # a signal (or an undeclared name) in the index
         return base_name if signals.get(base_name) else None
 

@@ -154,6 +154,11 @@ _SYNC = (
     "module sync1 (input logic c, d, output logic o); logic s;"
     " always_ff @(posedge c) begin s <= d; o <= s; end endmodule\n"
 )
+#: Takes one bit of a port as wide as a package says.
+_WIDE = (
+    "module wide (input logic cb, input logic [pk::W-1:0] q, output logic r);"
+    " logic s; always_ff @(posedge cb) begin s <= q[pk::K]; r <= s; end endmodule\n"
+)
 _PART = (
     "module part #(parameter int P = 1) (input logic cb, input logic [7:0] q, output logic r);"
     " logic s; always_ff @(posedge cb) begin s <= q[P]; r <= s; end endmodule\n"
@@ -166,18 +171,41 @@ _PART = (
         ("sync1 u (cb, q[K], r2);", _ONE),
         ("sync1 u (cb, q[pk::K], r2);", _ONE),
         ("sync1 u (cb, q[K], r2); sync1 v (cb, q[3], r);", _MANY),
+        ("sync1 u (cb, q[pk::K], r2); sync1 v (cb, q[2], r);", _ONE),
+        ("sync1 u (cb, q[pk::K], r2); sync1 v (cb, q[3], r);", _MANY),
+        ("wide u (cb, q, r2); wide v (cb, q, r);", _ONE),
         ("for (genvar g = 0; g < ONE; g++) begin : b sync1 u (cb, q[g], r2); end", _ONE),
         ("for (genvar g = 0; g < K; g++) begin : b sync1 u (cb, q[g], r2); end", _MANY),
         ("part #(.P(pk::K)) u (cb, q, r2);", _ONE),
         ("part #(.P(pk::K)) u (cb, q, r2); part #(.P(pk::ONE)) v (cb, q, r);", _MANY),
     ],
-    ids=["port", "port_scope", "port_two", "loop_one", "loop", "override", "override_two"],
+    ids=[
+        "port",
+        "port_scope",
+        "port_two",
+        "scope_same",
+        "scope_two",
+        "scope_width",
+        "loop_one",
+        "loop",
+        "override",
+        "override_two",
+    ],
 )
 def test_through_an_instance(tmp_path: Path, body: str, kind: str) -> None:
-    package = _package("parameter int K = 2; parameter int ONE = 1;")
+    package = _package("parameter int K = 2; parameter int ONE = 1; parameter int W = 8;")
     text = _top("0", body="s2 <= 1'b0;", rest=body)
-    (tmp_path / "t.sv").write_text(package + _SYNC + _PART + text)
+    (tmp_path / "t.sv").write_text(package + _SYNC + _WIDE + _PART + text)
     assert _kinds(_entries(tmp_path)) == {kind}
+
+
+@pytest.mark.parametrize("value", ["pk::K", "$unit::B", "B + 0"])
+def test_a_constant_of_the_file_with_the_value_of_another(tmp_path: Path, value: str) -> None:
+    text = f"{_K}localparam int B = 2;\nlocalparam int U = {value};\n"
+    (tmp_path / "t.sv").write_text(text + _top("2|U", "", body=_TWO))
+    assert _kinds(_entries(tmp_path)) == {_ONE}
+    (tmp_path / "t.sv").write_text(text + _top("1|U", "", body=_TWO))
+    assert _kinds(_entries(tmp_path)) == {_MANY}
 
 
 def test_a_constant_leaves_no_net(tmp_path: Path) -> None:
