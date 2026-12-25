@@ -191,3 +191,27 @@ def test_a_module_per_instance_with_a_register_of_its_own(
     )
     (tmp_path / "t.sv").write_text(_top(uses, before=own))
     assert _kinds(_entries(tmp_path)) == {_ONE}
+
+
+@pytest.mark.parametrize(
+    ("waiver", "left"),
+    [
+        ("-from [get_cells {q_reg[0]}]", ["top.u1.u_sync"]),
+        ("-to [get_cells u0]", ["top.u1.u_sync"]),
+        ("-from [get_cells {q_reg[0] q_reg[1]}]", []),
+    ],
+)
+def test_a_waived_bit_still_counts_for_the_others(
+    tmp_path: Path, fixtures_dir: Path, waiver: str, left: list[str]
+) -> None:
+    """The bits of a register that only bundles them are waived one by one."""
+    shutil.copy(fixtures_dir / _DIR / "cells.sv", tmp_path)
+    two = _TWO.format("q[0]", "cb", "q[1]").replace("sync1", "sync1_wrap")
+    (tmp_path / "t.sv").write_text(_top(f"{_REG} {two}"))
+    (tmp_path / "t.sdc").write_text(
+        "create_clock -name a -period 10 [get_ports ca]\n"
+        f"create_clock -name b -period 7 [get_ports cb]\nset_false_path {waiver}\n"
+    )
+    entries = _entries(tmp_path)
+    assert _kinds(entries) == ({_MANY} if left else set())
+    assert [path for e in entries for path in e["instances"]] == left

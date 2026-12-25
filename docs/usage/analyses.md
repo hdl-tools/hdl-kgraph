@@ -1598,9 +1598,19 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   together, also those read in place. One bit stays an `n_flop`, however many synchronizers
   take it, and so do registers of one bit and two bits that go to two clocks. Bits that are not known, as in a loop
   whose bounds have no value, count as a bus; one bit whose index has no value (`q[K]`) is one bit.
-  **Independent bits of one register** (two status bits, or the input pins that a test harness
-  shifts through one register) read `multi_bit_n_flop`, too: nothing in the design says that no one
-  reads them together. Give them registers of their own if they are not meant as a bus.
+
+  **A register that bundles unrelated bits** (two status bits, or the input pins that a test
+  harness shifts through one register) reads as a bus, too: nothing in the design says that no one
+  reads the bits together. Give such bits registers of their own, or waive each one that is
+  independent, by its flop or by its synchronizer:
+
+  ```tcl
+  set_false_path -from [get_cells {pins_q_reg[0]}]
+  set_false_path -to [get_cells u_rx_sync]
+  ```
+
+  A waived bit still counts for the verdict on the others, so these stay listed until they are
+  waived, too.
 
   <a id="cdc-element-gates"></a>**A read that enables a clock gate (#625)** reaches the
   clock that is gated, not every clock. When `q[1]` enables a gate of the launching

@@ -4164,6 +4164,16 @@ Per task, median of 4 repetitions:
   24.4 s from the graph (22.3 to 27.7 s before) and 21.7 to 23.6 s from the database (18.8 to 24.4 s before; 3
   alternating runs on a busy machine).
 
+  **A bus through one synchronizer per bit (#570).** Base: the changes for interface ports (#572) and for
+  register globs (#705). Five crossings go from `n_flop` to `multi_bit_n_flop`: `uart_rx_i`, `spi_miso_i`,
+  `i2c_scl_i`, `i2c_sda_i` and `tdi_i`, all from the shift register of an FPGA timing harness, which stands in
+  for 99 unrelated input pins. They are independent bits, so false alarms that the rule accepts. Unsynchronized,
+  before and now: 337 and 350 without the SDC (8 of the 13 are the simulation branches of the first four), 219 and
+  224 with `SYNTHESIS`, 313 and 318 with the SDC, 203 and 204 with both. With the SDC the
+  list has one crossing more, `tdi_i`, which counted as synchronized between asynchronous clocks. No row goes, and the
+  RDC counts are the same. The build with `SYNTHESIS` takes 25.0 to 30.0 s of CPU time (26.9 to 34.9 s before; 3 alternating runs on a busy
+  machine). 1500 loops of eight one-bit synchronizers take 12.0 s (18.2 s before).
+
   **Interface ports (#572).** Base: the change for the external names of VHDL (#571). The clock summary and
   the RDC entries are the same in the four runs, and there is no new warning. The design has no
   interface, so it shows only that other designs are as before. The build takes 29.9 to 40.6 s of
