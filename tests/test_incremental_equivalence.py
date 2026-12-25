@@ -14338,6 +14338,44 @@ def test_incremental_matches_full_branch_ends(
     assert updated == _tables(tmp_path)
 
 
+# -- #763: branches in front of the ports of an instance -----------------------
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
+@pytest.mark.parametrize(
+    ("file", "old", "new"),
+    [
+        ("top.sv", "`ifdef FAST\n  one u_open (", "`ifdef FAST\n  two u_open ("),
+        ("top.sv", "`ifdef FAST\n  one u_open (", "`ifdef WIDE\n  one u_open ("),
+        ("top.sv", "    .c(cb), .d(a), .q(q[0])", "    .c(ca), .d(a), .q(q[0])"),
+        ("top.sv", "`ifdef FAST\n  held\n`else\n  free\n`endif", "  held"),
+        ("cells.sv", "  always_ff @(posedge c) q <= d;\nendmodule\n\nmodule two", "MOVED"),
+        ("cells.sv", "module two ", "module other "),
+    ],
+    ids=["module", "macro", "port", "whole", "cell", "gone"],
+)
+def test_incremental_matches_full_instance_branches(
+    tmp_path: Path, fixtures_dir: Path, file: str, old: str, new: str, back: bool
+) -> None:
+    src = fixtures_dir / "instance_branches"
+    for path in sorted(src.iterdir()):
+        shutil.copy(path, tmp_path / path.name)
+    if new == "MOVED":
+        new = "  logic m;\n  always_ff @(posedge c) {q, m} <= {m, d};\nendmodule\n\nmodule two"
+    text = (src / file).read_text()
+    assert text.count(old) == 1
+    versions = [text, text.replace(old, new)]
+    if back:
+        versions.reverse()
+    (tmp_path / file).write_text(versions[0])
+    run_build(tmp_path)
+    (tmp_path / file).write_text(versions[1])
+    _update(tmp_path)
+    updated = _tables(tmp_path)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
 # -- #723: registers of one instance on the nets of another --------------------
 
 

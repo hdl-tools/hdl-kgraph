@@ -2061,6 +2061,9 @@ unit has one. The `clock_domains` payload loses the crossings between two proces
 has together. No table, column, metadata key or IR encoding changes. `update` rebuilds a database
 another version of the tool wrote (#526).
 
+The same goes for an instance with branches in front of its ports (#763): it is stored as the
+instances of all branches, as where each branch holds the whole instance.
+
 ### Named overrides in branches need no bump (#539)
 
 #539 gives a named parameter override in an `` `ifdef `` branch the third element that

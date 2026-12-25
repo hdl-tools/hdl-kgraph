@@ -4158,6 +4158,14 @@ Per task, median of 4 repetitions:
   nested, list the same crossings as the same design with ports or nets of one module in
   place of the variables, and call the same ones synchronized.
 
+  **Branches in front of the ports of an instance (#763).** Base d7b7c2d (the changes joined with #664, #737
+  and #760), on the whole repository of the design: the clock summary is the same with and without
+  `SYNTHESIS`. The design has one such instance, whose skipped module is an empty stub; its file no longer
+  falls back. A build takes 50.7 to 52.3 and 45.9 to 50.3 s of CPU time (55.3 to 57.2 and 44.6 to 49.7 s
+  before, on a busy machine), with the same memory. 720 small random designs with such instances list every
+  register that a crossing of one of their compiles ends at. Of 80 designs that were tried before the
+  change, each fell back, and 67 such registers were missing.
+
   **Copies of vectors bit by bit (#664).** Base 5b593a4 (#723, #586 and the changes joined with them), on the
   whole repository of the design: the clock summary is the same with and without `SYNTHESIS`, with its
   uncapped rows and all counts. A build with the summary takes 53.1 and 43.5 s of CPU time (52.3 and 43.3 s
