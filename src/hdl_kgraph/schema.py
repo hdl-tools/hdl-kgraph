@@ -145,7 +145,7 @@ class EdgeKind(enum.Enum):
     USES_MACRO = "uses_macro"
     EXTENDS = "extends"  # SV class inheritance
     IMPLEMENTS = "implements"  # VHDL architecture -> entity
-    BINDS = "binds"  # SV bind directive / VHDL configuration -> target
+    BINDS = "binds"  # SV bind / VHDL configuration (specification) -> target
     USES_PACKAGE = "uses_package"  # VHDL library/use clause
     DRIVES = "drives"  # process/assign/instance port -> signal
     READS = "reads"

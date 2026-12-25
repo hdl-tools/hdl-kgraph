@@ -31,6 +31,21 @@ the major version, and schema changes ship with a migration.
   synchronized. If the bit is not known, the stricter verdict holds. No schema or IR version
   change.
 
+- **Every way to bind a VHDL component to an entity is read (#686). More crossings are
+  listed.** With `for all : leaf_c use entity work.leaf_e;` in the architecture, a block
+  configuration `for g` inside that of the architecture, or `use configuration work.cl`, the
+  instance had no entity: every crossing into it was missing, without a warning. Now these
+  bind it, by label, list, `all` and `others`, also inside the configuration of an instance.
+  A configuration declaration comes before a specification, and both are for the instances of
+  their own block. The ports that a binding renames (`port map (cb => clk)`), `u : component
+  leaf_c`, `work.pkg.leaf_c`, alternative labels (`for g(alt)`) and `use open` are read, too.
+  Where iterations (`for g(0)`) or two configurations bind an instance to different entities,
+  it has them all, at confidence 0.6; before, the first configuration won. An instance in a
+  generate statement whose component has the name of an entity is bound to that entity, no
+  longer by a component configuration outside the statement. SDC paths follow every
+  binding (#480). See [analyses](docs/usage/analyses.md#vhdl-component-bindings). No schema
+  or IR version change.
+
 - **A `set_case_analysis` value goes on through plain copies and inversions (#428). More
   crossings can be hidden.** With `scan_mode` tied, `assign func_mode = ~scan_mode;` left
   `func_mode` a free select, so the crossing that its mux does not pick stayed listed. The value

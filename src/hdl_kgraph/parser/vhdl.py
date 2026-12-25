@@ -25,10 +25,16 @@ Implementation notes:
 * Component declarations are deliberately **not** graph nodes (the schema has
   no COMPONENT kind): an instantiation via a component records
   ``attrs["style"] = "component"`` on its INSTANTIATES ref and the pass-2
-  linker resolves it — through a CONFIGURATION's BINDS data when one
-  applies, else by default binding (a like-named entity, then a
-  case-insensitive cross-language match). Their subtrees are skipped so a
-  component's ports never masquerade as the architecture's.
+  linker resolves it — through the BINDS data of a CONFIGURATION or of a
+  configuration specification in the architecture when one applies, else by
+  default binding (a like-named entity, then a case-insensitive
+  cross-language match). Their subtrees are skipped so a component's ports
+  never masquerade as the architecture's.
+* Component bindings (#686): each component configuration of a
+  configuration declaration, at any depth of ``for g`` blocks, and each
+  configuration specification in an architecture, block or generate
+  statement is a BINDS ref of ``role="binding"``. Which instances it binds is
+  decided in pass 2 (:mod:`hdl_kgraph.graph.vhdl_bindings`).
 * Library/work mapping happens in the pipeline: :meth:`VhdlParser.parse`
   takes the file's library name and stamps it on every design-unit node as
   ``attrs["library"]``.
@@ -127,6 +133,10 @@ _SCOPE_STATEMENTS = frozenset(
 _GENERATE_BODIES = frozenset({"generate_body", "case_generate_body"})
 #: Where the upward climb for those statements stops.
 _SCOPE_STOP = frozenset({"architecture_definition", "design_unit"})
+#: The arms of a conditional generate, each with its own alternative label.
+_GENERATE_ARMS = frozenset(
+    {"if_generate", "elsif_generate", "else_generate", "case_generate_alternative"}
+)
 #: The signal assignments of a process; a ``force`` belongs to a testbench.
 _SEQUENTIAL_ASSIGNMENTS = frozenset(
     {
@@ -900,6 +910,7 @@ class _Walker(_WalkerBase[_Scope]):
             library=library,
             architecture=architecture,
             generate=generate,
+            arms=self._generate_arms(node),
             loop_ranges=self._loop_ranges(node),
             loop_exprs=self._loop_exprs(node),
             loop_vars=loop_vars,
@@ -941,6 +952,14 @@ class _Walker(_WalkerBase[_Scope]):
         architecture *node* is (#476), as the SV parser does: ``generate``, and
         ``blocks``, a number each. The arms of an ``if`` or ``case`` generate
         share its label, and each has its own number."""
+        blocks = self._block_numbers_of(node)
+        if blocks:
+            attrs.setdefault("generate", self._generate_scopes(node))
+            attrs["blocks"] = blocks
+
+    def _block_numbers_of(self, node: TSNode) -> list[int]:
+        """The number of each generate statement and block around *node* in its
+        architecture, outermost first."""
         blocks: list[tuple[int, int]] = []
         arm: TSNode | None = None
         parent = node.parent
@@ -953,10 +972,30 @@ class _Walker(_WalkerBase[_Scope]):
                 arm = None
             parent = parent.parent
         if not blocks:
-            return
+            return []
         numbers = self._block_numbers[parent.start_byte if parent is not None else -1]
-        attrs.setdefault("generate", self._generate_scopes(node))
-        attrs["blocks"] = [numbers.setdefault(b, len(numbers) + 1) for b in reversed(blocks)]
+        return [numbers.setdefault(b, len(numbers) + 1) for b in reversed(blocks)]
+
+    def _generate_arms(self, node: TSNode) -> list[str | None] | None:
+        """The alternative label of the ``if`` / ``case`` generate arm around the
+        instantiation *node*, one per step of its ``generate`` attr (the
+        INSTANCE ``arms`` attr, #686): ``for g(alt)`` of a configuration names
+        an arm by it. ``None`` when no arm has a label."""
+        out: list[str | None] = []
+        arm: str | None = None
+        inside = False
+        parent = node.parent
+        while parent is not None and parent.type not in _SCOPE_STOP:
+            if parent.type in _GENERATE_ARMS and not inside:
+                inside = True  # an ``elsif`` arm is a child of the ``if`` arm
+                decl = self._child(parent, "label_declaration")
+                label = self._child(decl, "label") if decl is not None else None
+                arm = self._norm(label) if label is not None else None
+            elif parent.type in _SCOPE_STATEMENTS and self._child(parent, "label_declaration"):
+                out.append(arm)
+                arm, inside = None, False
+            parent = parent.parent
+        return out[::-1] if any(out) else None
 
     def _generate_scopes(self, node: TSNode) -> list[str] | None:
         """The labelled statements enclosing the instantiation *node* in its
@@ -1166,9 +1205,19 @@ class _Walker(_WalkerBase[_Scope]):
         if unit is None:
             # Bare component name: ``u1 : fifo``.
             name = self._child(node, "name")
-            return ("component", self._norm(name) if name is not None else "", None, None)
+            return ("component", self._component_name(name), None, None)
+        if self._child(unit, "component") is not None:  # ``u1 : component fifo``
+            return ("component", self._component_name(self._child(unit, "name")), None, None)
         style = "configuration" if self._child(unit, "configuration") is not None else "entity"
         return (style, *self._parse_unit_name(unit))
+
+    def _component_name(self, name: TSNode | None) -> str:
+        """The simple name of the component *name*, ``c`` for ``work.pkg.c``."""
+        return self._last_name(self._norm(name)) if name is not None else ""
+
+    @staticmethod
+    def _last_name(name: str) -> str:
+        return m.group(2) if (m := _SELECTED_RE.fullmatch(name)) else name
 
     def _parse_unit_name(self, unit: TSNode) -> tuple[str, str | None, str | None]:
         """(target, library, architecture) from an instantiated_unit /
@@ -1226,61 +1275,148 @@ class _Walker(_WalkerBase[_Scope]):
     def _on_configuration(self, node: TSNode) -> None:
         name = self._unit_name(node)
         entity_node = self._child(node, "name")
-        of_entity = vhdl_name(self._text(entity_node)) if entity_node is not None else ""
+        of_entity = ""
+        if entity_node is not None:  # ``of work.top``, too
+            of_entity = self._last_name(vhdl_name(self._text(entity_node)))
         if not name:
             return
+        blocks = self._children(node, "block_configuration")
+        arch = self._block_name(blocks[0])[0] if blocks else None
         cfg = self._new_node(
             NodeKind.CONFIGURATION,
             name,
             node,
             library=self.library,
             of_entity=of_entity or None,
+            of_architecture=arch,
         )
         self._flush_uses(cfg, node)
         if of_entity:
             self._ref(
                 EdgeKind.BINDS, cfg.id, of_entity, node, role="configures", library=self.library
             )
-        for block in self._children(node, "block_configuration"):
-            arch_node = self._child(block, "name")
-            arch = vhdl_name(self._text(arch_node)) if arch_node is not None else None
-            for comp_cfg in self._children(block, "component_configuration"):
-                self._component_configuration(cfg, of_entity, arch, comp_cfg)
+        for block in blocks:
+            unit = {"of_entity": of_entity or None, "of_library": self.library}
+            self._block_configuration(cfg, unit, block)
 
-    def _component_configuration(
-        self, cfg: Node, of_entity: str, arch: str | None, node: TSNode
-    ) -> None:
+    def _block_name(self, block: TSNode) -> tuple[str | None, str | None]:
+        """What the block configuration *block* is for: an architecture, a block or
+        a generate statement, and which of its iterations or arms: ``("g",
+        "0 to 3")`` for ``for g(0 to 3)``."""
+        name = self._child(block, "name")
+        first = next((c for c in name.children if c.is_named), None) if name is not None else None
+        if name is None or first is None:
+            return None, None
+        index = self._child(name, "parenthesis_group")
+        text = self._text(index).strip()[1:-1].strip() if index is not None else None
+        return self._norm(first), text
+
+    def _block_configuration(self, cfg: Node, unit: dict[str, Any], block: TSNode) -> None:
+        """The bindings in *block*, the configuration of an architecture of *unit*,
+        and in the blocks and component configurations inside it (#686)."""
+        arch = self._block_name(block)[0]
+
+        def visit(at: TSNode, scopes: list[list[str | None]]) -> None:
+            where = {**unit, "block": arch, "scopes": scopes or None}
+            for child in at.children:
+                if child.type == "component_configuration":
+                    self._component_configuration(cfg, where, child)
+                elif child.type == "block_configuration":
+                    visit(child, [*scopes, list(self._block_name(child))])
+
+        visit(block, [])
+
+    def _component_configuration(self, cfg: Node, where: dict[str, Any], node: TSNode) -> None:
+        bound = self._binding(node)
+        if bound is None:
+            return
+        if "target" in bound:
+            self._binding_ref(cfg, {**where, **bound}, node)
+        inner = self._children(node, "block_configuration")
+        if not inner:
+            return
+        if bound.get("aspect") is None and "target" in bound:
+            unit = {
+                "of_entity": bound["target"],
+                "of_library": bound["library"] or self.library,
+            }
+        else:  # the entity is known in pass 2 only
+            unit = {"outer": {**where, **bound}}
+        for block in inner:
+            self._block_configuration(cfg, unit, block)
+
+    def _on_configuration_specification(self, node: TSNode) -> None:
+        """``for all : c use entity work.e;`` among the declarations of an
+        architecture, a block or a generate statement (#686)."""
+        arch = next(n for n in reversed(self.ir.nodes) if n.id == self.scope.node_id)
+        if arch.kind is not NodeKind.ARCHITECTURE:
+            return
+        bound = self._binding(node)
+        if bound is None or "target" not in bound:
+            return
+        where = {
+            "of_entity": arch.attrs.get("of_entity"),
+            "of_library": self.library,
+            "block": arch.name,
+            "blocks": self._block_numbers_of(node) or None,
+        }
+        self._binding_ref(arch, {**where, **bound}, node)
+
+    def _binding_ref(self, src: Node, attrs: dict[str, Any], node: TSNode) -> None:
+        attrs = dict(attrs)
+        self._ref(EdgeKind.BINDS, src.id, attrs.pop("target"), node, role="binding", **attrs)
+
+    def _binding(self, node: TSNode) -> dict[str, Any] | None:
+        """Which instances of which component the component configuration or
+        configuration specification *node* is for, and, unless it leaves that
+        open, what it binds them to: ``target``, with the ``aspect``
+        ``configuration`` or ``open`` where that is no entity."""
         spec = self._child(node, "component_specification")
-        binding = self._child(node, "binding_indication")
-        if spec is None or binding is None:
-            return
-        inst_list = self._child(spec, "instantiation_list")
-        component_node = self._child(spec, "name")
-        if inst_list is None or component_node is None:
-            return
-        labels = [vhdl_name(self._text(c)) for c in inst_list.children if c.is_named]
-        instances: object = labels
-        if len(labels) == 1 and labels[0] in ("all", "others"):
-            instances = labels[0]
-        aspect = self._child(binding, "entity_aspect")
-        if aspect is None:
-            return
-        target, library, bound_arch = self._parse_unit_name(aspect)
+        inst_list = self._child(spec, "instantiation_list") if spec is not None else None
+        component = self._component_name(self._child(spec, "name")) if spec is not None else ""
+        if inst_list is None or not component:
+            return None
+        instances: object = [self._norm(c) for c in self._children(inst_list, "label")]
+        if self._child(inst_list, "ALL") is not None:
+            instances = "all"
+        elif self._child(inst_list, "OTHERS") is not None:
+            instances = "others"
+        out: dict[str, Any] = {"component": component, "instances": instances}
+        indication = self._child(node, "binding_indication")
+        aspect = self._child(indication, "entity_aspect") if indication is not None else None
+        if indication is None or aspect is None:
+            return out
+        if self._child(aspect, "OPEN") is not None:
+            return {**out, "target": component, "aspect": "open"}
+        target, library, architecture = self._parse_unit_name(aspect)
         if not target:
-            return
-        self._ref(
-            EdgeKind.BINDS,
-            cfg.id,
-            target,
-            node,
-            role="binding",
-            of_entity=of_entity or None,
-            block=arch,
-            component=self._norm(component_node),
-            instances=instances,
-            library=library,
-            architecture=bound_arch,
-        )
+            return out
+        out |= {"target": target, "library": library, "architecture": architecture}
+        if self._child(aspect, "configuration") is not None:
+            out["aspect"] = "configuration"
+        if ports := self._binding_ports(indication):
+            out["port_map"] = ports
+        return out
+
+    def _binding_ports(self, indication: TSNode) -> list[list[Any]] | None:
+        """``[formal, names in its actual]`` for each port that the binding
+        *indication* maps (``port map (cb => clk)``): the names are ports of the
+        component, the formal is a position or, of a port of the entity, the names
+        in it (``to_bit(q)`` and ``q(i)`` look alike before the link)."""
+        aspect = self._child(indication, "port_map_aspect")
+        assoc_list = self._child(aspect, "association_list") if aspect is not None else None
+        if assoc_list is None:
+            return None
+        out: list[list[Any]] = []
+        for at, element in enumerate(self._children(assoc_list, "association_element")):
+            formal = self._child(element, "name")
+            expr = self._child(element, "conditional_expression")
+            names: list[tuple[str, TSNode]] = []
+            if expr is not None:
+                self._collect_names(expr, names)
+            port = vhdl_identifiers(self._norm(formal)) if formal is not None else at
+            out.append([port, sorted({name for name, _site in names})])
+        return out
 
     _DISPATCH = {
         "library_clause": _on_library_clause,
@@ -1291,6 +1427,7 @@ class _Walker(_WalkerBase[_Scope]):
         "package_definition": _on_package,  # package body
         "context_declaration": _on_context,
         "configuration_declaration": _on_configuration,
+        "configuration_specification": _on_configuration_specification,
         "generic_clause": _on_generic_clause,
         "port_clause": _on_port_clause,
         "signal_declaration": _on_signal,

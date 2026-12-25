@@ -14494,3 +14494,53 @@ def test_the_writer_of_a_bit_edited(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     SqliteStore(default_db_path(tmp_path)).set_meta(TOOL_META, "other sources")
     assert "the tool" in (_update_report(tmp_path).full_rebuild_reason or "")
     assert _listed_pairs(tmp_path) == []
+
+
+def test_a_vhdl_component_binding_edited(tmp_path: Path) -> None:
+    """#686: the specification or the configuration alone decides which entity an
+    instance is of, also when the entity's file comes later."""
+    head = "library ieee; use ieee.std_logic_1164.all;\n"
+    ports = "port (cb, d : in std_logic; q : out std_logic)"
+
+    def leaf(name: str) -> str:
+        return (
+            f"{head}entity {name} is {ports}; end;\narchitecture rtl of {name} is begin\n"
+            "  process (cb) begin if rising_edge(cb) then q <= d; end if; end process;\nend;\n"
+        )
+
+    def top(spec: str = "") -> str:
+        return (
+            f"{head}entity top is port (ca, cb, d : in std_logic; q : out std_logic); end;\n"
+            f"architecture str of top is\n  component c is {ports}; end component;\n"
+            f"  signal a : std_logic;\n  {spec}\nbegin\n"
+            "  process (ca) begin if rising_edge(ca) then a <= d; end if; end process;\n"
+            "  g : for i in 0 to 1 generate\n"
+            "    u : c port map (cb => cb, d => a, q => open);\n  end generate;\nend;\n"
+        )
+
+    def cfg(bound: str) -> str:
+        return f"configuration cfg of top is for str\n  {bound}\nend for; end;\n"
+
+    (tmp_path / "top.vhd").write_text(top())
+    (tmp_path / "cfg.vhd").write_text("")
+    run_build(tmp_path)
+    assert _listed_pairs(tmp_path) == []
+    spec, one = "for all : c use entity work.e1;", "for g(0) for u : c use entity work.%s; end for;"
+    for file, text, listed in (
+        ("top.vhd", top(spec), []),
+        ("e1.vhd", leaf("e1"), ["ca -> cb"]),
+        ("top.vhd", top(), []),
+        ("cfg.vhd", cfg(f"{one % 'e2'} end for;"), []),
+        ("e2.vhd", leaf("e2"), ["ca -> cb"]),
+        (
+            "cfg.vhd",
+            cfg(f"{one % 'e2'} end for; {one.replace('0', '1') % 'e1'} end for;"),
+            ["ca -> cb"] * 2,
+        ),
+        ("cfg.vhd", cfg("for g for u : c use open; end for; end for;"), []),
+        ("top.vhd", top(spec), []),
+        ("cfg.vhd", "", ["ca -> cb"]),
+    ):
+        (tmp_path / file).write_text(text)
+        _assert_incremental_matches_full(tmp_path, text)
+        assert _listed_pairs(tmp_path) == listed

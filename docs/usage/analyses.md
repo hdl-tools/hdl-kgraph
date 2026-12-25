@@ -1647,6 +1647,28 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   (`ieee.std_logic_1164.rising_edge(clk)`). `with sel select m <= a when '1', b when others;` drives
   `m` from `sel`, the values and the choices, and `(a, b) <= ...` drives both. Such assignments
   record no facts, so a crossing through them is `unknown`, as through a process.
+- <a id="vhdl-component-bindings"></a>**VHDL component bindings (#418, #686).** An instance of a
+  component is one of the entity that binds it, in this order:
+  1. a component configuration in a configuration declaration, in the block configuration of
+     its own block (`for rtl`, `for g`, `for g(0 to 3)`, `for g(alt)`), also in that of an
+     instance around it (`for u : mid_c use entity work.mid; for rtl ...`);
+  2. a configuration specification among the declarations of its own architecture, block or
+     generate statement;
+  3. the entity, or the SystemVerilog module, that has the name of the component;
+  4. a binding of 1 or 2 in a block around its own. The language leaves such an instance
+     unbound; its crossings are listed all the same.
+
+  In 1 and 2 a label comes before `all` before `others`. `use entity`, `use configuration` and
+  `use open` are read, and `port map` where it renames ports. Every configuration declaration of
+  the design counts, whichever is elaborated. Where two of them, or the iterations of a loop
+  (`for g(0)`), bind one instance to different entities, it has an edge to each at confidence
+  0.6, and crossings of all of them are listed, in every iteration. An index that is no number
+  (`for g(k)`) may leave iterations out, unless it is the range of the loop as written there.
+  An instance that nothing binds, or `use open` leaves open, is a black box, as an
+  instance of a SystemVerilog module without a source: the build counts it, its unit and ports,
+  under `unresolved`, and `hdl-kgraph query unresolved` lists it. Two things are not read: a
+  `generic map` in a binding, and the order of a component's ports where it is not
+  that of the entity's and the instance connects by position.
 - **A crossing is found whatever the depth of the logic in front of it
   (#213).** A net driven by combinational processes (no clock) takes the
   domains of every register reaching it through them, to a fixpoint: `assign

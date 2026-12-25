@@ -921,6 +921,8 @@ _FIXTURE_SETS = [
     # #480: paths through instances that a VHDL configuration binds.
     [f"sdc_vhdl_configuration/{n}" for n in ("leaf.vhd", "mid.vhd", "top.vhd", "cfg.vhd")]
     + ["sdc_vhdl_configuration/paths.sdc"],
+    # #686: every kind of binding of a VHDL component, two of them on one instance.
+    [f"vhdl_component_bindings/{n}" for n in ("leaf.vhd", "top.vhd", "cfg.vhd", "clocks.sdc")],
     # #481: names of set_case_analysis in braces, quotes and lists.
     ["sdc_case_spellings/top.sv", "sdc_case_spellings/ties.sdc"],
     # #431: get_pins globs that match pins of an instance and nets in it.

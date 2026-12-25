@@ -10780,7 +10780,8 @@ def block_nets(
 ) -> BlockNets:
     """The :class:`BlockNets` of a design: *nets*, the ``(id, name)`` of each
     SIGNAL in a generate block, and *instances*, the ``(name, target)`` of each
-    INSTANCE. Shared by both builders."""
+    INSTANCE, and ``(name, unit)`` of one that a VHDL binding binds to a unit (#686).
+    Shared by both builders."""
     out = BlockNets()
     held = dict(nets)
     unit_of = {net: units[0] for net, units in h.declarers(held).items()}
@@ -10843,9 +10844,16 @@ def graph_block_nets(
             if data["kind"] is NodeKind.SIGNAL and data["attrs"].get("generate")
         ],
         [
-            (str(data["name"]), str(data["attrs"].get("target") or ""))
-            for _n, data in nodes
-            if data["kind"] is NodeKind.INSTANCE
+            *(
+                (str(data["name"]), str(data["attrs"].get("target") or ""))
+                for _n, data in nodes
+                if data["kind"] is NodeKind.INSTANCE
+            ),
+            *(
+                (str(g.nodes[u]["name"]), str(g.nodes[v]["name"]))
+                for u, v, data in _edges(g, EdgeKind.INSTANTIATES)
+                if data["attrs"].get("bound_by")
+            ),
         ],
         GraphHierarchy(g),
         name_of,
