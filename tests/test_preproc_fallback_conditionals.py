@@ -13,6 +13,7 @@ most ``MAX_EXTRA_READINGS`` times.
 from __future__ import annotations
 
 import itertools
+import re
 import shutil
 from collections.abc import Sequence
 from pathlib import Path
@@ -53,6 +54,12 @@ def _instances(root: Path) -> dict[str, tuple[str, float]]:
         for u, v, d in graph.edges(data=True)
         if d["kind"] is EdgeKind.INSTANTIATES
     }
+
+
+def _but_signals(warning: str) -> str:
+    """*warning* without the signals of the dropped branches (#737), which
+    test_branch_in_statement.py covers."""
+    return re.sub(r"crossings over signals of the skipped .*?; (?=pass the)", "", warning)
 
 
 def _note(file: str, errors: str, conditionals: str, after: str = "") -> str:
@@ -169,7 +176,7 @@ def test_only_the_conditionals_that_break_the_text_fall_back(
     report = run_build(tmp_path)
     instances, warning = _CASES[design]
     assert _instances(tmp_path) == instances
-    assert report.preproc_warnings[-1] == warning
+    assert _but_signals(report.preproc_warnings[-1]) == warning
     assert report.parse_error_count == 0
 
 
