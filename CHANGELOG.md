@@ -11,6 +11,14 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **`` `ifdef `` branches in front of the ports of an instance are followed (#763). Crossings that
+  were hidden come back.** With `` `ifdef FAST fast u ( `else slow u ( `endif .c(cb), .d(a)); ``, or
+  only the module, `#(...)`, instance name or range in the branches, the build without defines read
+  one of the modules, with a warning, and the crossings into the other were missing. It now reads
+  what it reads where each branch holds the whole instance. Not followed, with the warning as before:
+  such an instance directly in a `case` generate item or a loop without `begin`, a `bind` and a gate.
+  No schema version change; needs a rebuild, which `update` does.
+
 - **A loop variable that several processes share is no crossing (#750). Fewer false alarms.** With
   `integer i;` in the module and `for (i = 0; ...; i = i + 1)` in processes on two clocks, `i` was
   listed from each clock to the other, and a synchronizer in such a loop read as logic. A loop sets
@@ -25,7 +33,7 @@ the major version, and schema changes ship with a migration.
   Each statement is now read once per branch, with `` `ifndef ``, `` `elsif ``, nested and several
   conditionals, also where a branch tests its own macro again (through a header). Such a crossing is
   at 0.6, or has `only_with` if the branch is in an `assign` or a connection. What is still not
-  followed (an instance header split between branches, more than 8 choices) gives the warning that
+  followed (part of the header of a module, more than 8 choices) gives the warning that
   both branches do not parse, which now names the signals and clocks that the branch reads. No schema version change; needs a rebuild, which `update` does.
 
 - **A crossing between two `` `ifdef `` branches that no compile has together is no longer listed
