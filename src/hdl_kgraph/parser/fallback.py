@@ -32,6 +32,8 @@ from dataclasses import dataclass, field
 from hdl_kgraph.parser import reparse
 from hdl_kgraph.parser.base import FileIR
 from hdl_kgraph.parser.preprocessor import Conditional, PreprocessedFile
+from hdl_kgraph.parser.sv_normalize import TOKEN_RE
+from hdl_kgraph.schema import NodeKind
 
 #: In the warning of every file that :func:`resolve` ran for, whatever it chose.
 NOTE = "both-branches text does not parse ("
@@ -39,6 +41,9 @@ NOTE = "both-branches text does not parse ("
 MAX_EXTRA_READINGS = 8
 #: How many of them guess at the conditionals before starting from all of them.
 _MAX_GUESSES = 2
+#: How many conditionals, and signals of each, the warning names.
+MAX_NAMED = 3
+_SIGNALS = frozenset({NodeKind.SIGNAL, NodeKind.PORT})
 
 
 @dataclass(frozen=True)
@@ -227,6 +232,36 @@ class _Search:
             if before:
                 found.append(max(before)[2])
         yield _unique(found)
+
+
+def dropped_signals(
+    both: PreprocessedFile, irs: Iterable[FileIR], conditionals: Sequence[Conditional]
+) -> str:
+    """The signals and ports of the file that the skipped branches of *conditionals*
+    name in the text of *both*, per conditional; no constants (#737)."""
+    signals = {n.name for ir in irs for n in ir.nodes if n.kind in _SIGNALS}
+    lines = both.text.split("\n")
+    found: list[str] = []
+    for conditional in conditionals:
+        rows = {
+            row
+            for first, last, at in both.alternatives
+            if at == conditional
+            for row in range(first, min(last + 1, len(lines)))
+            if both.line_map[row].ambiguous
+        }
+        text = "\n".join(lines[row] for row in sorted(rows))
+        words = [m[0] for m in TOKEN_RE.finditer(text) if not m["blank"]]
+        # Not the port that a connection names (``.c(ck)``), nor a member.
+        read = (w for before, w in pairwise(["", *words]) if before != "." and w in signals)
+        names = list(dict.fromkeys(read))
+        if names:
+            more = f" and {len(names) - MAX_NAMED} more" if len(names) > MAX_NAMED else ""
+            file, line, directive = conditional
+            found.append(f"{', '.join(names[:MAX_NAMED])}{more} ({directive} at {file}:{line})")
+    if len(found) > MAX_NAMED:
+        found = [*found[:MAX_NAMED], f"and in {len(found) - MAX_NAMED} more"]
+    return ", ".join(found)
 
 
 def _as_good_as(new: Reading, old: Reading) -> bool:

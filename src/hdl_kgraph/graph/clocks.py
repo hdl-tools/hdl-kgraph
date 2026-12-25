@@ -209,7 +209,7 @@ from hdl_kgraph.names import (
     vhdl_name,
     vhdl_name_matches,
 )
-from hdl_kgraph.parser.positional import Branches
+from hdl_kgraph.parser.positional import Branches, read_branches
 from hdl_kgraph.schema import CONFIDENCE_RESOLVED, EdgeKind, Language, NodeKind
 
 if TYPE_CHECKING:
@@ -13449,6 +13449,75 @@ def timed_launchers(
     return out, taken
 
 
+#: A name in the condition of an `` `ifdef `` branch.
+_MACRO_RE = re.compile(r"[A-Za-z_]\w*")
+
+
+def in_one_compile(
+    index: CdcIndex,
+    crossings: list[Crossing],
+    around: Mapping[str, Branches],
+    changed: Callable[[], Container[str]],
+) -> list[Crossing]:
+    """*crossings* without those of which no compile has both ends (#737): the process
+    that reads the net stands in an `` `ifdef `` branch of X, and each that launches the
+    crossing in one of a compile without X. *around* has the branches of the processes, by
+    id without instance path, and *changed* the macros that the sources define or undefine:
+    X may then be another in each file. Shared by both builders."""
+    if not around:
+        return crossings
+    settled: dict[str, bool] = {}
+
+    def excluded(one: Branches, other: Branches) -> bool:
+        held = {test.condition: test.holds for test in one if test.condition}
+        for test in other:
+            name = test.condition
+            if held.get(name, test.holds) != test.holds:
+                if name not in settled:
+                    known = changed()
+                    settled[name] = not any(m in known for m in ("*", *_MACRO_RE.findall(name)))
+                if settled[name]:
+                    return True
+        return False
+
+    out: list[Crossing] = []
+    for crossing in crossings:
+        net, driver, root, proc, _reader_root, _conf = crossing
+        here = around.get(base_id(proc), ())
+        if here and excluded(here, around.get(base_id(driver), ())):
+            launchers = bridged_launchers(index, net).get(root, {}).keys() | {driver}
+            if all(excluded(here, around.get(base_id(reg), ())) for reg in launchers):
+                continue
+        out.append(crossing)
+    return out
+
+
+def process_branches(g: nx.MultiDiGraph) -> dict[str, Branches]:
+    """The `` `ifdef `` branches of the processes that stand in one, for
+    :func:`in_one_compile`. SQL twin: ``storage.summaries._process_branches``."""
+    return {
+        node: read_branches(data["attrs"]["in_branches"])
+        for node, data in g.nodes(data=True)
+        if data["kind"] is NodeKind.PROCESS and data["attrs"].get("in_branches")
+    }
+
+
+def changed_macros(g: nx.MultiDiGraph) -> set[str]:
+    """The macros that the sources define or undefine; ``"*"``: maybe any, as an
+    `` `undefineall `` or a header that is not found. SQL twin:
+    ``storage.summaries._changed_macros``."""
+    found: set[str] = set()
+    for _node, data in g.nodes(data=True):
+        kind, unresolved = data["kind"], data["attrs"].get("unresolved")
+        if kind is NodeKind.MACRO and not unresolved:
+            found.add(data["name"])
+        elif kind is NodeKind.INCLUDE_FILE and unresolved:
+            found.add("*")
+        elif kind is NodeKind.FILE:
+            found.update(data["attrs"].get("undefines") or ())
+    return found
+
+
 def waived_by_ports(
     index: CdcIndex,
     waived: Iterable[tuple[Crossing, bool]],
@@ -14851,6 +14920,7 @@ def cdc_report(
     crossings, waived = timed_launchers(
         index, crossings, safe, resets, cones, undecided, found.bits
     )
+    crossings = in_one_compile(index, crossings, process_branches(g), lambda: changed_macros(g))
     sites = CrossingSites(view, qual_of, name_of, tops)
     generated = graph_generated_objects(sdc, black_box)
     declared = sdc_same_clock(

@@ -83,7 +83,7 @@ from hdl_kgraph.graph.shapes import Shapes
 from hdl_kgraph.graph.tie_bits import tie_bits
 from hdl_kgraph.graph.tie_copies import OpenNets, shape_derived
 from hdl_kgraph.names import vhdl_name
-from hdl_kgraph.parser.positional import Branches
+from hdl_kgraph.parser.positional import Branches, read_branches
 from hdl_kgraph.schema import CONFIDENCE_RESOLVED, Edge, EdgeKind, Language, NodeKind
 from hdl_kgraph.storage.sqlite_store import (
     EDGE_COLUMNS,
@@ -754,6 +754,33 @@ def _assign_gates(conn: sqlite3.Connection) -> list[clocks.Gate]:
     for pid, attrs in procs.items():
         out.extend(clocks.gates_of(pid, attrs, refs.get(pid, [])))
     return sorted(out)
+
+
+def _process_branches(conn: sqlite3.Connection) -> dict[str, Branches]:
+    """SQL twin of ``clocks.process_branches`` (#737)."""
+    rows = conn.execute(
+        "SELECT id, json_extract(attrs,'$.in_branches') FROM nodes "
+        "WHERE kind=? AND json_extract(attrs,'$.in_branches') IS NOT NULL",
+        (NodeKind.PROCESS.value,),
+    )
+    return {node: read_branches(json.loads(branches)) for node, branches in rows}
+
+
+def _changed_macros(conn: sqlite3.Connection) -> set[str]:
+    """SQL twin of ``clocks.changed_macros`` (#737)."""
+    found: set[str] = set()
+    for kind, name, unresolved, undefines in conn.execute(
+        "SELECT kind, name, json_extract(attrs,'$.unresolved'), "
+        "json_extract(attrs,'$.undefines') FROM nodes WHERE kind IN (?, ?, ?)",
+        (NodeKind.MACRO.value, NodeKind.INCLUDE_FILE.value, NodeKind.FILE.value),
+    ):
+        if kind == NodeKind.MACRO.value:
+            found |= set() if unresolved else {name}
+        elif kind == NodeKind.INCLUDE_FILE.value:
+            found |= {"*"} if unresolved else set()
+        elif undefines:
+            found.update(json.loads(undefines))
+    return found
 
 
 def _branch_drivers(
@@ -2953,6 +2980,7 @@ def _cdc_suspects(
     undecided = clocks.UnsettledPaths()
     cones = synchronizers.launch_cones(index, facts, clocks.base_id)
     raw, waived = clocks.timed_launchers(index, raw, safe, resets, cones, undecided, found.bits)
+    raw = clocks.in_one_compile(index, raw, _process_branches(conn), lambda: _changed_macros(conn))
     # Attrs are needed only for the suspect signal (name/file/line) and the
     # domain roots (names) — a bounded set.
     base = clocks.base_id

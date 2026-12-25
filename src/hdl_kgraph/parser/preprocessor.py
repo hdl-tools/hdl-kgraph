@@ -2023,7 +2023,12 @@ class PreprocEmitter:
         self._seen_edges: set[tuple[str, str, str]] = set()
 
     def emit(self, pp: PreprocessedFile, ir: FileIR) -> None:
-        """Append *pp*'s MACRO/FILE/INCLUDE_FILE nodes and edges to *ir*."""
+        """Append *pp*'s MACRO/FILE/INCLUDE_FILE nodes and edges to *ir*. The FILE node
+        of the unit names the macros it undefines (``"*"``: all of them, #737)."""
+        gone = {event.name or "*" for event in pp.macro_events if event.op != "define"}
+        for node in ir.nodes[:1]:
+            if gone and node.kind is NodeKind.FILE:
+                node.attrs["undefines"] = sorted(gone)
         for macro in pp.macro_defs:
             macro_id = self._ensure_macro_node(ir, macro)
             self._file_stub(ir, macro.file)
