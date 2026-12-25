@@ -130,7 +130,7 @@ from __future__ import annotations
 import json
 import re
 from collections import defaultdict
-from collections.abc import Callable, Container, Iterable, Mapping, Sequence
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
 from itertools import product
@@ -160,6 +160,7 @@ from hdl_kgraph.parser.base import (
     reset_test_term,
     validate_grammar,
 )
+from hdl_kgraph.parser.branch_statements import Kind, split_statements
 from hdl_kgraph.parser.holds import Declared, UnitCopies, declared_range
 from hdl_kgraph.parser.package_tasks import (
     CALL_PATH_SEP,
@@ -7238,10 +7239,19 @@ class SystemVerilogParser:
         # Comments may stand between any two tokens, where the walker expects none (#588).
         text = blank_open_attributes(blank_comments(text))
         source = normalize_sv_source(text).encode()
+        rows: Sequence[int] | None = None
         try:
             source, tree = _fill_leading_blanks(self._parser, source)
             if line_map is not None:
                 source, tree = _separate_branches(self._parser, text, line_map, source, tree)
+                if tree.root_node.has_error:
+                    split = split_statements(text, line_map, self._parses)
+                    if split is not None:
+                        parsed = _separate_branches(
+                            self._parser, split.text, split.line_map, *self._read(split.text)
+                        )
+                        if _count_errors(parsed[1].root_node) < _count_errors(tree.root_node):
+                            (source, tree), (text, line_map, rows) = parsed, split
             walker = _Walker(ir, relpath, language, source, line_map, extern_tasks, text)
             walker.scopes.append(_Scope(node_id=file_node.id, path=""))
             walker.note_repeated(tree.root_node)
@@ -7251,7 +7261,35 @@ class SystemVerilogParser:
             protocols.annotate_ir(ir)
         except Exception as exc:  # defensive: a walker bug must not abort the build
             ir.record_parse_error(f"{relpath}: internal parser error ({exc})")
+        if rows is not None:  # the caller knows the lines of its own text
+            ir.error_rows = [(min(own), max(own)) for own in _rows_of(ir.error_rows, rows)]
         return ir
+
+    def _read(self, text: str) -> tuple[bytes, TSTree]:
+        return _fill_leading_blanks(
+            self._parser, normalize_sv_source(blank_open_attributes(text)).encode()
+        )
+
+    def _parses(self, text: str, kind: Kind) -> bool:
+        """Whether *text* parses as code of the *kind* (:mod:`.branch_statements`)."""
+        return not self._read(_WITHIN[kind].format(text))[1].root_node.has_error
+
+
+#: Code around a statement of each kind.
+_WITHIN: dict[Kind, str] = {
+    "item": "module m;{}\nendmodule",
+    "statement": "module m; initial begin{}\nend endmodule",
+    # Not at the end of a process: a `case` behind the statement would be an item.
+    "only": "module m; initial do{}\nwhile (1); endmodule",
+    "case item": "module m; case (1){}\nendcase endmodule",
+    "case statement": "module m; initial case (1){}\nendcase endmodule",
+    "connection": "module m; m m({}\n); endmodule",
+}
+
+
+def _rows_of(found: Sequence[tuple[int, int]], rows: Sequence[int]) -> Iterator[list[int]]:
+    """The *rows* that each range of lines in *found* stands for."""
+    return (list(rows[first : last + 1] or rows[-1:]) for first, last in found)
 
 
 def _fill_leading_blanks(parser: TSParser, source: bytes) -> tuple[bytes, TSTree]:
