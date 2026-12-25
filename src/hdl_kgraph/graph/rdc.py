@@ -87,6 +87,7 @@ Not modelled: the `` `ifdef`` alternative marking of #193.
 
 from __future__ import annotations
 
+import functools
 from collections import defaultdict
 from collections.abc import Callable, Container, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -98,6 +99,7 @@ from hdl_kgraph.graph.bit_reach import BitReach
 from hdl_kgraph.graph.bits import BitFacts, ClockBits
 from hdl_kgraph.graph.branch_compiles import Compile, NetFlow, same_sources
 from hdl_kgraph.graph.port_expressions import PortExpression
+from hdl_kgraph.graph.shapes import Shapes
 from hdl_kgraph.graph.tie_bits import constant_reads
 from hdl_kgraph.graph.tie_copies import carry_ties
 
@@ -931,8 +933,14 @@ def graph_rdc_keys(
         if g.nodes[u]["kind"] is NodeKind.PROCESS
     ]
     tops_of = clocks.elaboration_tops(clocks.GraphHierarchy(g))
+    design = clocks.GraphBitFacts(g)
     safe = clocks._declared_safe_crossings(
-        g, view, sdc_inactive, sources=generated_sources or {}, top=top_ports
+        g,
+        view,
+        sdc_inactive,
+        sources=generated_sources or {},
+        top=top_ports,
+        shapes=functools.cache(lambda: Shapes(design.design, design.names)),
     )
     keys = finish_rdc(
         index,
@@ -954,7 +962,7 @@ def graph_rdc_keys(
         found_in=found,
         others=others,
         flow=flow,
-        design=clocks.GraphBitFacts(g),
+        design=design,
     )
     if passed is not None:
         passed |= safe.paths.passed
@@ -1000,7 +1008,7 @@ def finish_rdc(
     :func:`static_hidden`), present only when non-zero; the caller moves
     that key among the other ``same_clock`` keys. *design* tells the bits of a reset
     vector apart (:class:`~hdl_kgraph.graph.bit_reach.BitReach`, #632)."""
-    bits = None if design is None else BitReach(design, index, view, facts)
+    bits = safe.paths.reach = None if design is None else BitReach(design, index, view, facts)
     async_resets = [(p, n, c) for p, n, c, flag in resets if flag]
     sync_resets = [(p, n, c) for p, n, c, flag in resets if not flag]
     if not isinstance(static_nets, Mapping):

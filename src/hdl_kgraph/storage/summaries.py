@@ -68,6 +68,7 @@ from hdl_kgraph.graph.elements import (
     odd_connection,
     port_read_from,
 )
+from hdl_kgraph.graph.path_bits import ObjectBits
 from hdl_kgraph.graph.port_expressions import (
     ExpressionRow,
     PortExpression,
@@ -196,7 +197,7 @@ def clock_summary_sql(
         other_rows.append((taken, nets, rows, clocks.row_launchers(other)))
         collapsed = collapsed or bool(other_view.collapses)
         found: list[tuple[clocks.AliasView, list[rdc.RdcCrossing]]] = []
-        undecided: set[str] = set()
+        undecided = clocks.UnsettledPaths()
         passed: set[tuple[str, str]] = set()
         fed: dict[clocks.FedPin, set[str]] = {}
         _rdc_keys(
@@ -221,7 +222,7 @@ def clock_summary_sql(
         clocks.note_fed_through(other, fed)
         other_indexes.append(other)
         other_resets += [(taken.label, *each) for each in found]
-    rdc_undecided: set[str] = set()
+    rdc_undecided = clocks.UnsettledPaths()
     rdc_passed: set[tuple[str, str]] = set()
     rdc_fed: dict[clocks.FedPin, set[str]] = {}
     rdc_keys = _rdc_keys(
@@ -1252,8 +1253,15 @@ def _rdc_keys(
             }
         )
 
+    design = _SqlBitFacts(conn)
     safe = _declared_safe_crossings(
-        conn, view, names, sdc_inactive, sources=generated_sources or {}, top=top_ports
+        conn,
+        view,
+        names,
+        sdc_inactive,
+        sources=generated_sources or {},
+        top=top_ports,
+        shapes=functools.cache(lambda: Shapes(design.design, design.names)),
     )
     keys = rdc.finish_rdc(
         index,
@@ -1275,7 +1283,7 @@ def _rdc_keys(
         found,
         others,
         flow,
-        _SqlBitFacts(conn),
+        design,
     )
     if passed is not None:
         passed |= safe.paths.passed
@@ -1639,6 +1647,8 @@ def _declared_safe_crossings(
     sources: clocks.GeneratedSources | None = None,
     uncovered: set[str] | None = None,
     top: Container[tuple[str, str, str]] = (),
+    *,
+    shapes: Callable[[], Shapes],
 ) -> clocks.DeclaredSafe:
     """SDC-declared safe crossings from SQLite (M10), mirroring
     :func:`hdl_kgraph.graph.clocks._declared_safe_crossings`: ``(async clock-root
@@ -1712,6 +1722,7 @@ def _declared_safe_crossings(
             elements: set[tuple[str, str]] = set()
             pins: dict[tuple[str, str], set[tuple[str, str]]] = defaultdict(set)
             pin_paths: list[tuple[str, str, clocks.PinPath]] = []
+            bits = ObjectBits(shapes)  # #692
             edges = conn.execute(
                 "SELECT json_extract(e.attrs, '$.query'), json_extract(e.attrs, '$.via'), "
                 "json_extract(e.attrs, '$.selects'), e.rowid, e.dst, dn.kind, "
@@ -1746,6 +1757,7 @@ def _declared_safe_crossings(
                         else clocks.PORT_KEPT
                     )
                     obj_roots = frozenset(objects.roots(dst, str(query or ""), obj[1], reg_via))
+                    obj_roots = bits.take(obj, str(dst), str(query or ""), obj_roots)
                     if state in (
                         clocks.PORT_KEPT,
                         clocks.PORT_WARNED,
@@ -1783,6 +1795,8 @@ def _declared_safe_crossings(
             for box_pattern, box in box_objects.get(tc_id, ()):
                 box_roots = frozenset(objects.roots(box.net, box.query, box_pattern, box.via))
                 boxed = clocks.black_box_false_path_objects(attrs, box_pattern, box_roots)
+                for role, *_rest in boxed:
+                    bits.take((role, box_pattern), box.net, box.query, box_roots)
                 found.extend((obj, False) for obj in boxed)
                 if clocks.undecided_box(objects, box) or objects.merged(box_roots):
                     elements.update((role, box_pattern) for role, *_rest in boxed)  # #416
@@ -1798,6 +1812,7 @@ def _declared_safe_crossings(
                 applied_wrong,
                 pins,
                 pin_paths,
+                bits,
             )
     return clocks.DeclaredSafe(async_pairs, *paths.covered(uncovered), paths)
 
@@ -2666,7 +2681,14 @@ def _cdc_suspects(
         matched: set[tuple[str, str]] = set()
         case_ambiguous: dict[tuple[str, str], list[str]] = {}
         safe = _declared_safe_crossings(
-            conn, view, names, inactive, sources=sources, uncovered=half_ids, top=top
+            conn,
+            view,
+            names,
+            inactive,
+            sources=sources,
+            uncovered=half_ids,
+            top=top,
+            shapes=shapes,
         )
         objects = clocks.SdcObjects(
             view, lambda: _SqlHierarchy(conn, inactive), names.name, black_box
@@ -2701,7 +2723,7 @@ def _cdc_suspects(
             defer=True,
         )
         facts.seed(index, raw)
-        bits = reach_of(index, view)
+        bits = safe.paths.reach = reach_of(index, view)
         raw = synchronizers.refine_crossings(index, raw, facts, clocks.base_id, bits)
         unheld = ties.not_held(namings, index, matched)
         return shared_cells.Analysis(
@@ -2733,7 +2755,7 @@ def _cdc_suspects(
         if joint or safe.paths.hier_pins  # #391: a pin note's flop
         else set()
     )
-    undecided: set[str] = set()
+    undecided = clocks.UnsettledPaths()
     cones = synchronizers.launch_cones(index, facts, clocks.base_id)
     raw, waived = clocks.timed_launchers(index, raw, safe, resets, cones, undecided)
     # Attrs are needed only for the suspect signal (name/file/line) and the
@@ -2840,6 +2862,7 @@ def _cdc_suspects(
         set(constraint_notes),
         clocks.register_roots(index),
         clocks.clocked_processes(index),
+        shapes,
     )
     # The crossings waived only through the sub-module matches of a get_ports
     # object that also matches a top-level port (#294).
@@ -2853,11 +2876,19 @@ def _cdc_suspects(
     )
     sub_safe = (
         _declared_safe_crossings(
-            conn, view, names, inactive, clocks.mixed_port_drops(mixed), sources, top=top
+            conn,
+            view,
+            names,
+            inactive,
+            clocks.mixed_port_drops(mixed),
+            sources,
+            top=top,
+            shapes=shapes,
         )
         if mixed
         else safe
     )
+    sub_safe.paths.reach = found.bits
     all_waived: list[tuple[clocks.Crossing, bool]] = []
     index.sdc_inactive = inactive
     index.generated_sources = sources

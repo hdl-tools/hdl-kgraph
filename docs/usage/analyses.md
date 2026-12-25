@@ -55,6 +55,7 @@ constraint has one of four effects on a crossing:
 | `set_false_path` with several options including a net | suppress only the crossings that match every option together; a `-to` port (`get_ports`) is a path endpoint and matches no crossing | [false paths](#sdc-async-groups) |
 | `set_false_path -through` a net on the combinational path (assigns, combinational `always`) from the launching flop to the crossing net, in one option or several | suppress when every path from the launching flop passes through the option's nets; when only some do, or the path cannot be followed, the crossing stays listed and the command is a `sdc_undecided_false_path` entry | [false paths](#sdc-async-groups) |
 | `set_false_path` on a pin of a hierarchical instance (`get_pins u/d`, a module port), alone or with other options | suppress only the crossings whose paths pass that pin, not every one on its net: those that go on into `u` (an input pin) or come out of it (an output pin) (#515); a `get_nets` object (`get_nets u/d`) names the whole net | [false paths](#sdc-async-groups) |
+| `set_false_path` on some bits of a vector (`get_nets {w[3:0]}`, `get_cells {w_reg[0]}`, `get_cells w_reg_0_`) | suppress only the crossings whose bits are all named, by one command or by several; one that also takes another bit, or whose bits are not known, stays listed, and the command is a `sdc_partial_false_path` or `sdc_undecided_false_path` entry (#692) | [bits](#false-path-bits) |
 | `set_false_path` with only one of `-setup` / `-hold` or `-rise` / `-fall`, or an object named only by `-rise_*` or only by `-fall_*` options | Nothing alone; halves on the same net or clock pair combine, across SDC files | [false paths](#sdc-async-groups) |
 | `set_case_analysis 0` / `1` (`zero`, `one`, `1'b0`, `1'b1`) on a net, port, pin or a register's output pin (`get_pins sel_reg/Q`, `/q`, #403, #437); `rise` / `fall` tie nothing | tie; a flop reading the tied net itself stays listed; a tied mux select passes only the operand it picks | [case analysis](#sdc-case-analysis) |
 | `set_multicycle_path`, `set_max_delay`, `set_min_delay`, `set_input_delay`, `set_output_delay` | Stored, not read by CDC / RDC | — |
@@ -87,6 +88,7 @@ matched, take their place in this order too (#322):
 | `sdc_port_waiver` | A `get_ports` false path that matches a top-level port but waives some crossing only through a sub-module port | `file`, `line`, `declared_in`, `command`, `waived`, `waived_count` |
 | `sdc_half_false_path` | A one-check, one-transition or one-edge false path that no other false path of the build completes | `name` (its objects), `file`, `line` |
 | `sdc_undecided_false_path` | A false path that the graph cannot match to a crossing, which stays listed: several options it cannot match together, a `-through` net or instance, or a pin of a hierarchical instance (#429, #515), on only some of the combinational paths into the crossing (#327, #340), or an instance object, a register name or a net under one element of an array or loop it cannot match (#329, #343, #350, #387; past the element cap, or a net the elements share, #349) | `name`, `file`, `line` |
+| `sdc_partial_false_path` | A false path on some bits of a vector (`{w[0]}`, `{w_reg[0]}`, `w_reg_0_`) that covers some of the bits a crossing takes, or may take, but not all of them, so the crossing stays listed (#692) | `name` (its objects), `file`, `line` |
 | `sdc_pin_feed_through` | A `-to` input pin or `-from` output pin of a hierarchical instance (`get_pins u/d`, `get_pins u/q`) that the path of a crossing passes on its way to (from) a flop outside the instance: no end of that path, so the crossing stays listed (#518). Also when the same line waives other crossings; not when some other line waives every crossing of this kind. Since #522 also a pin whose path ends in the reset of a flop, and a `-from` inout pin, which cover no path past logic | `file`, `line`, `role` (`to` / `from`), `listed` (the names of the crossings' nets, at most 5, plus `listed_signal_count` past that), and last `reason` (`reset` / `inout`) in the cases of #522 |
 | `sdc_generated_clock` | A generated clock whose master is not known, while some `get_clocks -include_generated_clocks` object is read; for `reason: "source"`, an optional `object` (the first `-source` object that names no net and that a hint says how to write), then `flattened` / `indexed` / `in_block` for it, as for `sdc_clock` (#413, #476) | `file`, `line`, `reason` (`source`, `master_clock`, `chain`) |
 | `sdc_other_top` | A path that names something at the top level of one unit and fits only further down in another unit that nothing instantiates, with no `[build].top` to say which the file is for (#647): `named_in`, the units it names something in (at most five, plus `named_in_count` past that), and `below`, the paths that name the others (at most three, plus `below_count` past that). It does take effect on what it names. `role: "source"` for a `-source` object of a generated clock | `file`, `line`, `command` or `clock`, `named_in`, `below` |
@@ -456,6 +458,26 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   crossings they may waive stay listed`.
   Two lone `-through` commands that each cover some of the paths are each
   said, and the crossing stays listed: they are not combined.
+  <a id="false-path-bits"></a>**An object can name some bits of a vector (#692).**
+  `{w[0]}`, `{w[3:1]}`, `{w_reg[0]}`, `{w_reg[0]/C}`, `w_reg_0_` and `w_0_` name those bits
+  only; until #692 each waived the crossings of every bit, silently. The bits are followed from
+  the launching flop to the capturing one ([which bits a reader takes](#vector-bits)), and **a
+  crossing is waived only when each bit that crosses is waived**, by one command or by several:
+  with `x <= w[0]; y <= w[1]; z <= w;`, `-through [get_nets {w[0]}]` waives `x` only, and
+  `{w[0] w[1]}`, `{w[1:0]}`, `{w[*]}`, a `foreach` over the bits and one line per bit waive what
+  `w` does. `-to [get_cells {z_reg[0]}]` names a bit of the capturing register in the same way.
+  - What stays listed for another bit is a `sdc_partial_false_path` entry, with the build warning
+    `c.sdc: 1 set_false_path command(s) that name only some of the bits a crossing may take
+    (line 3), so it stays listed` and a `query cdc` note.
+  - An index outside the range names no net (`{w[7]}` of `logic [1:0] w`), and the command says
+    so. Of a range, only the part inside counts.
+  - Not known, so that the crossing stays listed with a `sdc_undecided_false_path` entry: a bit
+    of a net whose dimensions are not known (a struct, a type without a declaration, a parameter that differs per
+    instance), of a black box's pin, or more indexes than the net has dimensions. Naming the
+    whole net always works.
+  - Not told apart: which bit goes to which in a copy of a whole vector (`x <= w`, `assign z =
+    w`). `-from {w_reg[0]} -to {x_reg[0]}` for each bit leaves the crossing listed, with the
+    note; so does one command on `{z[0]}` and one on `{w[1]}`.
   A `-from` / `-to` object may name a flop by its synthesized register
   name (#316), as Vivado and Design Compiler name an inferred flop:
   `get_cells a_q_reg` (a bus bit `a_q_reg[3]` or `a_q_reg[*]` names the
@@ -483,8 +505,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   crossing, and a CDC net the capturing process resets on); `get_cells`
   does. Since #328 a register name may also be:
   - a Design Compiler bit after `change_names -rules verilog`
-    (`a_q_reg_3_`, `mem_reg_1__2_`), naming the whole register as
-    `a_q_reg[3]` does, but only when `a_q` is a vector (a packed or VHDL
+    (`a_q_reg_3_`, `mem_reg_1__2_`), naming the bit that
+    `a_q_reg[3]` does ([bits](#false-path-bits)), but only when `a_q` is a vector (a packed or VHDL
     range, or an integer type) or, since #589, has unpacked dimensions
     (`logic a_q [4]`) or a named type (`word_t a_q`, whose width is not
     looked up): a one-bit `b_q` has no `b_q_reg_0_`. `get_nets a_q_3_` and
@@ -2465,8 +2487,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   above, and a `-through` instance is said when no crossing passes
   through it, #340). A `get_ports` pattern with a trailing bus bit
   select (`[get_ports {sw[*]}]`, `[get_ports led[3]]`, as a Vivado XDC
-  names the bits of a bus) names the bus port, as `get_pins` / `get_nets`
-  already dropped the bit select. Only a bit select is dropped (#298): a
+  names the bits of a bus) finds the bus port by its name without the select,
+  as `get_pins` / `get_nets` do; in a `set_false_path` it names those bits only
+  ([bits](#false-path-bits), #692). Only a bit select is read so (#298): a
   trailing `[N]`, `[*]` or `[N:M]` range (repeated, as `mem[1][2]`);
   any other bracket is a glob character class, so `[get_ports {x[ab]}]`
   matches the ports `xa` / `xb`, not `x`, and `[get_pins {u/x[ab]}]` the

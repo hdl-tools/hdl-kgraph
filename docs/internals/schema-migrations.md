@@ -1746,6 +1746,14 @@ and `IR_CODEC_VERSION` stay put. The meta key `header_scope` ([#497](#the-module
 is still written; it matters for the headers that like-named packages share, whose
 nodes stay stored once.
 
+### A false path on some bits of a vector needs no bump (#692)
+
+#692 reads which bits a `set_false_path` names from the pattern on its CONSTRAINS edge, and
+the bits of a crossing from the attrs of #632. `unmatched_names` of `clock_domains` has a new
+`source`, `sdc_partial_false_path`, with the keys of `sdc_undecided_false_path`. No node, edge,
+table, column or metadata key changes, and an `update` of a database another version of the
+tool wrote rebuilds it (#526).
+
 ### A tie on some bits of a vector needs no bump (#693)
 
 #693 reads which bits a `set_case_analysis` names from the pattern on its CONSTRAINS edge.

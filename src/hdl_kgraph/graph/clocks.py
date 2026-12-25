@@ -207,7 +207,10 @@ from hdl_kgraph.names import (
 from hdl_kgraph.schema import CONFIDENCE_RESOLVED, EdgeKind, Language, NodeKind
 
 if TYPE_CHECKING:
+    from hdl_kgraph.graph.bit_reach import BitReach
     from hdl_kgraph.graph.cell_paths import CellPaths
+    from hdl_kgraph.graph.path_bits import Named, ObjectBits, Parts, Path, PathBits, Spot
+    from hdl_kgraph.graph.shapes import Shapes
     from hdl_kgraph.graph.synchronizers import Facts, ProcFacts, Synchronizer, Unsynchronized
     from hdl_kgraph.graph.ties import Naming
 
@@ -7955,6 +7958,11 @@ def _pins_fed_through(
     }
 
 
+#: One option of a false path for one crossing (:meth:`JointFalsePath.option_states`):
+#: ``(state, hits)`` of all its objects, and of those that name no bits.
+OptionState = tuple[int, list[tuple[str, str]], int, list[tuple[str, str]]]
+
+
 @dataclass(frozen=True)
 class JointFalsePath:
     """A ``set_false_path`` whose objects span several options and include a
@@ -7990,6 +7998,11 @@ class JointFalsePath:
     #: (:func:`_through_pins_state`, #515); a ``-from`` / ``-to`` one those
     #: on its own net, and past logic as :func:`_pin_state` reads it (#429).
     pin_paths: tuple[tuple[str, str, PinPath], ...] = ()
+    #: The objects that name some bits of a net only, with these (#692).
+    bits: Parts = MappingProxyType({})
+    #: Those of them that stand alone and waive every crossing on their net,
+    #: whatever the option (:attr:`FalsePaths.root_cover`).
+    on_net: frozenset[str] = frozenset()
 
     def reads_through(self) -> bool:
         """True when some option is a ``-through`` (#327), or names a pin the
@@ -8029,10 +8042,79 @@ class JointFalsePath:
             state = min(state, best)
         return state, edge_pattern(self.attrs, *hits)
 
-    def _option_state(self, i: int, ends: CrossingEnds) -> tuple[int, list[tuple[str, str]]]:
+    def option_states(self, ends: CrossingEnds) -> list[OptionState] | None:
+        """What each option says of the crossing with *ends*: with all objects, as if
+        each named its nets as a whole, and without those that name some bits
+        (:attr:`bits`); ``None`` when an option does not match either way (#692)."""
+        out: list[OptionState] = []
+        for i, (role, _objs) in enumerate(self.options):
+            state, hits = self._option_state(i, ends)
+            if state == NO_MATCH:
+                return None
+            some = {pattern for held, pattern in self.bits if held == role}
+            out.append(
+                (state, hits, *(self._option_state(i, ends, some) if some else (state, hits)))
+            )
+        return out
+
+    def match_way(
+        self, states: list[OptionState], ends: CrossingEnds, way: Path
+    ) -> tuple[int, EdgePattern | None]:
+        """:meth:`match` for the bits on one *way* of the crossing with *ends* (#692),
+        whose :meth:`option_states` are *states*. An object on some bits matches
+        where the way passes them, and never where the name of the whole net
+        would not."""
+        state = MATCH
+        hits: list[tuple[str, str]] = []
+        for i, (every, found, whole, sure) in enumerate(states):
+            best, near = whole, sure
+            if whole != MATCH and found is not sure:
+                here, at = self._way_state(i, ends, way)
+                best = max(whole, min(every, here))
+                near = [*sure, *(hit for hit in found if hit in at)]
+            if best == NO_MATCH:
+                return NO_MATCH, None
+            hits.extend(near)
+            state = min(state, best)
+        return state, edge_pattern(self.attrs, *hits)
+
+    def _way_state(self, i: int, ends: CrossingEnds, way: Path) -> tuple[int, set[tuple[str, str]]]:
+        """Whether *way* passes the nets, or the bits of them, that the *i*-th option
+        names, and the ``(role, pattern)`` of the objects it passes or may."""
+        from hdl_kgraph.graph.path_bits import bits_state
+
+        role, objs = self.options[i]
+        skip = self.data_pins if ends.reset else self.reset_pins
+        passed: set[Spot | None] = {*way.passed, way.at, way.launch}
+        ends_at: set[Spot | None] = {way.capture if role == "to" else way.launch}
+        near: list[tuple[str, frozenset[str], set[Spot | None]]] = [
+            (p, frozenset({pin.root}), passed)
+            for held, p, pin in self.pin_paths
+            if held == role and (role, p) in self.bits
+        ]
+        for p, roots, is_clock in objs:
+            if p in self.on_net:
+                near.append((p, roots, {way.at}))
+            elif not (is_clock or (role == "to" and p in skip)):
+                at_end = role != "through" or p in self.launch_pins
+                near.append((p, roots, ends_at if at_end else passed))
+        best = NO_MATCH
+        hits: set[tuple[str, str]] = set()
+        for pattern, roots, spots in near:
+            some = self.bits.get((role, pattern), {})
+            here = max(bits_state(spot, roots, some) for spot in spots)
+            if here != NO_MATCH:
+                hits.add((role, pattern))
+            best = max(best, here)
+        return best, hits
+
+    def _option_state(
+        self, i: int, ends: CrossingEnds, without: Container[str] = ()
+    ) -> tuple[int, list[tuple[str, str]]]:
         """``(state, hits)`` of the *i*-th option for the crossing with *ends*:
         :data:`MATCH` / :data:`UNDECIDED` / :data:`NO_MATCH`, and the ``(role,
-        pattern)`` of its objects that match or may."""
+        pattern)`` of its objects that match or may. The objects *without* are
+        left out."""
         role, objs = self.options[i]
         insts = self.instances[i] if self.instances else ()
         clock = _clock_end(role, ends)
@@ -8043,16 +8125,20 @@ class JointFalsePath:
         nets = [
             (p, roots)
             for p, roots, is_clock in objs
-            if not is_clock and not (role == "to" and p in skip)
+            if not is_clock and not (role == "to" and p in skip) and p not in without
         ]
+        on_net = [(p, r) for p, r in nets if p in self.on_net]
+        nets = [(p, r) for p, r in nets if p not in self.on_net]
         # A -through register is matched as the launch (#328).
         launch = [(p, r) for p, r in nets if role == "through" and p in self.launch_pins]
         nets = [(p, r) for p, r in nets if (p, r) not in launch]
         best = self._nets_state(role, nets, ends) if nets else NO_MATCH
         if launch:
             best = max(best, self._nets_state("from", launch, ends))
+        if any(ends.net in roots for _p, roots in on_net):
+            best = MATCH
         # The paths that pass a hierarchical pin (#429, #515).
-        passed = [(p, pin) for r, p, pin in self.pin_paths if r == role]
+        passed = [(p, pin) for r, p, pin in self.pin_paths if r == role and p not in without]
         state_at = self._pins_state(role, passed, ends, nets)
         best = max(best, state_at)
         # An instance stands for the flops under it (#329).
@@ -8062,6 +8148,7 @@ class JointFalsePath:
         near = _net_ends(role, ends)
         hits = [(role, p) for p, roots in nets if roots & near]
         hits.extend((role, p) for p, roots in launch if roots & ends.launch_nets)
+        hits.extend((role, p) for p, roots in on_net if ends.net in roots)
         hits.extend((role, o[0]) for o in insts if _instance_state(role, [o], ends))
         if state_at == best:
             hits.extend((role, p) for p, pin in passed if _pins_meet(role, [pin], ends))
@@ -8139,6 +8226,16 @@ def feed_key(net: str, launch_root: str, capturers: Iterable[str], capture_root:
     """The crossing on *net* between the two clock roots into the register
     processes *capturers*, whichever registers launch it."""
     return net, launch_root, frozenset(capturers), capture_root
+
+
+class UnsettledPaths(set[str]):
+    """The false paths, by constraint id, that the graph cannot match to a crossing they
+    may waive; and those that waive some bits of a crossing that stays listed for its
+    others (#692)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.partial: set[str] = set()
 
 
 class FalsePaths:
@@ -8232,6 +8329,14 @@ class FalsePaths:
         #: The crossings :meth:`waives` did not waive, by :func:`feed_key` ->
         #: the pins their paths only pass (:data:`FedPin`, #518).
         self.fed: dict[FeedKey, set[FedPin]] = defaultdict(set)
+        #: Which bits a process reads and writes, for the objects that name some
+        #: bits of a net (#692); set once the analysis has its index.
+        self.reach: BitReach | None = None
+        self._ways: PathBits | None = None
+        #: By :func:`feed_key`, of the false paths on some bits of a net: those that
+        #: waive some launching flop's bits, and those that leave another's (#692).
+        self._waived_part: dict[FeedKey, set[str]] = defaultdict(set)
+        self._left_part: dict[FeedKey, set[str]] = defaultdict(set)
 
     def covered(self, uncovered: set[str] | None = None) -> tuple[set[tuple[str, str]], set[str]]:
         """``(clock-root pairs, net roots)`` the clock-level and single-option
@@ -8259,6 +8364,7 @@ class FalsePaths:
         misdirected_applied: Mapping[tuple[str, str], Iterable[str]] | None = None,
         pins: Mapping[tuple[str, str], Iterable[tuple[str, str]]] | None = None,
         pin_paths: Iterable[tuple[str, str, PinPath]] = (),
+        bits: ObjectBits | None = None,
     ) -> None:
         """Record the ``set_false_path`` *tc_id* with *attrs* and its resolved
         *objects*. The ``(role, pattern)`` objects in *registers* name a flop
@@ -8301,7 +8407,8 @@ class FalsePaths:
         (:meth:`SdcObjects.pin_paths`): alone and with other options, each
         covers the crossings whose paths pass it, not every one on its net
         (:attr:`JointFalsePath.pin_paths`, #429, #515), so the caller passes
-        those matches with no net roots."""
+        those matches with no net roots. *bits* are the objects that name some
+        bits of a net only (#692): alone too, each is matched as a joint one."""
         objs = list(objects)
         passed = tuple(sorted(set(pin_paths), key=lambda p: (p[0], p[1], p[2].port)))
         pins = pins or {}
@@ -8322,6 +8429,10 @@ class FalsePaths:
             self.misdirected_applied[(tc_id, role, pat)].update(units)
         self.through |= any(role == "through" for role, _p, _r in nets)
         # A -through instance is matched on the crossings' paths too (#340).
+        some: Parts = {}
+        if bits is not None:
+            some = bits.parts(lambda obj: edge_pattern(attrs, obj))
+        lone: list[tuple[str, str, frozenset[str]]] = []  # on some bits, on their net
         through_cells = {(tc_id, pat) for (role, pat), _procs in inst_objs if role == "through"}
         self.through |= bool(through_cells) or bool(passed)
         self.through_cells |= through_cells
@@ -8339,8 +8450,11 @@ class FalsePaths:
                                 (tc_id, edge_pattern(attrs, (role, pat)))
                             )
                     continue
-                for cover in (self.root_cover, self.net_cover):
-                    cover.add(roots, edge_pattern(attrs, (role, pat)), tc_id)
+                parted = frozenset(roots) & some.get((role, pat), {}).keys()
+                if parted and role != "through":
+                    lone.append((role, pat, parted))
+                self.root_cover.add(roots - parted, edge_pattern(attrs, (role, pat)), tc_id)
+                self.net_cover.add(roots, edge_pattern(attrs, (role, pat)), tc_id)
             for role, pat, pin in passed:
                 if (role, pat) not in elements:
                     self.net_cover.add({pin.root}, edge_pattern(attrs, (role, pat)), tc_id)
@@ -8358,6 +8472,7 @@ class FalsePaths:
                 for role, pat, roots in nets
                 if (role, pat) in registers or role == "through"
             ]
+            objs += [(role, pat, roots, False) for role, pat, roots in lone]
             if not objs and not inst_objs and not passed:
                 return
         if half:
@@ -8385,7 +8500,7 @@ class FalsePaths:
                         for o_role, pat, roots, clock in objs
                         if o_role == role
                         and pat in patterns
-                        and not (role == "to" and (role, pat) in ports)  # #324
+                        and not (role == "to" and (role, pat) in ports and not lone)  # #324
                     ),
                 )
                 for role, patterns in options
@@ -8407,6 +8522,8 @@ class FalsePaths:
                 o[1] for o in [*(o[:2] for o in objs), *(p[:2] for p in passed)] if o in elements
             ),
             passed,
+            {obj: some[obj] for obj in some if obj not in elements},
+            frozenset(pat for _role, pat, _roots in lone),
         )
         self.joint.append(joint)
         if joint.through_instance():
@@ -8467,7 +8584,13 @@ class FalsePaths:
         maybe: set[EdgePattern] = {pattern for _tc, pattern in elements}
         pending: list[str] = [tc_id for tc_id, _pattern in elements]
         matched: list[str] = []
+        # Those that name some bits of a net are matched way by way (#692).
+        parted: dict[str, list[OptionState]] = {}
         for tc_id in sorted(candidates):
+            if candidates[tc_id].bits:
+                if (states := candidates[tc_id].option_states(ends)) is not None:
+                    parted[tc_id] = states
+                continue
             state, pattern = candidates[tc_id].match(ends)
             if pattern is None:
                 continue
@@ -8478,18 +8601,66 @@ class FalsePaths:
             else:
                 maybe.add(pattern)
                 pending.append(tc_id)
-        if sure and covers_both_edges(sure):
-            for tc_id in self.joint_halves.intersection(matched):
+        done: set[str] = set()  # what waives some way
+        left = False  # some way is not waived
+        ways: list[Path | None] = [*self._ways_of(ends)] if parted else [None]
+        for way in ways:
+            here, may = set(sure), set(maybe)
+            took, unsure = list(matched), list(pending)
+            for tc_id, states in parted.items():
+                if way is None:
+                    break
+                state, pattern = candidates[tc_id].match_way(states, ends, way)
+                if pattern is None:
+                    continue
+                if state == MATCH:
+                    here.add(pattern)
+                    took.append(tc_id)
+                    self._matched.add(tc_id)
+                else:
+                    may.add(pattern)
+                    unsure.append(tc_id)
+            if here and covers_both_edges(here):
+                done.update(took)
+                continue
+            left = True
+            self.open_halves.update(t for t in took if t in self.joint_halves)
+            if undecided is not None and unsure and covers_both_edges(here | may):
+                undecided.update(unsure)
+        if parted:
+            # Each launching flop is judged by itself, and one entry may stand for more.
+            key = feed_key(ends.net, ends.launch_root, ends.capturers, ends.capture_root)
+            self._waived_part[key] |= done & parted.keys()
+            if left:
+                self._left_part[key] |= parted.keys()
+            if isinstance(undecided, UnsettledPaths):
+                undecided.partial |= self._waived_part[key] & self._left_part[key]
+        if not left:
+            for tc_id in self.joint_halves & done:
                 self._reached[tc_id] |= self.net_cover.owned(tc_id) & ends.through_nets
             return True
-        self.open_halves.update(t for t in matched if t in self.joint_halves)
-        if undecided is not None and pending and covers_both_edges(sure | maybe):
-            undecided.update(pending)
         fed = {(tc, *pin) for tc, joint in candidates.items() for pin in joint.fed_through(ends)}
         if fed:
             key = feed_key(ends.net, ends.launch_root, ends.capturers, ends.capture_root)
             self.fed[key] |= fed
         return False
+
+    def _ways_of(self, ends: CrossingEnds) -> list[Path]:
+        """The ways of the crossing with *ends*, by the bits that the false paths name
+        (:class:`~hdl_kgraph.graph.path_bits.PathBits`, #692)."""
+        from hdl_kgraph.graph.path_bits import PathBits
+
+        if self._ways is None:
+            named: dict[str, list[Named]] = defaultdict(list)
+            tracked: set[str] = set()
+            for joint in self.joint:
+                if joint.bits:
+                    tracked |= joint.named_roots()
+                for each in joint.bits.values():
+                    for root, bits in each.items():
+                        named[root] += bits
+            self._ways = PathBits(self.reach, named, tracked)
+        return self._ways.paths(ends)
 
     def settle(self, uncovered: Iterable[str]) -> set[str]:
         """The half false paths that stay timed (#307), from those the
@@ -8545,6 +8716,8 @@ def _declared_safe_crossings(
     sources: GeneratedSources | None = None,
     uncovered: set[str] | None = None,
     top: Container[tuple[str, str, str]] = (),
+    *,
+    shapes: Callable[[], Shapes],
 ) -> DeclaredSafe:
     """SDC-declared safe crossings (M10): ``(async clock-root pairs, directional
     false-path clock pairs, false-path net roots, the object false paths)``
@@ -8581,8 +8754,12 @@ def _declared_safe_crossings(
     (:func:`port_direction_state`, #342, #347, #348). A ``get_clocks
     -include_generated_clocks`` object also names every clock generated
     from its clocks (#311, :class:`GeneratedClocks`; *sources* are the
-    generated clocks' source nets, :func:`generated_source_nets`).
+    generated clocks' source nets, :func:`generated_source_nets`). *shapes*
+    tell the bits of a net that an object names (#692); the caller then sets
+    :attr:`FalsePaths.reach`.
     """
+    from hdl_kgraph.graph.path_bits import ObjectBits
+
     g = sdc_active(g, inactive)
     black_box = graph_black_box_nets(g, inactive)
     objects = SdcObjects(
@@ -8636,6 +8813,7 @@ def _declared_safe_crossings(
             elements: set[tuple[str, str]] = set()
             pins: dict[tuple[str, str], set[tuple[str, str]]] = defaultdict(set)
             pin_paths: list[tuple[str, str, PinPath]] = []
+            bits = ObjectBits(shapes)  # #692
             for _, tgt, edge in _sdc_edges(g, tc_id):
                 role = str(edge.get("role"))
                 pattern = str(edge.get("pattern", ""))
@@ -8663,6 +8841,7 @@ def _declared_safe_crossings(
                     )
                     via = register_via(edge)
                     roots = frozenset(objects.roots(tgt, query, pattern, via))
+                    roots = bits.take((role, pattern), tgt, query, roots)
                     if state in (PORT_KEPT, PORT_WARNED) and objects.merged(roots):
                         elements.add((role, pattern))  # #516, #583
                     if state == PORT_WARNED:
@@ -8699,6 +8878,8 @@ def _declared_safe_crossings(
             for pattern, box in box_objects.get(tc_id, ()):
                 roots = frozenset(objects.roots(box.net, box.query, pattern, box.via))
                 boxed = black_box_false_path_objects(attrs, pattern, roots)
+                for role, *_rest in boxed:
+                    bits.take((role, pattern), box.net, box.query, roots)
                 found.extend((obj, False) for obj in boxed)
                 if undecided_box(objects, box) or objects.merged(roots):
                     elements.update((role, pattern) for role, *_rest in boxed)  # #416
@@ -8714,6 +8895,7 @@ def _declared_safe_crossings(
                 applied_wrong,
                 pins,
                 pin_paths,
+                bits,
             )
     return DeclaredSafe(async_pairs, *paths.covered(uncovered), paths)
 
@@ -9726,6 +9908,7 @@ def false_path_misses(
     skip: Container[ClockDecl] = (),
     flops: Container[str] = frozenset(),
     clocked: Container[str] = frozenset(),
+    shapes: Callable[[], Shapes] | None = None,
 ) -> list[ClockDecl]:
     """The ``set_false_path`` objects that waive nothing (#281): a
     ``-from`` / ``-to`` / ``-through`` pattern with no clock or cell match
@@ -9742,7 +9925,10 @@ def false_path_misses(
     (#329) names something when a clocked process (one of *clocked*,
     :func:`clocked_processes`) is under it (:meth:`SdcObjects.processes`),
     or it is a ``-through`` object (undecided, not waiving nothing); else
-    it is a ``("get_cells", ...)`` entry. Shared by both builders."""
+    it is a ``("get_cells", ...)`` entry. An index out of the range of its net
+    names nothing (#692, *shapes*). Shared by both builders."""
+    from hdl_kgraph.graph.path_bits import named_bits
+
     constraints = list(constraints)
     through = {
         (tc_id, str(p)) for tc_id, attrs, _f, _l in constraints for p in attrs.get("through") or ()
@@ -9752,6 +9938,8 @@ def false_path_misses(
     for tc_id, query, pattern, target, kind, via in edges:
         if kind in (NodeKind.PORT, NodeKind.SIGNAL):
             roots = objects.roots(target, query, pattern, via)
+            if roots and shapes and not named_bits(query, pattern, target, shapes):
+                roots = set()
             if query in REGISTER_QUERIES:
                 roots = {r for r in roots if r in flops}
             if roots:
@@ -10042,6 +10230,7 @@ UNMATCHED_SOURCES = (
     "sdc_port_waiver",
     "sdc_half_false_path",
     "sdc_undecided_false_path",
+    "sdc_partial_false_path",
     "sdc_pin_feed_through",
     "sdc_generated_clock",
     "sdc_other_top",
@@ -10117,24 +10306,29 @@ def note_undecided(index: CdcIndex, undecided: Iterable[str]) -> None:
     (#314): one whose options the graph cannot match together to a crossing
     (or a ``-through`` net on only some of its combinational paths, #327)
     it would otherwise waive (:meth:`FalsePaths.waives`), so the crossing
-    stays listed. Each entry's ``name`` is the command's objects, with
-    ``file`` / ``line``; the entries are sorted, and take their place in
-    :data:`UNMATCHED_SOURCES` order (#322): after ``sdc_half_false_path``,
-    before ``sdc_generated_clock``, the other entries keeping their order.
+    stays listed; and a ``sdc_partial_false_path`` entry for each that waives some
+    bits of a crossing only (:class:`UnsettledPaths`, #692). Each entry's
+    ``name`` is the command's objects, with ``file`` / ``line``; the entries
+    are sorted, and take their place in :data:`UNMATCHED_SOURCES` order
+    (#322): after ``sdc_half_false_path``, before ``sdc_generated_clock``, the
+    other entries keeping their order.
     Called by the CDC report and again with the RDC view's; shared by both
     builders."""
-    fresh = set(undecided) - index.sdc_undecided
-    if not fresh:
+    partial = undecided.partial if isinstance(undecided, UnsettledPaths) else set()
+    if index.sdc_undecided >= set(undecided) and index.sdc_partial >= partial:
         return
-    index.sdc_undecided |= fresh
-    notes = sorted(
-        index.false_path_notes[tc] for tc in index.sdc_undecided if tc in index.false_path_notes
-    )
-    source = "sdc_undecided_false_path"
-    rows = [r for r in index.unmatched if r["source"] != source] + [
-        {"source": source, "name": name, "file": file, "line": line}
-        for name, file, line in dict.fromkeys(notes)
-    ]
+    index.sdc_undecided.update(undecided)
+    index.sdc_partial |= partial
+    rows = index.unmatched
+    for source, found in (
+        ("sdc_undecided_false_path", index.sdc_undecided),
+        ("sdc_partial_false_path", index.sdc_partial),
+    ):
+        notes = sorted(index.false_path_notes[tc] for tc in found if tc in index.false_path_notes)
+        rows = [r for r in rows if r["source"] != source] + [
+            {"source": source, "name": name, "file": file, "line": line}
+            for name, file, line in dict.fromkeys(notes)
+        ]
     # A stable sort by source alone: each source keeps its own order (#322).
     rows.sort(key=lambda r: UNMATCHED_SOURCES.index(r["source"]))
     index.unmatched = rows
@@ -11317,6 +11511,7 @@ def shape_unmatched(index: CdcIndex) -> dict[str, Any]:
 _CROSSING_NOTES = (
     "sdc_port_waiver",
     "sdc_undecided_false_path",
+    "sdc_partial_false_path",
     "sdc_pin_feed_through",
     "sdc_pin_direction",
 )
@@ -11425,6 +11620,7 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
     # graph cannot match (#314), one line per SDC file each.
     halves: dict[str, list[int]] = defaultdict(list)
     undecided: dict[str, list[int]] = defaultdict(list)
+    partial: dict[str, list[int]] = defaultdict(list)  # #692
     for row in rows:
         name = row["name"]
         source = row["source"]
@@ -11433,6 +11629,9 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
             continue
         if source == "sdc_undecided_false_path":
             undecided[str(row.get("file"))].append(int(row.get("line", 0)))
+            continue
+        if source == "sdc_partial_false_path":
+            partial[str(row.get("file"))].append(int(row.get("line", 0)))
             continue
         low = low_object_hint(row)
         units = "" if low else _declared_in(row)
@@ -11645,6 +11844,11 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
             "only some of the combinational paths into the crossing net, or an instance object "
             "stands for flops it cannot tell from those of other instances, so the crossings "
             "they may waive stay listed"
+        )
+    for file, numbers in partial.items():
+        lines.append(
+            f"{file}: {len(numbers)} set_false_path command(s) that name only some of the bits a "
+            f"crossing may take (line {', '.join(map(str, sorted(numbers)))}), so it stays listed"
         )
     more = int(payload.get("unmatched_name_count", len(rows))) - len(rows)
     if more > 0:
@@ -11969,6 +12173,8 @@ class CdcIndex:
     false_path_notes: dict[str, tuple[str, str, int]] = field(default_factory=dict)
     #: The false paths noted as undecided so far (:func:`note_undecided`).
     sdc_undecided: set[str] = field(default_factory=set)
+    #: Those noted as ``sdc_partial_false_path`` (#692).
+    sdc_partial: set[str] = field(default_factory=set)
     #: The pins of hierarchical instances noted as only passed so far
     #: (:func:`note_fed_through`, #518), and the names of the nets listed.
     sdc_fed: dict[FedPin, set[str]] = field(default_factory=lambda: defaultdict(set))
@@ -14073,7 +14279,7 @@ def cdc_report(
         matched: set[tuple[str, str]] = set()
         case_ambiguous: dict[tuple[str, str], list[str]] = {}
         safe = _declared_safe_crossings(
-            g, view, inactive, sources=sources, uncovered=half_ids, top=top
+            g, view, inactive, sources=sources, uncovered=half_ids, top=top, shapes=shapes
         )
         objects = SdcObjects(view, lambda: GraphHierarchy(sdc), name_of, black_box)
         namings: dict[str, set[Naming]] = {}
@@ -14105,7 +14311,7 @@ def cdc_report(
             facts,
             defer=True,
         )
-        bits = reach_of(index, view)
+        bits = safe.paths.reach = reach_of(index, view)
         crossings = synchronizers.refine_crossings(index, crossings, facts, base_id, bits)
         unheld = ties.not_held(namings, index, matched)
         return shared_cells.Analysis(
@@ -14142,7 +14348,7 @@ def cdc_report(
         if joint or safe.paths.hier_pins  # #391: a pin note's flop
         else set()
     )
-    undecided: set[str] = set()
+    undecided = UnsettledPaths()
     cones = synchronizers.launch_cones(index, facts, base_id)
     crossings, waived = timed_launchers(index, crossings, safe, resets, cones, undecided)
     sites = CrossingSites(view, qual_of, name_of, tops)
@@ -14228,6 +14434,7 @@ def cdc_report(
         set(constraint_notes),
         register_roots(index),
         clocked_processes(index),
+        shapes,
     )
     # The crossings waived only through the sub-module matches of a get_ports
     # object that also matches a top-level port (#294).
@@ -14240,10 +14447,13 @@ def cdc_report(
         graph_port_bindings(g),
     )
     sub_safe = (
-        _declared_safe_crossings(g, view, inactive, mixed_port_drops(mixed), sources, top=top)
+        _declared_safe_crossings(
+            g, view, inactive, mixed_port_drops(mixed), sources, top=top, shapes=shapes
+        )
         if mixed
         else safe
     )
+    sub_safe.paths.reach = found.bits
     all_waived: list[tuple[Crossing, bool]] = []
     index.sdc_inactive = inactive
     index.generated_sources = sources

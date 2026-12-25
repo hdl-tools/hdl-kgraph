@@ -11,6 +11,16 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **A `set_false_path` on some bits of a vector waives those bits only (#692). Crossings that were
+  hidden come back.** `-through [get_nets {w[0]}]`, `-from [get_cells {w_reg[0]}]` and the
+  synthesis names `w_reg_0_` and `w_0_` waived the crossings of every bit of `w`, with no note.
+  Now a crossing is waived when every bit that crosses is named, by one command or by several;
+  naming all bits (`{w[*]}`, `{w[1:0]}`, a loop) still equals naming `w`. A crossing that also
+  takes another bit stays listed, and the new `sdc_partial_false_path` entry in `unmatched_names`,
+  a build warning and a note name the command. Where the bits are not known the command is a
+  `sdc_undecided_false_path` entry. An index outside the range of the net matches no net. No
+  schema or IR version change.
+
 - **A `set_case_analysis` on one bit of a vector ties that bit only (#693). Crossings that were
   hidden come back.** `set_case_analysis 0 [get_nets {s[3]}]` tied all of `s`: `s ? a_q : e` was
   read as `s == 0`, and with 0 on `v[0]` the crossing of `v[1]` was hidden as well. Now a vector
