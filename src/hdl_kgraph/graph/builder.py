@@ -86,7 +86,6 @@ M5 — dataflow, clocks, and verification refs:
 
 from __future__ import annotations
 
-import functools
 import os
 import re
 from collections import defaultdict
@@ -2382,16 +2381,19 @@ class _Linker:
 
     def _registers_fitting(self, glob: CellGlob) -> list[str]:
         """The nets of whose register *glob* may fit a flop."""
-
-        def is_vector(net: str) -> bool:
-            return _is_vector(self.node_obj[net].attrs)
-
-        return [
-            net
-            for (_kind, name), ids in _definition_items(self.definitions, set(_SIGNAL_KINDS))
-            for net in ids
-            if glob.may_fit(name, self._is_vhdl(net), functools.partial(is_vector, net))
-        ]
+        out: list[str] = []
+        for (_kind, name), ids in _definition_items(self.definitions, set(_SIGNAL_KINDS)):
+            # The name decides for most nets, so each is only asked for those that may fit.
+            whole = {vhdl: glob.fits(f"{name}_reg", vhdl) for vhdl in (False, True)}
+            bits = {vhdl: glob.may_fit_bits(name, vhdl) for vhdl in (False, True)}
+            if any(whole.values()) or any(bits.values()):
+                out.extend(
+                    net
+                    for net in ids
+                    if whole[vhdl := self._is_vhdl(net)]
+                    or (bits[vhdl] and _is_vector(self.node_obj[net].attrs))
+                )
+        return out
 
     def _cells_called(self, cell: str) -> list[str]:
         """The instances the register cell name *cell* (its last path step)

@@ -121,15 +121,11 @@ class CellGlob:
         """Whether the cell *name* fits."""
         return clocks.sdc_step_matches(name, self._pattern, vhdl)
 
-    def may_fit(self, signal: str, vhdl: bool, is_vector: Callable[[], bool]) -> bool:
-        """Whether a flop of the register *signal* may fit. Each index is taken for one
+    def may_fit_bits(self, signal: str, vhdl: bool) -> bool:
+        """Whether a flop of the vector *signal* may fit. Each index is taken for one
         of the register, as its width is not known here."""
-        if self.fits(f"{signal}_reg", vhdl):
-            return True
-        return (
-            not self._whole
-            and any(_matches(f"{signal}_reg", head, vhdl) for head in self._heads)
-            and is_vector()
+        return not self._whole and any(
+            _matches(f"{signal}_reg", head, vhdl) for head in self._heads
         )
 
 
