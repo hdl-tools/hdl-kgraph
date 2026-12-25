@@ -7,8 +7,9 @@ reader names (``attrs["parts"]`` of a process, the expression of a connection) i
 walks back through logic and ports to the registers that write *those* bits.
 
 **A row stays unless no register of the launching clock writes a bit that is read.**
-A bit is known only by a constant index, one with a parameter of one value, or a
-genvar of a loop with known bounds. All else means the whole net: a run-time index,
+A bit is known only by a constant index, one with a parameter whose values in all
+instances are known (it is then one bit for each value, #753), or a genvar of a loop with
+known bounds. All else means the whole net: a run-time index,
 a loop or local variable, a member of a union, what stands behind a range, and two
 names of one net whose dimensions are not known to be equal.
 
@@ -29,6 +30,7 @@ from __future__ import annotations
 import copy
 from collections import defaultdict
 from collections.abc import Callable, Container, Iterable, Mapping, Sequence
+from itertools import product
 from math import prod
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -43,7 +45,7 @@ from hdl_kgraph.graph.selects import (
     read_net_expr,
     split_select,
 )
-from hdl_kgraph.graph.shapes import WORD_RE, Env, Shapes
+from hdl_kgraph.graph.shapes import MAX_ITERATIONS, WORD_RE, Env, Shapes
 from hdl_kgraph.graph.synchronizers import Facts
 from hdl_kgraph.schema import Language, NodeKind
 
@@ -72,6 +74,8 @@ class _End(NamedTuple):
 
     actual: str
     steps: Steps
+    #: Whether it is that part whatever value a parameter in the select has.
+    sure: bool = True
 
 
 class Launched(NamedTuple):
@@ -83,6 +87,8 @@ class Launched(NamedTuple):
     part: Part
     #: The select of the one bit that they are where it stands on a connection.
     element: str
+    #: Whether it is one bit of a signal of each instance, whichever a parameter picks.
+    own: bool = False
 
 
 class PortOnPart(NamedTuple):
@@ -129,6 +135,7 @@ class BitReach(Shapes):
         self._selects: dict[str, tuple[str, bool]] = {}
         self._members: dict[str, list[str]] | None = None
         self._loops: dict[str, list[dict[str, int]] | None] = {}
+        self._choices: dict[tuple[str, str], list[dict[str, int]]] = {}
         self._even: dict[str, bool] = {}
         self._alike: dict[str, bool] = {}
         self._drivers: dict[str, list[str]] = {}
@@ -332,8 +339,8 @@ class BitReach(Shapes):
         key = rest.partition(clocks.ELEM_SEP)[0]
         for row in self._rows_to(clocks.base_id(formal), clocks.base_id(actual), outward):
             if not inst or row.inst == inst:
-                for steps in self._connected(row, key):
-                    yield _End(actual, steps)
+                for steps, sure in self._connected(row, key).items():
+                    yield _End(actual, steps, sure)
 
     @staticmethod
     def _select(row: PortRow) -> str | None:
@@ -344,23 +351,26 @@ class BitReach(Shapes):
         rest = text.removeprefix(row.name)
         return rest if text != rest and rest[:1] in ("", "[", ".") else None
 
-    def _connected(self, row: PortRow, key: str) -> set[Steps]:
+    def _connected(self, row: PortRow, key: str) -> dict[Steps, bool]:
         """The parts of its net that the instance of *row* connects, those of the
-        element *key* where it is split (``clocks.element_step``)."""
+        element *key* where it is split (``clocks.element_step``); each with whether
+        it is one whatever value a parameter in the select has (#753)."""
         select = self._select(row)
         if select is None:
-            return {()}
+            return {(): True}
         attrs = self._inst(row.inst)
         if attrs.get("cut"):  # an `ifdef branch of it is not read (#664)
-            return {()}
+            return {(): False}
         array = bool(attrs.get("array"))
         if not select and not array and (sizes := self._sizes(row.net)) and len(sizes) == 1:
-            return {(("", min(sizes[0]), max(sizes[0])),)}
+            return {(("", min(sizes[0]), max(sizes[0])),): True}
+        chosen = self._values_of(row.net, [select])
         if not array and not attrs.get("loop_vars"):
-            return {self._steps(row.net, select, {})}
+            found = [self._steps(row.net, select, choice) for choice in chosen]
+            return {steps: len(set(found)) == 1 for steps in found}
         envs = self._elements(attrs, row.net)
         if envs is None:
-            return {()} if array else {self._steps(row.net, select, None)}
+            return {() if array else self._steps(row.net, select, None): True}
         indexes = [i[1:-1] for i in split_select(key) or ()] if key else []
         held = [
             env
@@ -368,12 +378,13 @@ class BitReach(Shapes):
             if len(indexes) != len(env)
             or all(i in ("*", str(v)) for i, v in zip(indexes, env.values(), strict=True))
         ]
-        out: set[Steps] = set()
-        for env in held or envs:
+        out: dict[Steps, set[int]] = defaultdict(set)
+        for env, (at, choice) in product(held or envs, enumerate(chosen)):
             loops = {name: value for name, value in env.items() if name[0] != "#"}
-            steps = self._steps(row.net, select, loops)
-            out.add(self._element_part(row, attrs, env, bool(select), steps) if array else steps)
-        return out
+            steps = self._steps(row.net, select, {**choice, **loops})
+            part = self._element_part(row, attrs, env, bool(select), steps) if array else steps
+            out[part].add(at)
+        return {steps: len(places) == len(chosen) for steps, places in out.items()}
 
     def _element_part(
         self, row: PortRow, attrs: dict[str, Any], env: Env, select: bool, steps: Steps
@@ -429,8 +440,9 @@ class BitReach(Shapes):
         """The iterations of its loops that *proc* stands for: those of its clock
         where it has several (``ClockBits.iterations``, #661)."""
         facts = None if proc in self._index.expressions else self._facts.proc(clocks.base_id(proc))
+        chosen = self._chosen(proc, sig)
         if facts is None or not facts.loops:
-            return [{}]
+            return chosen
         if proc not in self._loops:
             bits = self._view.bits
             copy = clocks.own_id(proc)
@@ -440,7 +452,47 @@ class BitReach(Shapes):
             else:
                 net = clocks.base_id(sig)
                 self._loops[proc] = held or self._iterations(net, facts.loops)
-        return self._loops[proc] or [None]
+        held = self._loops[proc]
+        if not held:
+            return [None]
+        if len(held) * len(chosen) > MAX_ITERATIONS:
+            return held
+        return [{**choice, **env} for env in held for choice in chosen]
+
+    def _chosen(self, proc: str, sig: str) -> list[dict[str, int]]:
+        """The values that the parameters in the selects of *proc* have in the instances
+        of its unit (#753): each combination of those with several, else ``[{}]``."""
+        net = clocks.base_id(sig)
+        decl = self._declared(net)
+        key = proc, "" if decl is None else decl.scope
+        if key not in self._choices:
+            parts = self._parts(proc)
+            texts = {t for k in "rwe" for held in parts.get(k, {}).values() for t in held}
+            for _name, onto, sources in parts.get("a", ()):
+                texts.update(onto, *sources.values())
+            self._choices[key] = self._values_of(net, texts)
+        return self._choices[key]
+
+    def _values_of(self, net: str, selects: Iterable[str]) -> list[dict[str, int]]:
+        """:meth:`_chosen` for *selects* in the unit of *net*. ``[{}]``, too, for a
+        parameter without known values: then the parts that it selects are not known."""
+        decl = self._declared(net)
+        texts = [text for text in selects if WORD_RE.search(text)]
+        if (
+            not texts
+            or decl is None
+            or not decl.scope
+            or decl.language is Language.VHDL
+            or self._decls.is_package(decl.scope)
+        ):
+            return [{}]
+        out: list[dict[str, int]] = [{}]
+        for name in sorted({word for text in texts for word in WORD_RE.findall(text)}):
+            found = self._decls.choices(decl.scope, name, texts)
+            out = [{**env, name: value} for env in out for value in found] if found else out
+            if len(out) > MAX_ITERATIONS:
+                return [{}]
+        return out
 
     def _net_name(self, sig: str) -> str:
         held = self._facts.net(clocks.base_id(sig))
@@ -807,8 +859,8 @@ class BitReach(Shapes):
                     held = self._index.proc_domain.get(writer)
                     if held is not None:
                         if launch in ("", held[0]):
-                            element = self._one_element(link, want) if link else ""
-                            found.add(Launched(net, writer, want, element))
+                            element, own = self._one_element(link, want) if link else ("", False)
+                            found.add(Launched(net, writer, want, element, own))
                     elif writer not in self._index.ambiguous:
                         by = writer if writer in self._index.links else ""
                         behind = self._before(writer, net, want)
@@ -856,15 +908,17 @@ class BitReach(Shapes):
         known = bool(steps) and all(not member and low == high for member, low, high in steps)
         return tuple(str(low) for _member, low, _high in steps) if known else None
 
-    def _one_element(self, link: str, part: Part) -> str:
+    def _one_element(self, link: str, part: Part) -> tuple[str, bool]:
         """The text on the connection *link* when it is one bit, *part* of its net:
         ``q[1]``, also where the net has no known size. An index without a known value
         (``q[ID]``) counts on a signal of the same unit only, since each instance of the
-        unit hands one bit of its own signal on; else ``""``."""
+        unit hands one bit of its own signal on; else ``""``. Then whether it counts so."""
         if link not in self._selects:
             self._selects[link] = self._one_select(link)
         select, own = self._selects[link]
-        return select if own or len(split_select(select) or ()) == len(part[1]) else ""
+        if own or len(split_select(select) or ()) == len(part[1]):
+            return select, own and bool(select)
+        return "", False
 
     def _one_select(self, link: str) -> tuple[str, bool]:
         """The select on the connection *link* to a port of one bit, and whether it is of
@@ -983,8 +1037,9 @@ class BitReach(Shapes):
         return None if insts - connected else not insts
 
     def _is_covered(self, root: str, want: Part) -> bool:
-        """Whether each bit asked for has a writer in the graph. One that has none,
-        in a net that has some, may be written in a way the graph does not record."""
+        """Whether each bit asked for has a writer in the graph, in every instance
+        (#753). One that has none, in a net that has some, may be written in a way
+        the graph does not record."""
         writers = self._writers(root)
         sig, steps = want
         if not writers:
@@ -1005,7 +1060,8 @@ class BitReach(Shapes):
                         else []
                     )
             self._written[root, want] = bool(asked) and all(
-                any(self._writes(proc, root, (sig, each)) for proc in writers) for each in asked
+                any(self._writes(proc, root, (sig, each), True) for proc in writers)
+                for each in asked
             )
         return self._written[root, want]
 
@@ -1048,23 +1104,39 @@ class BitReach(Shapes):
             and self.meets(writer, root, reader)
         ]
 
-    def _writes(self, proc: str, root: str, want: Part) -> bool:
-        """Whether *proc* may write a bit of *want*."""
+    def _writes(self, proc: str, root: str, want: Part, surely: bool = False) -> bool:
+        """Whether *proc* may write a bit of *want*; *surely*: in every instance, whatever
+        value the parameters in its selects have there."""
         if proc in self._index.links:
             dst = self._nets[proc][1]
             return any(
                 self._overlap(root, want, (dst, end.steps if end.actual == dst else ()))
                 for end in self._connections(proc)
+                if end.sure or not surely
             )
         written = self._parts(proc).get("w", {})
         for held, _conf, sig in self._index.drives.get(proc, ()):
             if held != root:
                 continue
             texts = written.get(self._net_name(sig))
-            if texts is None or any(
-                self._overlap(root, want, (sig, self._steps(sig, text, env)))
-                for text in texts
+            if texts is None:
+                return True
+            envs = [
+                env
                 for env in self._envs(proc, sig)
+                if any(
+                    self._overlap(root, want, (sig, self._steps(sig, text, env))) for text in texts
+                )
+            ]
+            if envs and (
+                not surely
+                or all(
+                    any(
+                        env is None or all(env.get(k, v) == v for k, v in choice.items())
+                        for env in envs
+                    )
+                    for choice in self._chosen(proc, sig)
+                )
             ):
                 return True
         return False
