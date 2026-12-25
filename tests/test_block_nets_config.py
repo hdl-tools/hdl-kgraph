@@ -335,19 +335,20 @@ def test_update_equals_build(tmp_path: Path, name: str) -> None:
 
 
 def test_one_of_two_like_copies(tmp_path: Path) -> None:
-    """``m1/v`` and ``m2/v`` are one copy to the analysis: a tie that names one
-    ends the crossing of both, never the one of ``u``, on the other clocks."""
+    """A tie that names ``m/v`` ends its crossing alone, not that of ``m2/v``,
+    which has the same clocks (#657), or of ``u``, on the others."""
     text = _SV.replace("  mid m(.*);", "  mid m(.*);\n  mid m2(.*);")
     payload, _w = _build(tmp_path, text=text, static=["m/v/gg.a_en"])
-    assert _copies(payload, "a_q") == _COPIES - {"mid.v"}
+    assert _copies(payload, "a_q") == _COPIES - {"mid.v"} | {"top.m2.v"}
 
 
 def test_a_path_below_two_modules(tmp_path: Path) -> None:
-    """``v/gg.a_en`` fits below ``mid`` and ``oth``, in a design that no module
-    makes the analysis split."""
+    """``v/gg.a_en`` fits below ``mid`` and ``oth``, in a design that only the
+    tie makes the analysis split: ``w`` in the loop is not named (#657)."""
     text = _SV.replace("leaf u(.ca(cb), .cb(ca), .d);", "oth u(.*);") + (
         "module oth(input logic ca, cb, d);\n  leaf v(.*);\nendmodule\n"
     )
     payload, warnings = _build(tmp_path, text=text, static=["v/gg.a_en"])
-    assert _listed(payload) == _ALL - {"a_q"}
+    assert _listed(payload) == _ALL
+    assert _copies(payload, "a_q") == {"top.lp[*].w"}
     assert not warnings

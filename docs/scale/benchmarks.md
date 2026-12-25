@@ -4085,6 +4085,20 @@ Per task, median of 4 repetitions:
   nearly all are in modules analysed per instance already, for their clocks. The clock-domains
   summary takes the same CPU time within the noise (the new code itself about 0.1 s of 4 to 6 s).
 
+  **Design Compiler's bits of arrays, named types and nets (#589).** The clock summary is
+  byte-identical in the four runs, as the SDC has no such name. In 600 small random designs (4317
+  crossings, eleven kinds of declaration, up to three levels of instances, some registers in
+  generate blocks) with a false path on one register, cell, pin or net each, the command waives
+  that copy's crossing when the register has more than one bit, and no other; without the change
+  53 of the first 100 designs differ, all with a crossing that stays listed.
+
+  **`get_pins` globs that match pins and nets (#431).** The clock summary is byte-identical in the
+  four runs, as the SDC has no such glob. In 1466 small random designs with 4690 crossings and a
+  random false path each (733 with a glob that matches a pin of an instance and a net in it), the
+  command waives the crossings that the documented reading of each single match gives, and no
+  other; without the change 7 of the first 291 designs differ, 2 of them with a crossing waived
+  that no match names.
+
   **SDC names through VHDL configurations (#480).** The clock summary is byte-identical in the
   four runs, as the design has no configuration; the builds take the same CPU time (16 to 21 s). In
   1482 small random VHDL designs (3281 instances bound by a configuration, half of the designs with
@@ -4123,6 +4137,11 @@ Per task, median of 4 repetitions:
   verdicts rest on, once in each pass. Without that file nothing is split, and it takes 7.1 s
   instead of 6.7 s. One cell used 2000 times takes 1.4 s instead of 0.4 s, 4000 times 3 to 4 s
   instead of 0.6 s.
+
+  **Ties per instance (#657).** Base a5f97ed (with #658): the clock summary is byte-identical in
+  the four runs. With the SDC, 11 nets are tied. The five modules with a tied port on some instances
+  only are analysed per instance already. Finding them takes 0.01 s of a summary of about 12 s, and
+  there is no further pass.
 
   **A module on a clock and on data (#658).** Base 4b37429 (with #656 and #476): the clock
   summary is byte-identical in the four runs, and takes the same CPU time within the noise.

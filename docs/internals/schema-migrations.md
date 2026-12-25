@@ -1487,6 +1487,18 @@ database another version of the tool wrote (#526); until then such a register ha
 attr, table or metadata key changes. `clock_domains` can list more modules in
 `instance_contexts`. `update` rebuilds a database another version of the tool wrote (#526).
 
+### Design Compiler's bits of arrays, named types and nets need no bump (#589)
+
+`a_q_reg_3_` and `a_q_3_` get CONSTRAINS edges to nets that they did not name. No attr, table,
+column or IR encoding changes; `update` rebuilds a database another version of the tool wrote
+(#526).
+
+### A reading for each match of a `get_pins` glob needs no bump (#431)
+
+#431 changes how the crossings read a mixed glob, not its CONSTRAINS edges. In `clock_domains`
+an `sdc_pin_direction` entry can have `pins` and `pin_count`, last. No attr, table, column or IR
+encoding changes; `update` rebuilds a database another version of the tool wrote (#526).
+
 ### Paths through configured VHDL instances need no bump (#480)
 
 SDC names get CONSTRAINS edges, with `via`, through the instances that a configuration binds,
@@ -1512,6 +1524,14 @@ rebuilds a database another version of the tool wrote (#526).
 `source_count` to the entries of `cdc_suspects` in the `clock_domains` payload, only where one
 entry stands for several uses of such a module. No node, edge, attr, table or metadata key
 changes. `update` rebuilds a database another version of the tool wrote (#526).
+
+### Ties per instance need no bump (#657)
+
+#657 changes which crossings a `set_case_analysis` or `[cdc] static` tie hides, and which
+modules are analysed per instance for it. `static_nets` leaves out a net whose tie does not
+hold, and an `unmatched_names` entry of `clock_domains` can have `not_apart: true`. No node,
+edge, attr, table or metadata key changes. `update` rebuilds a database another version of
+the tool wrote (#526).
 
 ### A module on a clock and on data needs no bump (#658)
 
