@@ -12887,8 +12887,10 @@ def _reader_crossings(
         for sig, rconf in reads_of_proc.get(proc, []):
             strongest[sig] = max(rconf, strongest.get(sig, rconf))
         for sig, rconf in sorted(strongest.items()):
-            if sig in clock_nets:
-                continue  # reading a clock net is not a data crossing
+            if sig in clock_nets or sig == reader_root:
+                # Reading a clock net is not a data crossing. A net named in another
+                # unit is none, but VHDL reads it in ``rising_edge`` all the same (#571).
+                continue
             for root, (conf, driver) in sorted(sig_domain.get(sig, {}).items()):
                 if root == reader_root:
                     continue

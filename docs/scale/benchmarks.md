@@ -4164,6 +4164,11 @@ Per task, median of 4 repetitions:
   24.4 s from the graph (22.3 to 27.7 s before) and 21.7 to 23.6 s from the database (18.8 to 24.4 s before; 3
   alternating runs on a busy machine).
 
+  **External names of VHDL, and `force` (#571).** Base 0f5400a: the clock summary and the RDC entries
+  are the same in the four runs, and there is no new warning. The design has no VHDL file, so it
+  tells nothing about external names. Small random VHDL designs list the crossings that their own
+  elaboration gives, and no other.
+
   **SystemVerilog hierarchical names (#571).** Base d39d0b0 (#573): the clock summary and the RDC
   entries are the same in the four runs, and there is no new warning. The design has 19 such nets, in
   the clock switch, the FIFO and testbenches. The build takes 36.4 to 43.0 s of CPU time (35.0 to 46.2 s

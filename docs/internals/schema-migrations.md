@@ -1754,6 +1754,10 @@ Entries of `clock_domains` may have `read_by_name` and `read_by_name_count`, las
 added, so `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put, and the first `update` after an
 upgrade is a full build anyway (#526).
 
+An external name of VHDL is a net of the same kind. The parser stores it as an extended
+identifier, `\<<.tb.u.q>>\`, `\<<^.u.q>>\` or `\<<u.q>>\` (`\<<~u.q>>\` for the path of an alias,
+which starts at the architecture), and that is the name in all facts and of the net.
+
 An `update` links the design as a whole when a changed file has a hierarchical name, or
 declares or instantiates a unit that one leads through.
 

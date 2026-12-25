@@ -112,7 +112,8 @@ def test_registers(tmp_path: Path, case: str) -> None:
 
 
 def test_a_name_with_an_alias_of_another_kind_is_left_alone(tmp_path: Path) -> None:
-    """An alias of a type, a subprogram or an external name is no net."""
+    """An alias of a type or a subprogram is no net; one of an external name is a name of
+    that (#571)."""
     decl = (
         "subtype bit_t is std_logic; alias sl is bit_t; alias low is '0';\n"
         "  function f (a : std_logic) return std_logic is begin return a; end;\n"
@@ -121,7 +122,8 @@ def test_a_name_with_an_alias_of_another_kind_is_left_alone(tmp_path: Path) -> N
     )
     text = _H + _ENTITY.format("") + _arch(_reg("cb", "r", "g(q)") + _reg("cb", "t", "e"), decl)
     refs = [r.target_name for r in VhdlParser().parse(Path("t.vhd"), text).unresolved_refs]
-    assert "g" in refs and "e" in refs and "f" not in refs
+    assert "g" in refs and "e" not in refs and "f" not in refs
+    assert "\\<<.top.u.q>>\\" in refs
     kinds = {n.name: n.attrs.get("type_text") for n in VhdlParser().parse(Path("t"), text).nodes}
     assert kinds["k"] == "sl"
 

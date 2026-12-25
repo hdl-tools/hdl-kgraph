@@ -15094,3 +15094,71 @@ def test_incremental_matches_full_package_subroutines(
     assert sorted(listed) == sorted(_BOTH if back else rows)
     run_build(tmp_path)
     assert updated == _tables(tmp_path)
+
+
+# -- #571: external names of VHDL -----------------------------------------------------
+
+_LIB = "library ieee; use ieee.std_logic_1164.all;\n"
+_EXTERNAL_FILES = {
+    "pr.vhd": _LIB + "entity pr is port (c, d : in std_logic); end;\n"
+    "architecture a of pr is signal q : std_logic; begin\n"
+    "process (c) begin if rising_edge(c) then q <= d; end if; end process; end;\n",
+    "ch.vhd": _LIB + "entity ch is port (c : in std_logic; r : out std_logic); end;\n"
+    "architecture a of ch is begin\nprocess (c) begin if rising_edge(c) then "
+    "r <= <<signal ^.^.a_q : std_logic>>; end if; end process; end;\n",
+    "pk.vhd": _LIB
+    + "package pk is\n  alias x : std_logic is <<signal .top.u_p.q : std_logic>>;\nend;\n",
+    "top.vhd": _LIB + "use work.pk.all;\n"
+    "entity top is port (ca, cb, d : in std_logic; r, s : out std_logic); end;\n"
+    "architecture a of top is signal a_q : std_logic; begin\n"
+    "u_p : entity work.pr port map (c => ca, d => d);\n"
+    "process (ca) begin if rising_edge(ca) then a_q <= d; end if; end process;\n"
+    "b : block begin u_c : entity work.ch port map (c => cb, r => r); end block;\n"
+    "process (cb) begin if rising_edge(cb) then s <= x; end if; end process; end;\n",
+}
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["there", "back"])
+@pytest.mark.parametrize(
+    ("file", "old", "new", "rows"),
+    [
+        ("pr.vhd", "signal q ", "signal q2 ", ["a_q"]),
+        ("pr.vhd", "architecture a", "-- moved\n\narchitecture a", ["a_q", "q"]),
+        ("pr.vhd", None, None, ["a_q"]),
+        ("ch.vhd", "^.^.a_q", "^.a_q", ["q"]),
+        ("ch.vhd", "^.^.a_q", "^.^.u_p.q", ["q", "q"]),
+        ("ch.vhd", None, None, ["q"]),
+        ("pk.vhd", "u_p.q", "a_q", ["a_q", "a_q"]),
+        ("pk.vhd", None, None, ["a_q"]),
+        ("top.vhd", "b : block begin", "", None),
+        ("top.vhd", "u_p : entity", "u_x : entity", ["a_q"]),
+        ("top.vhd", "c => cb, r", "c => ca, r", ["q"]),
+        ("top.vhd", "signal a_q", "signal a_r", ["q"]),
+    ],
+)
+def test_incremental_matches_full_external_names(
+    tmp_path: Path, file: str, old: str | None, new: str | None, rows: list[str] | None, back: bool
+) -> None:
+    """A name means another net once a unit on its path is edited, or the package that
+    has an alias of it."""
+    for name, text in _EXTERNAL_FILES.items():
+        (tmp_path / name).write_text(text)
+    path, text = tmp_path / file, _EXTERNAL_FILES[file]
+    edited = None if old is None or new is None else text.replace(old, new)
+    if rows is None and edited is not None:
+        edited, rows = edited.replace(" end block;", ""), ["q"]
+    run_build(tmp_path)
+    assert [n for n, _why in _package_crossings(tmp_path)] == ["a_q", "q"]
+    if edited is None:
+        path.unlink()
+    else:
+        assert edited != text
+        path.write_text(edited)
+    if back:
+        _update(tmp_path)
+        path.write_text(text)
+    _update(tmp_path)
+    updated, listed = _tables(tmp_path), _package_crossings(tmp_path)
+    assert sorted(n for n, _why in listed) == (["a_q", "q"] if back else rows)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)

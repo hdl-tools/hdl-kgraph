@@ -39,7 +39,8 @@
 - **Hierarchical names (#571):** `u.q` in a unit is a `SIGNAL` of that name without a file, too
   (`attrs["hier"]`), with a `REFERS_TO` edge to `q` of the instance's unit, or to the
   like net of the next unit on the way. The edge says which instance (`inst`) and
-  whether it leads into it (`down`) or out of it
+  whether it leads into it (`down`) or out of it. An external name of VHDL is one, too: before the
+  file is parsed, `<<signal .tb.u.q : t>>` becomes the extended identifier `\<<.tb.u.q>>\`
 - **Interfaces / protocols (#170):** SV `modport`s → `MODPORT` nodes
   (`attrs["ports"]`: name + direction); per-unit port groups matching the
   `axi`/`axi-lite`/`apb`/`ahb`/`valid-ready` name families → `PROTOCOL` nodes
