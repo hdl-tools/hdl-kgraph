@@ -98,6 +98,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 
 import networkx as nx
 
+from hdl_kgraph.graph.bound_instances import place_bound
 from hdl_kgraph.graph.clocks import (
     MAX_ELEMENT_STEPS,
     MAX_FLAT_LISTED,
@@ -1244,6 +1245,8 @@ class _Linker:
                 if ref.edge_kind is not EdgeKind.BINDS:
                     deferred.append(ref)
                     continue
+                if ref.attrs.get("role") == "bind":
+                    continue  # its instance is in its unit already (#578)
                 self._resolve(ref)
                 if ref.attrs.get("role") == "binding":
                     if "outer" in ref.attrs:
@@ -5296,8 +5299,9 @@ def link_graph(
     nodes in each of them (#512). The incremental links below take IRs with those
     copies made (:mod:`hdl_kgraph.graph.header_copies`).
     """
-    file_irs = split_header_copies(file_irs)
+    file_irs, unplaced = place_bound(split_header_copies(file_irs))
     linker = _Linker(file_irs, root, hierarchy_separator=hierarchy_separator)
+    linker.warnings.extend(unplaced)
     linker.link(file_irs)
     linker.warn_missing_packages()
     _settle_implicit_nets(linker)

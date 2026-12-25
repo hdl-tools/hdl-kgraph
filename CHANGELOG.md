@@ -430,6 +430,15 @@ the major version, and schema changes ship with a migration.
   of a process. **More crossings are listed.** Arguments, locals and
   constants of that name are no variables. No schema or IR version change.
 
+- **An instance that a `bind` adds is in the module it is bound to (#578).** `bind top mon u
+  (.c(cb), .d(a_q));` left `u` in the scope of the directive, so its connections led nowhere, and a
+  crossing into or out of the bound module was hidden without a warning. `u` is now in `top`, as if it
+  were written there: in the clock and reset summaries, `tree`, `lint` and the rest. The target is a
+  module, an interface, a VHDL entity or a path (`bind top.i1 …`, `bind core : top.i1 …`), in any file.
+  **More crossings are listed.** The graph has the body of a module once, so a directive for some
+  of the instances of a module counts for all of them, with a warning; an unknown target gives one, too.
+  An `update` of a design with a `bind` links it as a whole. No schema or IR version change.
+
 - **A hierarchical name is no longer lost to a like-named declaration elsewhere (follow-up to #571
   and #572).** `p.q` of an instance, a generate block or an interface port `p` was taken for a
   variable `p` as soon as anything in the module was called `p`: a member of a struct, an

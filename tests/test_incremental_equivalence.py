@@ -15252,3 +15252,60 @@ def test_incremental_matches_full_when_a_type_becomes_an_interface(
     assert len(_package_crossings(tmp_path)) == (not back)
     run_build(tmp_path)
     assert updated == _tables(tmp_path)
+
+
+# -- #578: instances that a `bind` adds -------------------------------------------------
+
+_BIND_FILES = {
+    "core.sv": "module core(input logic ca, cb, d); logic a_q, b_q;\n"
+    "always_ff @(posedge ca) a_q <= d; always_ff @(posedge cb) b_q <= d; endmodule\n",
+    "mon.sv": "module mon(input logic c, d); logic q;\nalways_ff @(posedge c) q <= d; endmodule\n",
+    "other.sv": "module other(input logic ca, cb, d); logic a_q; assign a_q = d; endmodule\n",
+    "top.sv": "module top(input logic ca, cb, d); core x(.*); other y(.*); endmodule\n",
+    "z.sv": "bind core mon u(.c(cb), .d(a_q));\n",
+}
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["there", "back"])
+@pytest.mark.parametrize(
+    ("file", "old", "new", "rows"),
+    [
+        ("core.sv", "ca) a_q", "cb) a_q", []),
+        ("core.sv", "logic a_q", "logic [1:0] a_q", ["a_q"]),
+        ("core.sv", "module core", "// moved\n\nmodule core", ["a_q"]),
+        ("core.sv", "module core", "module core2", []),
+        ("core.sv", None, None, []),
+        ("mon.sv", "q <= d", "q <= 0", []),
+        ("mon.sv", None, None, []),
+        ("other.sv", "assign a_q = d;", "", ["a_q"]),
+        ("top.sv", "core x(.*);", "", ["a_q"]),
+        ("top.sv", "endmodule", "endmodule\nbind top.x mon v(ca, b_q);", ["a_q", "b_q"]),
+        ("z.sv", ".d(a_q)", ".d(b_q)", []),
+        ("z.sv", "bind core", "bind other", []),
+        ("z.sv", "bind core", "bind top.x", ["a_q"]),
+        ("z.sv", "bind core", "bind nope", []),
+        ("z.sv", None, None, []),
+    ],
+)
+def test_incremental_matches_full_bind(
+    tmp_path: Path, file: str, old: str | None, new: str | None, rows: list[str], back: bool
+) -> None:
+    """A bound instance follows an edit of the directive, of its target and of what is bound."""
+    for name, text in _BIND_FILES.items():
+        (tmp_path / name).write_text(text)
+    path, text = tmp_path / file, _BIND_FILES[file]
+    run_build(tmp_path)
+    assert [n for n, _why in _package_crossings(tmp_path)] == ["a_q"]
+    if old is None or new is None:
+        path.unlink()
+    else:
+        assert text.count(old) == 1
+        path.write_text(text.replace(old, new))
+    if back:
+        _update(tmp_path)
+        path.write_text(text)
+    _update(tmp_path)
+    updated, listed = _tables(tmp_path), _package_crossings(tmp_path)
+    assert [n for n, _why in listed] == (["a_q"] if back else rows)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
