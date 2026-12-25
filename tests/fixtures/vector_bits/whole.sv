@@ -630,3 +630,71 @@ module w_concat_port_loop (input logic ca, cb, d, e, input logic [1:0] i, output
     w_split u (.ck(cb), .x({v[g], v[0]}), .q(r[g]));
   end
 endmodule
+
+module w_half_loops (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic [3:0] v;
+  for (genvar g = 0; g < 2; g++) begin : la
+    always_ff @(posedge ca) v[g] <= d;
+  end
+  for (genvar g = 2; g < 4; g++) begin : lb
+    always_ff @(posedge cb) v[g] <= e;
+  end
+  always_ff @(posedge cb) p <= v[1];
+endmodule
+
+module w_loop_reader (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic [3:0] v;
+  for (genvar g = 0; g < 2; g++) begin : la
+    always_ff @(posedge ca) v[g] <= d;
+  end
+  for (genvar g = 2; g < 4; g++) begin : lb
+    always_ff @(posedge cb) v[g] <= e;
+  end
+  for (genvar g = 1; g < 3; g++) begin : r
+    always_ff @(posedge cb) w[g] <= v[g];
+  end
+endmodule
+
+module w_loop_logic (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic [3:0] v;
+  for (genvar g = 0; g < 2; g++) begin : la
+    always_ff @(posedge ca) v[g] <= d;
+  end
+  for (genvar g = 2; g < 4; g++) begin : lb
+    always_ff @(posedge cb) v[g] <= e;
+  end
+  logic [3:0] x;
+  for (genvar g = 0; g < 4; g++) begin : r
+    always_comb if (d) x[g] = v[3-g]; else x[g] = 1'b0;
+  end
+  always_ff @(posedge cb) p <= x[2];
+endmodule
+
+module w_loop_local (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic [3:0] v;
+  for (genvar g = 0; g < 2; g++) begin : la
+    always_ff @(posedge ca) v[g] <= d;
+  end
+  for (genvar g = 2; g < 4; g++) begin : lb
+    always_ff @(posedge cb) v[g] <= e;
+  end
+  for (genvar g = 2; g < 4; g++) begin : r
+    always_ff @(posedge cb) begin
+      automatic int g = i;
+      w[g] <= v[g];
+    end
+  end
+endmodule
+
+module w_loop_inside (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic [3:0] v;
+  for (genvar g = 0; g < 2; g++) begin : la
+    always_ff @(posedge ca) v[g] <= d;
+  end
+  for (genvar g = 2; g < 4; g++) begin : lb
+    always_ff @(posedge cb) v[g] <= e;
+  end
+  for (genvar g = 2; g < 3; g++) begin : r
+    always_ff @(posedge cb) for (int k = 0; k < 2; k++) w[g-k] <= v[g-k];
+  end
+endmodule

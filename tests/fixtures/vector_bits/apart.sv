@@ -483,3 +483,46 @@ module b_concat_port_in_a_loop (input logic ca, cb, d, e, input logic [1:0] i, o
   assign q = 1'b0;
   assign p = 1'b0;
 endmodule
+
+module b_half_loops (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic [3:0] v;
+  for (genvar g = 0; g < 2; g++) begin : la
+    always_ff @(posedge ca) v[g] <= d;
+  end
+  for (genvar g = 2; g < 4; g++) begin : lb
+    always_ff @(posedge cb) v[g] <= e;
+  end
+  always_ff @(posedge ca) q <= v[1];
+  always_ff @(posedge cb) p <= v[2];
+endmodule
+
+module b_loop_readers (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic [3:0] v;
+  for (genvar g = 0; g < 2; g++) begin : la
+    always_ff @(posedge ca) v[g] <= d;
+  end
+  for (genvar g = 2; g < 4; g++) begin : lb
+    always_ff @(posedge cb) v[g] <= e;
+  end
+  for (genvar g = 0; g < 4; g++) begin : r
+    if (g > 1) always_ff @(posedge cb) w[g] <= v[g];
+    else always_ff @(posedge ca) w[g] <= v[1-g];
+  end
+endmodule
+
+module b_loop_logic (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic [3:0] v;
+  for (genvar g = 0; g < 2; g++) begin : la
+    always_ff @(posedge ca) v[g] <= d;
+  end
+  for (genvar g = 2; g < 4; g++) begin : lb
+    always_ff @(posedge cb) v[g] <= e;
+  end
+  logic [3:0] x, y;
+  for (genvar g = 0; g < 4; g++) begin : r
+    always_comb if (d) x[g] = v[g]; else x[g] = 1'b0;
+    assign y[g] = i[0] ? x[g] : e;
+  end
+  always_ff @(posedge ca) q <= y[1];
+  always_ff @(posedge cb) p <= y[2];
+endmodule

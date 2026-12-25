@@ -49,6 +49,9 @@ Implementation notes:
   - A combinational ``always`` without conditions that copies parts of nets
     (``always_comb v = {b, a};``) has ``attrs["copies"]`` (``[[lhs, rhs], ...]``,
     #664): the text of every assignment to the nets that it only copies to.
+  - A process in a generate ``for`` loop that names the loop's variable has
+    ``attrs["loops"]`` for its clocks (#661), else ``attrs["index_loops"]`` with
+    the same facts (#664): what its iterations are, for the bits it reads and writes.
   - A gate or switch primitive (``and u(x, a, b);``, ``not``/``buf``,
     ``bufif*``/``notif*``, MOS, ``cmos`` and pass switches; not pull gates)
     is a PROCESS of its own per instance, ``<type>@<line>`` with
@@ -4843,6 +4846,9 @@ class _Walker(_WalkerBase[_Scope]):
         for call, callee, flow in calls:
             emit_effects(EdgeKind.DRIVES, flow.effects.writes, call, callee.sub, maybe)
             emit_effects(EdgeKind.READS, flow.effects.reads, call, callee.sub, maybe)
+        words = set(_WORD_RE.findall(self._text(body)))
+        if "loops" not in proc.attrs and not words.isdisjoint(self._loop_genvars(body)):
+            proc.attrs["index_loops"] = self._loop_facts(body, " ".join(words))
         # The parts of each net that it takes (#632), with those of the skipped
         # declarations: they may be the ones that are compiled.
         variable = self._not_constant(proc, body, locals_)
@@ -4978,7 +4984,7 @@ class _Walker(_WalkerBase[_Scope]):
         self._find_all(
             body, frozenset({"param_assignment", "loop_variables", "loop_variables1"}), shadows
         )
-        known = (proc.attrs.get("loops") or {}).get("vars") or ()
+        known = (proc.attrs.get("loops") or proc.attrs.get("index_loops") or {}).get("vars") or ()
         return {
             *locals_,
             *self._loop_genvars(body).difference(known),

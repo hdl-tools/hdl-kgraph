@@ -436,6 +436,14 @@ class BitReach(Shapes):
         held = self._facts.net(clocks.base_id(sig))
         return "" if held is None else held.name
 
+    def _is_loop_variable(self, proc: str, sig: str) -> bool:
+        """Whether *sig* is no net, but the variable of a generate loop around *proc*."""
+        name = clocks.base_id(sig)
+        if not name.startswith("unresolved:") or proc in self._index.expressions:
+            return False
+        facts = self._facts.proc(clocks.base_id(proc))
+        return facts is not None and name.rpartition(".")[2] in facts.loops.get("vars", ())
+
     def _demands(
         self, proc: str, root: str | None, envs: Sequence[dict[str, int] | None] | None = None
     ) -> set[Demand]:
@@ -444,7 +452,7 @@ class BitReach(Shapes):
         parts = self._parts(proc)
         out: set[Demand] = set()
         for held, _conf, sig in self._index.reads.get(proc, ()):
-            if root is not None and held != root:
+            if (root is not None and held != root) or self._is_loop_variable(proc, sig):
                 continue
             name = self._net_name(sig)
             texts = parts.get("r", {}).get(name)
@@ -1069,6 +1077,22 @@ class BitReach(Shapes):
                 return True
         return False
 
+    def _envs_onto(self, proc: str, root: str, want: Part) -> list[dict[str, int] | None] | None:
+        """The iterations of *proc* that may write a bit of *want*; ``None`` for all."""
+        written = self._parts(proc).get("w", {})
+        out: list[dict[str, int] | None] = []
+        for held, _conf, sig in self._index.drives.get(proc, ()):
+            if held == root:
+                texts = written.get(self._net_name(sig), ("",))
+                out += [
+                    env
+                    for env in self._envs(proc, sig)
+                    if any(
+                        self._overlap(root, want, (sig, self._steps(sig, t, env))) for t in texts
+                    )
+                ]
+        return out or None
+
     def _before(self, proc: str, root: str, want: Part) -> set[Demand]:
         """What *proc*, which has no clock, makes the bits *want* of."""
         if proc in self._index.links:
@@ -1080,7 +1104,7 @@ class BitReach(Shapes):
             }
         if (copied := self._copied(proc, root, want)) is not None:
             return copied
-        every = self._demands(proc, None)
+        every = self._demands(proc, None, self._envs_onto(proc, root, want))
         entries = self._parts(proc).get("a")
         if not entries:
             return every
@@ -1090,7 +1114,8 @@ class BitReach(Shapes):
                 onto[self._net_name(sig)].add(sig)
         reads: dict[str, set[tuple[str, str]]] = defaultdict(set)
         for held, _conf, sig in self._index.reads.get(proc, ()):
-            reads[self._net_name(sig)].add((held, sig))
+            if not self._is_loop_variable(proc, sig):
+                reads[self._net_name(sig)].add((held, sig))
         named: set[str] = set()
         out: set[Demand] = set()
         written = False

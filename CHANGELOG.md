@@ -26,7 +26,8 @@ the major version, and schema changes ship with a migration.
   clocks of the whole source. Now `v[0]` is `a` only, in the crossings, the resets and the
   waivers of an SDC file (`waived_launchers`). It needs a plain copy, `~` or a concatenation, with the same, known width on both sides; all else
   keeps every source. The members of a `typedef struct` behind a port are told apart as well.
-  `byte`, `shortint` and `longint` have their own widths; they counted as 32 bits. Not
+  A process on one clock in a generate loop (`v[g] <= d[g];`) writes and reads the bits of its
+  iterations only. `byte`, `shortint` and `longint` have their own widths; they counted as 32 bits. Not
   yet: VHDL. See
   [analyses](docs/usage/analyses.md#vector-bits). No schema or IR version change.
 

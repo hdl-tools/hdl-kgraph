@@ -2170,8 +2170,11 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     as a `handshake` only if every register behind it is synchronized.
   - The members of a `typedef struct` are told apart behind a port, too, when both sides have
     this one type. Those of a `union` are not.
-  - Not told apart yet (#664): VHDL, a copy of a `struct` as a whole
-    (`assign t = s;`), a process on one clock in a generate loop, a
+  - A process in a generate loop reads and writes the bits of each of its iterations (#664):
+    `for (genvar g = 0; g < 2; g++) always_ff @(posedge ca) v[g] <= d[g];` writes `v[0]` and
+    `v[1]`, no other bit. A bound may be a parameter, an `if (g > 1)` around the process counts.
+    A net declared in the loop is one net for all iterations.
+  - Not told apart yet (#664): VHDL, a copy of a `struct` as a whole (`assign t = s;`), a
     port range with a parameter on its right side (`[W:1]`), and two `` `ifdef `` branches that
     connect two bits of one net to a port. Their false rows stay.
 - <a id="port-expressions"></a>**An expression on a port is followed like an `assign` in front of the

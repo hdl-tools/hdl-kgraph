@@ -426,7 +426,7 @@ def proc_facts_from(language: str | None, attrs: Mapping[str, Any]) -> ProcFacts
         shifts=frozenset(str(n) for n in attrs.get("shifts") or ()),
         holds=frozenset((str(reg), str(src)) for reg, src in attrs.get("holds") or ()),
         parts=attrs.get("parts") or {},
-        loops=attrs.get("loops") or {},
+        loops=attrs.get("loops") or attrs.get("index_loops") or {},
         initial=bool(attrs.get("decl_init"))
         and not any(data or index for _lhs, _op, data, index in attrs.get("assigns") or ()),
         moves=()
