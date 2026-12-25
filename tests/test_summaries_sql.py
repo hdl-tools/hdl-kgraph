@@ -365,6 +365,8 @@ _FIXTURE_SETS = [
     ["joined_instance_drivers/names.sv"],
     # #735: `ifdef branches of a list that end without a comma.
     ["branch_ends/top.sv"],
+    # #763: branches in front of the ports of an instance.
+    ["instance_branches/cells.sv", "instance_branches/top.sv"],
     # #577: attributes in positional connection lists.
     ["connection_attribute/top.sv"],
     # #569: an instance whose first positional connection is a bit select.
@@ -1476,6 +1478,8 @@ _FIXTURE_SETS = [
     ["include_in_branch/x.svh", "include_in_branch/a.sv", "include_in_branch/b.sv"],
     # #539: a named parameter override per branch decides what an array element reads.
     ["override_branches/top.sv"],
+    # #737: `ifdef branches inside a statement, and processes that no compile has together.
+    ["branch_in_statement/top.sv"],
     # #661: clock pins on bits of vectors, through ports, loops, gates and branches.
     ["clock_vector_bits/bits.sv"],
     ["clock_vector_bits/gated.sv", "clock_vector_bits/unknown.sv"],

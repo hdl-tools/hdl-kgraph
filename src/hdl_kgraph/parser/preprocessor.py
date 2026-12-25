@@ -68,7 +68,7 @@ from hdl_kgraph.schema import (
 
 #: Directives that are part of the language proper: passed through to the
 #: parser untouched and never treated as macro uses.
-_STANDARD_DIRECTIVES = frozenset(
+STANDARD_DIRECTIVES = frozenset(
     {
         "timescale",
         "default_nettype",
@@ -1403,7 +1403,7 @@ class Preprocessor:
                 out.append(str(origin.line))
                 moved(match.start(), pos)
                 continue
-            if name in _STANDARD_DIRECTIVES or name in _PREPROC_DIRECTIVES or name in stack:
+            if name in STANDARD_DIRECTIVES or name in _PREPROC_DIRECTIVES or name in stack:
                 out.append(match.group(0))  # passthrough / recursion guard
                 continue
             macro = self._macro(name)
@@ -1460,7 +1460,7 @@ class Preprocessor:
 
     def _expandable(self, name: str, stack: tuple[str, ...]) -> MacroDef | None:
         """The macro a use of *name* expands, inside the macros of *stack*."""
-        if name in _STANDARD_DIRECTIVES or name in _PREPROC_DIRECTIVES or name in stack:
+        if name in STANDARD_DIRECTIVES or name in _PREPROC_DIRECTIVES or name in stack:
             return None
         return self._macro(name)
 
@@ -2023,7 +2023,12 @@ class PreprocEmitter:
         self._seen_edges: set[tuple[str, str, str]] = set()
 
     def emit(self, pp: PreprocessedFile, ir: FileIR) -> None:
-        """Append *pp*'s MACRO/FILE/INCLUDE_FILE nodes and edges to *ir*."""
+        """Append *pp*'s MACRO/FILE/INCLUDE_FILE nodes and edges to *ir*. The FILE node
+        of the unit names the macros it undefines (``"*"``: all of them, #737)."""
+        gone = {event.name or "*" for event in pp.macro_events if event.op != "define"}
+        for node in ir.nodes[:1]:
+            if gone and node.kind is NodeKind.FILE:
+                node.attrs["undefines"] = sorted(gone)
         for macro in pp.macro_defs:
             macro_id = self._ensure_macro_node(ir, macro)
             self._file_stub(ir, macro.file)

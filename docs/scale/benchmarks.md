@@ -4164,6 +4164,12 @@ Per task, median of 4 repetitions:
   each other on a busy machine), with the same memory. 5,797 small random designs have no crossing that they
   do not have (35 before), and every crossing listed before that they do have is still listed.
 
+  **Branches inside a statement (#737).** Base e1ef76e, on the whole repository of the design: every
+  summary is the same with and without `SYNTHESIS`, as no statement of the design has a branch inside. A
+  build takes 56.6 and 52.1 s of CPU time (56.8 and 49.8 s before, side by side on a busy machine). Of the
+  1587 crossings that the real compiles of 700 random designs have, 10 are not listed; before, 307 were not.
+  The 10 need a macro that a source defines only without another one.
+
   **Branches of a list without a comma between them (#735).** Base 7b3a41d, on the whole repository of the
   design: the clock summary is the same with and without `SYNTHESIS`. Without it, one file less is read
   with the branches of a compile without defines only. A build takes 68.6 and 56.9 s of CPU time on a busy

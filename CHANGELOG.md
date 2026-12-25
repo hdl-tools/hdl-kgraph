@@ -18,6 +18,22 @@ the major version, and schema changes ship with a migration.
   listed where a process may read what another left in it, now with `i++`, too, which was no write
   of `i`. No schema or IR version change.
 
+- **`` `ifdef `` branches inside a statement are followed (#737). Crossings that were hidden come
+  back.** The build without defines dropped a skipped branch that is only a part of an expression, a
+  condition, the event of a process, the inside of a port connection, or the only statement of a
+  process, and its crossings with it: `` always_ff @(posedge cb) q <= `ifdef X a `else d `endif ; ``.
+  Each statement is now read once per branch, with `` `ifndef ``, `` `elsif ``, nested and several
+  conditionals. Such a crossing is at 0.6, or has `only_with` if the branch is in an `assign` or a
+  connection. What is still not followed (an instance header split between branches, more than 8
+  choices) gives the warning that both branches do not parse, which now names the signals and clocks
+  that the branch reads. No schema version change; needs a rebuild, which `update` does.
+
+- **A crossing between two `` `ifdef `` branches that no compile has together is no longer listed
+  (#737).** With one flop in the `` `ifdef X `` branch and the other in the `` `else ``, each pair of
+  flops had false rows at 0.6, also where the branches hold whole processes. The same goes for reset
+  crossings (`query rdc`). The row stays if another register launches it, if a source defines or
+  undefines `X`, or if a header is not found.
+
 - **A type parameter has its position among the parameters (#586). Fewer false alarms.** With
   `#(parameter type T = logic, parameter int K = 0)`, `el #(logic, 3)` set `K` to `logic` and `3` to
   nothing. `T` is a PARAMETER node now, with `is_type`, and `K` is 3. The same goes for parameters
@@ -1353,7 +1369,6 @@ the major version, and schema changes ship with a migration.
   older database without such an edge parses the file again, once (`module of an
   undeclared net not recorded`). No schema or IR change; the SoC's graph is
   identical.
-
 
 
 - **An SDC path that fits instances of two different modules names nothing
