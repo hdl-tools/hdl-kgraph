@@ -216,14 +216,13 @@ def test_an_output_expression_drives_what_it_names(
 
 @pytest.mark.parametrize("index", ["1:1", "sel_pkg::BIT:sel_pkg::BIT"])
 def test_a_range_of_one_bit_on_a_port(tmp_path: Path, fixtures_dir: Path, index: str) -> None:
-    """One bit. An `assign` in front of it stays wide."""
+    """One bit, with an `assign` in front of it, too (#752)."""
     body = "sync u (.cb(cb), .d(v[{0}]), .q(q));|assign t = v[{0}]; sync u (.cb(cb), .d(t), .q(q));"
     port, control = (
         _built(fixtures_dir, tmp_path / name, text.format(index))
         for name, text in zip("ab", body.split("|"), strict=True)
     )
-    assert _rows(port) == _one("n_flop/2")
-    assert _rows(control) == _one("multi_bit_n_flop/2")
+    assert _rows(port) == _rows(control) == _one("n_flop/2")
 
 
 @pytest.mark.parametrize("bit", ["1", "sel_pkg::BIT"])

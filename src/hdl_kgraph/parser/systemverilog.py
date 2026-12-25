@@ -49,6 +49,9 @@ Implementation notes:
   - A combinational ``always`` without conditions that copies parts of nets
     (``always_comb v = {b, a};``) has ``attrs["copies"]`` (``[[lhs, rhs], ...]``,
     #664): the text of every assignment to the nets that it only copies to.
+  - A process in a generate ``for`` loop that names the loop's variable has
+    ``attrs["loops"]`` for its clocks (#661), else ``attrs["index_loops"]`` with
+    the same facts (#664): what its iterations are, for the bits it reads and writes.
   - A gate or switch primitive (``and u(x, a, b);``, ``not``/``buf``,
     ``bufif*``/``notif*``, MOS, ``cmos`` and pass switches; not pull gates)
     is a PROCESS of its own per instance, ``<type>@<line>`` with
@@ -1938,13 +1941,14 @@ class _Walker(_WalkerBase[_Scope]):
             return
         data_type = self._child(node, "data_type")
         kind = NodeKind.TYPEDEF
-        fields = None
+        fields = members = None
         if data_type is not None:
             if self._child(data_type, "enum") is not None:
                 kind = NodeKind.ENUM
             elif (keyword := self._child(data_type, "struct_union")) is not None:
                 kind = NodeKind.STRUCT
-                fields = "struct" if self._text(keyword).strip() == "struct" else None
+                if self._text(keyword).strip() == "struct":
+                    fields, members = "struct", self._members_of(data_type)
         # What it names, for the width of one element of a variable (#548).
         typed = data_type if kind is NodeKind.TYPEDEF else None
         dims = "".join(self._text(d) for d in self._children(node, *_UNPACKED_DIMS))
@@ -1956,6 +1960,7 @@ class _Walker(_WalkerBase[_Scope]):
             unpacked_dims=(dims or None) if typed is not None else None,
             # Its members are apart, unlike those of a union (#632).
             fields=fields,
+            members=members,
         )
         if kind is NodeKind.ENUM and data_type is not None:
             self.scopes.append(_Scope(node_id=type_node.id, path=type_node.qualified_name))
@@ -1980,6 +1985,18 @@ class _Walker(_WalkerBase[_Scope]):
                     step += 1
             finally:
                 self.scopes.pop()
+
+    def _members_of(self, data_type: TSNode) -> list[list[str]]:
+        """``[name, type, unpacked dimensions]`` of each member of a ``struct``, in the order
+        of the text: the last one has the lowest bits (#765)."""
+        out: list[list[str]] = []
+        for member in self._children(data_type, "struct_union_member"):
+            held = self._child(member, "data_type_or_void")
+            names = self._child(member, "list_of_variable_decl_assignments")
+            for one in self._children(names, "variable_decl_assignment") if names else ():
+                dims = "".join(self._text(d) for d in self._children(one, *_UNPACKED_DIMS))
+                out.append([self._identifier(one) or "", self._text(held) if held else "", dims])
+        return out
 
     def _on_type_parameters(self, node: TSNode, is_localparam: bool = False) -> None:
         """``parameter type b_t = logic``: parameters like others, at a place among
@@ -5194,6 +5211,9 @@ class _Walker(_WalkerBase[_Scope]):
                     emit(EdgeKind.READS, name, call, "loop", callee=True, where=where)
         # From here on they are like the variables that the loops declare (#750).
         locals_ |= self._own_loops
+        words = set(_WORD_RE.findall(self._text(body)))
+        if "loops" not in proc.attrs and not words.isdisjoint(self._loop_genvars(body)):
+            proc.attrs["index_loops"] = self._loop_facts(body, " ".join(words))
         spelled |= self._own_loops
         # The parts of each net that it takes (#632), with those of the skipped
         # declarations: they may be the ones that are compiled.
@@ -5504,7 +5524,7 @@ class _Walker(_WalkerBase[_Scope]):
         self._find_all(
             body, frozenset({"param_assignment", "loop_variables", "loop_variables1"}), shadows
         )
-        known = (proc.attrs.get("loops") or {}).get("vars") or ()
+        known = (proc.attrs.get("loops") or proc.attrs.get("index_loops") or {}).get("vars") or ()
         return {
             *locals_,
             *self._loop_genvars(body).difference(known),

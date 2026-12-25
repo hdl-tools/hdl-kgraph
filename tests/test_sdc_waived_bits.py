@@ -203,3 +203,14 @@ def test_fixtures(tmp_path: Path, fixtures_dir: Path) -> None:
         run_build(root)
         payload = json.loads(SqliteStore(default_db_path(root)).load_summary("clock_domains") or "")
         assert payload["cdc_suspect_count"] == 1
+
+
+def test_flops_in_a_generate_loop(tmp_path: Path) -> None:
+    """``v[1]`` is of the second iteration only (#664)."""
+    for bit, rows in ((1, []), (0, [("v[0]", "v[g]", 0)])):
+        text = (
+            f"{_HEAD}  logic [1:0] v;\n  for (genvar g = 0; g < 2; g++) begin : l\n"
+            "    always_ff @(posedge cb) v[g] <= d;\n  end\n"
+            f"  always_ff @(posedge ca) z[0] <= v[{bit}];\nendmodule\n"
+        )
+        assert _rows(_payload(tmp_path, text, _FP.format("v_reg[1]")), text) == rows

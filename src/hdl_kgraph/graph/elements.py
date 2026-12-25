@@ -50,6 +50,7 @@ from types import MappingProxyType
 from typing import Any, Protocol
 
 from hdl_kgraph.graph.const_expr import eval_const_int, may_wrap, split_array_dims
+from hdl_kgraph.graph.layout import Layout
 from hdl_kgraph.graph.selects import range_bounds
 from hdl_kgraph.names import vhdl_name
 from hdl_kgraph.parser.positional import covers_every_compile, is_skipped, read_branches
@@ -476,6 +477,61 @@ class Declarations:
             return None
         return found.id
 
+    def layout(self, net: str) -> Layout | None:
+        """How the bits of the net *net* lie, of a ``typedef struct`` (:meth:`struct`)."""
+        if self.struct(net) is None:
+            return None
+        decl = next(d for d in self.lookup(self._name_of(net)) if d.id == net)
+        return self._layout_of(str(decl.attrs.get("type_text") or ""), "", decl, 0)
+
+    def _fields(self, struct: Decl, depth: int) -> tuple[tuple[str, Layout], ...] | None:
+        """The members of *struct*, those with the lowest bits first; ``None`` when the
+        width of one is not known, or not the same in every compile (#765)."""
+        members = struct.attrs.get("members")
+        if not members or struct.attrs.get("cut") or struct.attrs.get("fields") != "struct":
+            return None
+        out: list[tuple[str, Layout]] = []
+        for name, type_text, dims in reversed(members):
+            held = self._layout_of(type_text, dims, struct, depth)
+            if held is None or not name:
+                return None
+            out.append((name, held))
+        return tuple(out)
+
+    def _layout_of(self, type_text: str, unpacked: str, user: Decl, depth: int) -> Layout | None:
+        """The layout of what *user* declares with this type."""
+        found = bit_dimensions(type_text, unpacked)
+        if found is None or depth >= _MAX_DEPTH:
+            return None
+        ranges = [self._bounds(user.scope, text) for text in found[0]]
+        dims = tuple(held for held in ranges if held is not None)
+        if len(dims) != len(ranges):
+            return None
+        if not found[1]:
+            return Layout(dims)
+        if inner := self._typedef(found[1], user):
+            if inner.attrs.get("cut"):
+                return None
+            below = self._layout_of(
+                str(inner.attrs.get("type_text") or ""),
+                str(inner.attrs.get("unpacked_dims") or ""),
+                inner,
+                depth + 1,
+            )
+            return None if below is None else Layout(dims + below.dims, below.fields)
+        struct = self._typedef(found[1], user, NodeKind.STRUCT)
+        fields = self._fields(struct, depth + 1) if struct is not None else None
+        return None if fields is None else Layout(dims, fields)
+
+    def _bounds(self, scope: str, text: str) -> tuple[int, int] | None:
+        """``(left, right)`` of a dimension of *scope*: ``[4]`` is ``[0:3]``."""
+        left, _op, right = range_bounds(f"[{text}]")
+        ends = [self.values(scope, end) for end in ((left, right) if right else (left,))]
+        if any(end is None or len(end) != 1 for end in ends):
+            return None
+        found = [next(iter(end)) for end in ends if end]
+        return (found[0], found[1]) if right else (0, found[0] - 1)
+
     def is_package(self, scope: str) -> bool:
         """Whether a package of the design has the name *scope*."""
         return any(d.kind is NodeKind.PACKAGE for d in self.lookup(scope))
@@ -840,11 +896,7 @@ class ElementReads(Declarations):
         self._follow_ports()
         if self._lost or root in self._hidden or root in self._split:
             return False
-        self._launch = frozenset(
-            self._ix.proc_domain[p][0]
-            for p in self._ix.drivers.get(root, ())
-            if p in self._ix.proc_domain
-        )
+        self._launch = self._launches(root)
         if any(self._arrives(port, capture) for port in self._flows.get((root, None), ())):
             return False
         found: set[_Element] = set()
@@ -876,6 +928,47 @@ class ElementReads(Declarations):
         dims = {tuple(shape[1]) for shape in shapes.values() if shape is not None}
         return len(nets) == 1 or (
             len(dims) == 1 and not _NAME_RE.search(" ".join(next(iter(dims))))
+        )
+
+    def sees_all(self, root: str, capture: str) -> bool:
+        """Whether the graph shows all that reads the register *root* on its way into the
+        clock *capture* (#752): :meth:`one_bit` without the question which bits these
+        readers take. No net on the way is read where the graph does not follow, by the
+        elements of an instance array, by an expression on a port, as a clock, by a process
+        on several clocks or on another clock that is declared the same."""
+        self._follow_ports()
+        if self._lost:
+            return False
+        self._launch = self._launches(root)
+        seen, frontier = {root}, [root]
+        while frontier:
+            net = frontier.pop()
+            if net in self._hidden or net in self._split or net in self._clocks:
+                return False
+            if any(self._arrives(port, capture) for port in self._flows.get((net, None), ())):
+                return False
+            for proc in self._ix.readers.get(net, ()):
+                if not self._reaches(proc, capture):
+                    continue
+                if proc in self._ix.proc_domain:
+                    if self._ix.proc_domain[proc][0] != capture:
+                        return False  # another clock that is declared the same
+                    continue
+                onward = self._driven(proc)
+                if proc in self._ix.ambiguous or proc in self._ix.expressions:
+                    return False
+                if any(gate is not None for _net, gate in onward):
+                    return False
+                frontier += sorted({held for held, _gate in onward} - seen)
+                seen.update(held for held, _gate in onward)
+        return True
+
+    def _launches(self, root: str) -> frozenset[str]:
+        """The clocks that the net *root* is written on."""
+        return frozenset(
+            self._ix.proc_domain[p][0]
+            for p in self._ix.drivers.get(root, ())
+            if p in self._ix.proc_domain
         )
 
     def is_bit(self, net: str, element: tuple[str, ...]) -> bool:

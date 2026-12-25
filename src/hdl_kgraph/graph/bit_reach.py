@@ -31,12 +31,12 @@ import copy
 from collections import defaultdict
 from collections.abc import Callable, Container, Iterable, Mapping, Sequence
 from itertools import product, takewhile
-from math import prod
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from hdl_kgraph.graph import clocks
 from hdl_kgraph.graph.bits import BitFacts, PortRow, split_bit_id
 from hdl_kgraph.graph.elements import Decl, is_cut
+from hdl_kgraph.graph.layout import Layout, Step, Steps, indexes
 from hdl_kgraph.graph.selects import (
     NetExpr,
     moved_parts,
@@ -52,10 +52,6 @@ from hdl_kgraph.schema import Language, NodeKind
 if TYPE_CHECKING:
     from hdl_kgraph.graph.path_bits import Box, Cell, Path, Spot
 
-#: One step of a select: a member ``(name, 0, 0)`` or an index range ``("", low, high)``.
-Step = tuple[str, int, int]
-#: The longest part of a select whose value is known; ``()`` is the whole net.
-Steps = tuple[Step, ...]
 #: Some bits of a net: ``(net id, steps)``, the id as its reader or writer has it.
 Part = tuple[str, Steps]
 #: ``(alias root, part)``.
@@ -126,6 +122,7 @@ class BitReach(Shapes):
         self._insts: dict[str, dict[str, Any]] = {}
         self._known: dict[tuple[str, str, tuple[tuple[str, int], ...]], Steps] = {}
         self._structs: dict[str, bool] = {}
+        self._layouts: dict[str, Layout | None] = {}
         self._moved: dict[str, list[tuple[NetExpr, NetExpr]]] = {}
         self._start(index, view)
 
@@ -309,14 +306,6 @@ class BitReach(Shapes):
             out.append((ends[0], ends[1]))
         return out or None
 
-    @staticmethod
-    def _indexes(dim: tuple[int, int], low: int, high: int) -> Steps:
-        """The step for the places *low* to *high* of a dimension."""
-        left, right = dim
-        if left >= right:
-            return (("", right + low, right + high),)
-        return (("", right - high, right - low),)
-
     # -- connections -------------------------------------------------------------- #
     def _connections(self, link: str) -> list[_End]:
         """The connections the select link *link* stands for."""
@@ -421,8 +410,8 @@ class BitReach(Shapes):
             size = abs(left - right) + 1
             count, place = count * size, place * size + abs(env[f"#{n}"] - right)
         if high - low + 1 == each * count:
-            return self._indexes(net[0], low + place * each, low + (place + 1) * each - 1)
-        return self._indexes(net[0], low, high) if high - low + 1 == each else ()
+            return indexes(net[0], low + place * each, low + (place + 1) * each - 1)
+        return indexes(net[0], low, high) if high - low + 1 == each else ()
 
     def _through(self, root: str, want: Part, sig: str, to: str, end: _End) -> Steps:
         """The bits of *sig* that a connection to a part of a net takes the bits
@@ -440,8 +429,8 @@ class BitReach(Shapes):
             return whole
         (low, high), (a, b) = cut[0], asked[0]
         if inward:  # bit k of the port is bit k of the part
-            return self._indexes(outer[0], a + low, b + low)
-        return self._indexes(inner[0], max(a, low) - low, min(b, high) - low)
+            return indexes(outer[0], a + low, b + low)
+        return indexes(inner[0], max(a, low) - low, min(b, high) - low)
 
     # -- processes -------------------------------------------------------------- #
     def _parts(self, proc: str) -> dict[str, Any]:
@@ -571,6 +560,14 @@ class BitReach(Shapes):
         held = self._facts.net(clocks.base_id(sig))
         return "" if held is None else held.name
 
+    def _is_loop_variable(self, proc: str, sig: str) -> bool:
+        """Whether *sig* is no net, but the variable of a generate loop around *proc*."""
+        name = clocks.base_id(sig)
+        if not name.startswith("unresolved:") or proc in self._index.expressions:
+            return False
+        facts = self._facts.proc(clocks.base_id(proc))
+        return facts is not None and name.rpartition(".")[2] in facts.loops.get("vars", ())
+
     def _demands(
         self, proc: str, root: str | None, envs: Sequence[dict[str, int] | None] | None = None
     ) -> set[Demand]:
@@ -579,7 +576,7 @@ class BitReach(Shapes):
         parts = self._parts(proc)
         out: set[Demand] = set()
         for held, _conf, sig in self._index.reads.get(proc, ()):
-            if root is not None and held != root:
+            if (root is not None and held != root) or self._is_loop_variable(proc, sig):
                 continue
             name = self._net_name(sig)
             texts = parts.get("r", {}).get(name)
@@ -640,42 +637,28 @@ class BitReach(Shapes):
         return None if found is None else tuple(low for low, _high in found)
 
     # -- copies, bit by bit (#664) ------------------------------------------------ #
-    def _span(self, part: Part) -> tuple[int, int] | None:
-        """The bits *part* of its net, counted from the right over all its dimensions;
-        ``None`` when they are not known or do not lie side by side."""
-        box, sizes = self.box(part), self._sizes(part[0]) or ()
-        if box is None:
+    def _layout(self, sig: str) -> Layout | None:
+        """How the bits of *sig* lie; ``None`` when that is not known."""
+        sizes = self._sizes(sig)
+        if sizes is not None:
+            return Layout(tuple(sizes))
+        net = clocks.base_id(sig)
+        if clocks.bit_label(sig) or self._one_net(net) is None:
             return None
-        low = high = 0
-        for (first, last), (left, right) in zip(box, sizes, strict=True):
-            size = abs(left - right) + 1
-            if high > low and last - first + 1 != size:
-                return None
-            low, high = low * size + first, high * size + last
-        return low, high
+        if net not in self._layouts:
+            self._layouts[net] = self._decls.layout(net)
+        return self._layouts[net]
+
+    def _span(self, part: Part) -> tuple[int, int] | None:
+        """The bits *part* of its net, counted from the right over all its dimensions and
+        members; ``None`` when they are not known or do not lie side by side."""
+        layout = self._layout(part[0])
+        return None if layout is None else layout.span(part[1])
 
     def _parts_in(self, sig: str, low: int, high: int) -> list[Part]:
         """The parts of the net *sig* that are its bits *low* to *high* (:meth:`_span`)."""
-        dims = self._sizes(sig) or []
-
-        def cut(n: int, low: int, high: int) -> list[Steps]:
-            if low == 0 and high + 1 == prod(abs(left - right) + 1 for left, right in dims[n:]):
-                return [()]
-            each = prod(abs(left - right) + 1 for left, right in dims[n + 1 :])
-            first, last = low // each, high // each
-            if first == last:
-                step = self._indexes(dims[n], first, first)
-                return [step + rest for rest in cut(n + 1, low % each, high % each)]
-            out: list[Steps] = []
-            if low % each:
-                out += cut(n, low, (first + 1) * each - 1)
-                first += 1
-            if (high + 1) % each:
-                out += cut(n, last * each, high)
-                last -= 1
-            return out if first > last else [*out, self._indexes(dims[n], first, last)]
-
-        return [(sig, steps) for steps in cut(0, low, high)]
+        layout = self._layout(sig)
+        return [(sig, steps) for steps in (layout.parts(low, high) if layout else [()])]
 
     def _laid_out(
         self, expr: NetExpr, nets: Mapping[str, set[str]], env: Env | None
@@ -700,7 +683,7 @@ class BitReach(Shapes):
                 return None
             if self._is_backwards(sig, part[2], env):
                 return None
-            span = None if any(step[0] for step in steps) else self._span((sig, steps))
+            span = self._span((sig, steps)) if sig else None
             if span is None:
                 return None
             out.append((sig, span[0], span[1] - span[0] + 1))
@@ -708,15 +691,21 @@ class BitReach(Shapes):
 
     def _is_backwards(self, sig: str, select: str, env: Env | None) -> bool:
         """Whether *select* has a range against the direction of its dimension."""
-        for step, (left, right) in zip(
-            split_select(select) or (), self._sizes(sig) or (), strict=False
-        ):
+        layout, done = self._layout(sig), 0
+        for step in split_select(select) or ():
+            if layout is None:
+                return False
+            if step[0] == ".":
+                layout, done = dict(layout.fields or ()).get(step[1:]), 0
+                continue
             first, op, last = range_bounds(step)
-            if op == ":":
+            if op == ":" and done < len(layout.dims):
+                left, right = layout.dims[done]
                 ends = [self._steps(sig, f"[{text}]", env) for text in (first, last)]
                 (_, a, _), (_, b, _) = ends[0][0], ends[1][0]
                 if a != b and (a > b) != (left > right):
                     return True
+            done += 1
         return False
 
     def _moves(self, proc: str) -> list[tuple[NetExpr, NetExpr]]:
@@ -750,9 +739,9 @@ class BitReach(Shapes):
 
     def _copied(self, proc: str, root: str, want: Part) -> set[Demand] | None:
         """The bits that *proc* copies to the bits *want* of the net *root*: ``assign v =
-        {b, a};`` makes ``v[0]`` of ``a`` only. ``None`` when that is not certain, or all
-        are constants: only for a copy or an inversion of parts side by side, both sides
-        as wide."""
+        {b, a};`` makes ``v[0]`` of ``a`` only, and none of the nets if constants stand at
+        all of them. ``None`` when that is not certain: only for a copy or an inversion of
+        parts side by side, both sides as wide."""
         if not self._moves(proc):
             return None
         drives: dict[str, set[str]] = defaultdict(set)
@@ -764,7 +753,8 @@ class BitReach(Shapes):
                 roots[sig] = held
         onto = {sig for sigs in drives.values() for sig in sigs if roots[sig] == root}
         # The bits asked for have the same places in each name of the net.
-        asked = self._span(want) if onto == {want[0]} or self._is_even(root) else None
+        alike = onto == {want[0]} or self._is_even(root) or self._is_one_struct(root)
+        asked = self._span(want) if alike else None
         here = {self._net_name(sig) for sig in onto}
         made = {name for to, _of in self._moves(proc) for name, _select in nets_in(to)}
         if asked is None or not onto or not made.issuperset(here):
@@ -777,6 +767,7 @@ class BitReach(Shapes):
             net = min(onto) if outward else min(set().union(*reads.values()))
             envs = [None] if attrs.get("array") else self._elements(attrs, net) or [None]
         out: set[Demand] = set()
+        constant: set[int] = set()  # the bits asked for that are one (#786)
         for to, of in self._moves(proc):
             if of[0] == "constant" or here.isdisjoint(name for name, _select in nets_in(to)):
                 continue
@@ -792,8 +783,10 @@ class BitReach(Shapes):
                     if sig in onto and a <= b:
                         sources = self._at(right, place + a - first, place + b - first)
                         out.update((roots[part[0]], part) for part in sources)
+                        if not sources:
+                            constant.update(range(a, b + 1))
                     place += width
-        return out or None
+        return out if out or len(constant) == high - low + 1 else None
 
     def _at(self, parts: list[tuple[str, int, int]], low: int, high: int) -> list[Part]:
         """What stands at the places *low* to *high* of *parts* (:meth:`_laid_out`), less
@@ -822,7 +815,7 @@ class BitReach(Shapes):
     def part(self, part: Part, box: Box) -> Part:
         """The bits of *part* at the places *box*."""
         steps = [
-            self._indexes(dim, low, high)[0]
+            indexes(dim, low, high)[0]
             for dim, (low, high) in zip(self._sizes(part[0]) or (), box, strict=True)
         ]
         members = [n for n, step in enumerate(part[1]) if step[0]]
@@ -966,6 +959,53 @@ class BitReach(Shapes):
         ``None`` when it is no such copy."""
         found = [self._copied(proc, root, part) for part in self.demands(reader, root)]
         return None if None in found else {net for held in found for net, _part in held or ()}
+
+    def is_tied(self, proc: str, root: str) -> bool:
+        """Whether every bit of the net *root* that *proc* reads is a constant in a copy or a
+        concatenation (#786): ``w[0]`` behind ``assign w = {s, 1'b1};``, also through ports
+        and further copies."""
+        todo = [(root, part) for part in self.demands(proc, root)]
+        seen = set(todo)
+        tied = bool(todo)
+        while todo and tied:
+            net, want = todo.pop()
+            writers = [w for w in self._writers(net) if self._writes(w, net, want)]
+            tied = bool(writers)
+            for writer in writers:
+                if writer in self._index.proc_domain or writer in self._index.ambiguous:
+                    return False
+                behind = self._before(writer, net, want)
+                if not behind and (
+                    writer in self._index.links or self._copied(writer, net, want) is None
+                ):
+                    return False
+                todo += sorted(behind - seen)
+                seen |= behind
+        return tied
+
+    def is_unplaced_copy(self, proc: str, root: str, reader: str) -> bool:
+        """Whether *proc* only puts nets side by side in the net *root*, and which of them
+        the bits are that *reader* reads is not known (#765)."""
+        made = {name for to, _of in self._moves(proc) for name, _select in nets_in(to)}
+        drives = self._index.drives.get(proc, ())
+        return (
+            bool(made)
+            and any(held == root and self._net_name(sig) in made for held, _conf, sig in drives)
+            and self.copied_from(proc, root, reader) is None
+        )
+
+    def sources_of(self, root: str, parts: Iterable[Part]) -> dict[str, dict[str, set[Part]]]:
+        """What writes the bits *parts* of the net *root*, each with the bits that it makes
+        them of, by net; none of them for a register."""
+        out: dict[str, dict[str, set[Part]]] = {}
+        for writer in self._writers(root):
+            for want in parts:
+                if self._writes(writer, root, want):
+                    behind = out.setdefault(writer, defaultdict(set))
+                    if writer not in self._index.proc_domain:
+                        for net, part in self._before(writer, root, want):
+                            behind[net].add(part)
+        return out
 
     def is_shared_out(self, root: str) -> bool:
         """Whether an instance array has a port of one bit that is a name of the net
@@ -1227,6 +1267,26 @@ class BitReach(Shapes):
                 return True
         return False
 
+    def _envs_onto(self, proc: str, root: str, want: Part) -> list[dict[str, int] | None] | None:
+        """The iterations of *proc* that may write a bit of *want*; ``None`` for all, and
+        for a process in no loop: each net it reads has its own values of parameters."""
+        facts = None if proc in self._index.expressions else self._facts.proc(clocks.base_id(proc))
+        if facts is None or not facts.loops:
+            return None
+        written = self._parts(proc).get("w", {})
+        out: list[dict[str, int] | None] = []
+        for held, _conf, sig in self._index.drives.get(proc, ()):
+            if held == root:
+                texts = written.get(self._net_name(sig), ("",))
+                out += [
+                    env
+                    for env in self._envs(proc, sig)
+                    if any(
+                        self._overlap(root, want, (sig, self._steps(sig, t, env))) for t in texts
+                    )
+                ]
+        return out or None
+
     def _before(self, proc: str, root: str, want: Part) -> set[Demand]:
         """What *proc*, which has no clock, makes the bits *want* of."""
         if proc in self._index.links:
@@ -1238,7 +1298,7 @@ class BitReach(Shapes):
             }
         if (copied := self._copied(proc, root, want)) is not None:
             return copied
-        every = self._demands(proc, None)
+        every = self._demands(proc, None, self._envs_onto(proc, root, want))
         entries = self._parts(proc).get("a")
         if not entries:
             return every
@@ -1248,7 +1308,8 @@ class BitReach(Shapes):
                 onto[self._net_name(sig)].add(sig)
         reads: dict[str, set[tuple[str, str]]] = defaultdict(set)
         for held, _conf, sig in self._index.reads.get(proc, ()):
-            reads[self._net_name(sig)].add((held, sig))
+            if not self._is_loop_variable(proc, sig):
+                reads[self._net_name(sig)].add((held, sig))
         named: set[str] = set()
         out: set[Demand] = set()
         written = False

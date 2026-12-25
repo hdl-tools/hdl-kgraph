@@ -410,7 +410,15 @@ class NetFacts:
 
 
 #: What a process with ``attrs["cut"]`` (#664) says of one compile only.
-_OF_ONE_COMPILE = ("parts", "loop_parts", "net_aliases", "moves", "part_copies", "copies")
+_OF_ONE_COMPILE = (
+    "parts",
+    "loop_parts",
+    "net_aliases",
+    "moves",
+    "part_copies",
+    "copies",
+    "index_loops",
+)
 
 
 def proc_facts_from(language: str | None, attrs: Mapping[str, Any]) -> ProcFacts:
@@ -441,7 +449,7 @@ def proc_facts_from(language: str | None, attrs: Mapping[str, Any]) -> ProcFacts
         shifts=frozenset(str(n) for n in attrs.get("shifts") or ()),
         holds=frozenset((str(reg), str(src)) for reg, src in attrs.get("holds") or ()),
         parts=attrs.get("parts") or {},
-        loops=attrs.get("loops") or {},
+        loops=attrs.get("loops") or attrs.get("index_loops") or {},
         loop_parts=attrs.get("loop_parts") or {},
         initial=bool(attrs.get("decl_init"))
         and not any(data or index for _lhs, _op, data, index in attrs.get("assigns") or ()),
@@ -1138,7 +1146,10 @@ class _Classifier:
         itself, or one reached back through at most *comb* combinational processes
         and *regs* registers of *domain*, with no combinational process behind a
         register. Behind a register (*behind*) only the single-bit requests in
-        *bits* count; in front of one, any synchronized net."""
+        *bits* count; in front of one, any synchronized net. A bit that is a constant is
+        no request, whatever stands beside it (#786)."""
+        if self._bits is not None and self._bits.is_tied(reader, net):
+            return
         if net in qualifiers and (not behind or net in bits) and self._drives_all(by, net, reader):
             self.ask(net, "net")
             found[net] = max(found.get(net, 0.0), qualifiers[net])
@@ -1150,13 +1161,20 @@ class _Classifier:
         parts: list[dict[str, float]] = []
         for drv in drivers:
             part: dict[str, float] = {}
+            # The enable is one of the parts, not a function of all: each has to be one (#765).
+            each = self._bits is not None and self._bits.is_unplaced_copy(drv, net, reader)
             for src, comb_left, regs_left in self._before_enable(
                 net, reader, drv, domain, comb, regs
             ):
                 late = behind or regs_left < regs
+                one: dict[str, float] = {}
                 self._enable_sources(
-                    src, drv, domain, qualifiers, bits, by, late, part, comb_left, regs_left, seen
+                    src, drv, domain, qualifiers, bits, by, late, one, comb_left, regs_left, seen
                 )
+                if each and not one:
+                    part.clear()
+                    break
+                part.update({held: max(conf, part.get(held, 0.0)) for held, conf in one.items()})
             parts.append(part)
         if self._bits is not None and not all(parts):
             return  # *reader* may read the bit of a driver without a request (#685)
@@ -1531,8 +1549,11 @@ class _Classifier:
             return "name"
         return None
 
-    def source(self, sig: str, driver: str) -> tuple[str | None, Unsynchronized | None]:
-        """The net *driver* registers that *sig* is a plain buffered copy of.
+    def source(
+        self, sig: str, driver: str, reader: str | None = None
+    ) -> tuple[str | None, Unsynchronized | None]:
+        """The net *driver* registers that *sig* is a plain buffered copy of, as far
+        as the bits go that *reader* takes (#751).
 
         A crossing reported on a combinational buffer of the launching
         register (``assign stage0_d = d_i``) carries that register's width
@@ -1550,11 +1571,26 @@ class _Classifier:
         found: set[str] = set()
         chain, links_met = True, False
         frontier, seen = {sig}, {sig}
+        bits = self._bits if reader is not None else None
+        wanted: dict[str, set[Any]] = defaultdict(set)
+        judged: dict[str, set[Any]] = {}
+        narrowed = beside = False
+        if bits is not None and reader is not None:
+            wanted[sig] = bits.demands(reader, sig)
         for _ in range(4):
             nxt: set[str] = set()
             chain = chain and len(frontier) == 1
             for net in sorted(frontier):
+                # What drives another bit of a vector is not in front of this one (#751).
+                made = bits.sources_of(net, wanted[net]) if bits and wanted[net] else None
+                judged[net] = set(wanted[net])
                 for proc in self._drivers(net):
+                    if made is not None and proc != driver:
+                        if proc not in made:
+                            narrowed = True
+                            continue
+                        for source, parts in made[proc].items():
+                            wanted[source] |= parts
                     if proc == driver:
                         found.add(net)
                         continue
@@ -1569,6 +1605,8 @@ class _Classifier:
                             if chain and net != sig and not found and not links_met:
                                 self._through = True
                             links_met = True
+                        elif link[0] not in seen and made is not None:
+                            beside = True
                         continue
                     if proc in self._ix.proc_domain or proc in self._ix.ambiguous:
                         # another register drives it too
@@ -1578,9 +1616,18 @@ class _Classifier:
                         return None, Unsynchronized("unknown")
                     if net in shape.logic_lhs or shape.cond:
                         return None, Unsynchronized("logic_before_sync", self._base(proc))
-                    nxt |= shape.copy_srcs.get(net, set()) - seen
+                    copied = shape.copy_srcs.get(net, set()) - seen
+                    if made is not None and not copied <= made[proc].keys():
+                        narrowed = True
+                        copied = copied & made[proc].keys()
+                    nxt |= copied
             seen |= nxt
-            frontier = nxt
+            # A net that a second way asks for more bits of is judged again.
+            frontier = nxt | {net for net in judged if wanted[net] - judged[net]}
+        # The bits beside may make it a synchronizer only if every bit that is taken is
+        # known to come from *driver*: none by a link of another net, none out of the bound.
+        if narrowed and (beside or frontier):
+            return None, Unsynchronized("logic_before_sync" if found else "unknown")
         if len(found) == 1:
             return next(iter(found)), None
         # Several launching nets reach it, or none within the bound.
@@ -1627,7 +1674,7 @@ class _Classifier:
                     via[net] = proc
                 out[net] = max(out.get(net, 0.0), sync.confidence)
         if sync is not None and sync.kind == "gray":
-            src, _why = self.source(sig, driver)
+            src, _why = self.source(sig, driver, proc)
             if src is not None:
                 ptrs = self.gray_src.setdefault((launch, capture), {})
                 ptrs[src] = max(ptrs.get(src, 0.0), sync.confidence)
@@ -1719,7 +1766,7 @@ class _Classifier:
                 wide.append((net, driver))
         self._linked = part_wide
         if part_wide or any(
-            self.gray(net, driver) is None and not self._one_bit(net, capture)
+            self.gray(net, driver) is None and not self._one_bit(net, launch, capture)
             for net, driver in wide
         ):
             return dataclasses.replace(sync, kind="multi_bit_n_flop")
@@ -1824,7 +1871,7 @@ class _Classifier:
         if status == "logic":
             self.unsync = Unsynchronized("logic_in_chain")
             return None
-        src, why = self.source(sig, driver)
+        src, why = self.source(sig, driver, proc)
         if src is None:
             # Combinational logic between the launching register and the
             # synchronizer can glitch: not a clean synchronizer.
@@ -1844,7 +1891,8 @@ class _Classifier:
                 return Synchronizer("n_flop", stages, conf, "structure")
             gray = self.gray(sig, driver)
             if gray is None:
-                kind = "n_flop" if self._one_bit(src, capture) else "multi_bit_n_flop"
+                one = self._one_bit(src, launch, capture)
+                kind = "n_flop" if one else "multi_bit_n_flop"
                 return Synchronizer(kind, stages, conf, "structure")
             evidence, gconf = gray
             return Synchronizer("gray", stages, min(conf, gconf), evidence)
@@ -1868,7 +1916,7 @@ class _Classifier:
         kind = "n_flop"
         if wide and self.gray(sig, driver) is not None:
             kind = "gray"
-        elif wide and not self._one_bit(src, capture):
+        elif wide and not self._one_bit(src, launch, capture):
             kind = "multi_bit_n_flop"
         return Synchronizer(kind, None, min(cconf, SYNC_HINT_CAP), hint)
 
@@ -1885,12 +1933,21 @@ class _Classifier:
             register, launch, capture
         )
 
-    def _one_bit(self, register: str, capture: str) -> bool:
+    def _one_bit(self, register: str, launch: str, capture: str) -> bool:
         """Whether all of the wide *register* that crosses into *capture* is
-        one constant element of one bit (#548). Not through a select link: a
-        port's own bits may be any of the bus's."""
+        one constant element of one bit (#548), or one bit through copies, part
+        selects and ports with known bounds (#752)."""
         self._readers(register)
-        if self._elements is None or self._linked:
+        if self._elements is None:
+            return False
+        if (
+            self._buses is not None
+            and self._buses.one_bit(register, launch, capture)
+            and self._elements.sees_all(register, capture)
+        ):
+            return True
+        # Not through a select link: a port's own bits may be any of the bus's.
+        if self._linked:
             return False
         return self._elements.one_bit(register, capture, self._element)
 

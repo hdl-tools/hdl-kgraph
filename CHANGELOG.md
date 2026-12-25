@@ -76,6 +76,18 @@ the major version, and schema changes ship with a migration.
   of `K`, so a bit of another clock that no instance reads was a crossing. The select now stands for
   the bits of all known values. The rows of a module still stand for all its instances. No schema or
   IR version change.
+- **An enable that is one part of a concatenation is judged by that part, also beside a `struct`
+  (#765).** With `assign w = {s, y.a, y.b};`, a synchronized request `s` and an enable `w[1]`, the
+  crossing that `w[1]` guards was a `handshake`, although `w[1]` is `y.a`. It is
+  `UNSYNCHRONIZED(no_synchronizer)` now, as with one `assign` per bit. The members of a `typedef
+  struct` are followed through copies and concatenations for that, which also removes the false
+  crossings of these forms. Behind a copy whose bits are not known (a `union`, a `struct` without a
+  `typedef`), every net in it has to be a synchronized request; that can be a false alarm. No schema
+  or IR version change.
+- **An enable that is a constant bit of a concatenation is no handshake (#786).** With `assign w =
+  {s, 1'b1};` and a synchronized request `s`, the crossing that `if (w[0])` lets through was a
+  `handshake`. It is `UNSYNCHRONIZED(no_synchronizer)` now, as with `assign w[0] = 1'b1;`. No
+  schema or IR version change.
 - **An unsafe crossing behind a copied vector no longer passes as synchronized (#664).** With
   `assign w = v;` (or `~v`, `{v[1], v[0]}`, a module between them), all bits of `w` counted as
   one. New rows appear, as `UNSYNCHRONIZED(no_synchronizer)`:
@@ -84,8 +96,8 @@ the major version, and schema changes ship with a migration.
   - `if (w[1]) q <= data;` with the synchronizer on `v[0]`: the enable was a `handshake`,
     although `w[1]` has nothing to do with the request.
 
-  Behind an assignment that is not followed bit by bit (a whole
-  `struct`, a cast), the enable is a `handshake` only if every bit of the
+  Behind an assignment that is not followed bit by bit (a `union`,
+  a cast), the enable is a `handshake` only if every bit of the
   synchronized net that the assignment reads has a synchronizer. That can be a false alarm.
 - **A crossing follows a copied vector bit by bit (#664). Fewer false alarms.** Behind `assign
   v = {b, a};`, `assign w = v;`, `assign {y, x} = v;`, `assign v[1:0] = ~x[1:0];`, or the same in a
@@ -93,6 +105,9 @@ the major version, and schema changes ship with a migration.
   in the crossings, the resets and the waivers of an SDC file (`waived_launchers`). It needs a
   plain copy, `~` or a concatenation, with the same, known width on both sides; all else keeps
   every source. The members of a `typedef struct` behind a port are told apart as well.
+  A process on one clock in a generate loop (`v[g] <= d[g];`) writes and reads the bits of its
+  iterations only. So a `set_false_path` on exactly these bits waives its crossing, which stayed
+  listed.
   `byte`, `shortint` and `longint` have their own widths; they counted as 32 bits. Where an
   `` `ifdef `` changes a part of the expression, the range or the parameter that says which bits
   (`` {a, `ifdef X b, `endif c} ``), every source stays, too. So it does for an instance whose unit
@@ -107,6 +122,17 @@ the major version, and schema changes ship with a migration.
   `i` before its process reads it, so it is read like the `i` of `for (int i = 0; ...)`. `i` stays
   listed where a process may read what another left in it, now with `i++`, too, which was no write
   of `i`. No schema or IR version change.
+
+- **A synchronizer on one bit of a vector is judged by what makes that bit (#751). Fewer false
+  alarms.** `sy u (cb, w[0], q);` was `logic_before_sync` when a flop of another clock or logic
+  makes `w[1]`, or with one `assign` per bit in front of it. Now it is `n_flop`. Logic in front of
+  `w[0]` itself still counts. No schema or IR version change.
+
+- **One bit that crosses through a part select is no bus (#752). Fewer false alarms.** `assign t =
+  w[1:1];` in front of two flops, and `rx u (cb, w[2:1], r);` where `rx` synchronizes `v[0]` only,
+  were `multi_bit_n_flop`, and so was another read of the same bit. Now they are `n_flop`. Two
+  bits that cross are still a bus, and so is a net on the way that something not known may read:
+  a black box, a hierarchical name, an instance array, an expression on a port. No schema or IR version change.
 
 - **`` `ifdef `` branches inside a statement are followed (#737). Crossings that were hidden come
   back.** The build without defines dropped a skipped branch that is only a part of an expression, a
