@@ -447,8 +447,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   clock, nor one that the assignments rule out, nor one that writes only bits
   of the net that the reader does not take: with `assign w[0] = a0; assign
   w[1] = a1;`, a false path from `a1_reg` waives the crossing into a reader of
-  `w[1]` (#722). An assignment of the whole vector (`assign w = {a1, a0};`) is
-  not split into its bits: there `a0` stays listed. Before #517 the named
+  `w[1]` (#722), and so does it with `assign w = {a1, a0};` (#664). Before #517 the named
   register decided for all of them. `rdc_crossings` has always kept the
   launchers apart.
   When the graph cannot tell whether a crossing matches (its capturing
@@ -2171,11 +2170,27 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     that the graph does not record: a black box. A constant
     (`assign v[1] = 1'b0;`) looks the same and keeps them, too. A value in the
     declaration (`logic [1:0] v = 0;`) or in an `initial` block is no writer.
-  - Not told apart yet (#664): VHDL, `assign v = {b, a};`, `assign v = x;` and `assign v[1:0] =
-    x[1:0];` (each target bit takes all of the source), a concatenation on a port, an `assign`
-    or a process on one clock in a generate loop (`assign v[g] = x[g];`), the members of a
-    `struct` behind a port, and two `` `ifdef `` branches that connect two bits of one net to
-    a port. Their false rows stay.
+  - **A copy is followed bit by bit (#664)**: `assign v = {b, a};`, `assign {y, x} = v;`,
+    `assign v = x;`, `assign v[1:0] = ~x[2:1];`, the same in a generate loop (`assign v[g] =
+    x[g];`), and `always_comb v = ~x;`. The places count from the right end, whatever the
+    ranges (`[0:3]`, `[7:4]`). It takes nets, parts with constant bounds, constants with a size,
+    `~` and concatenations of these, and both sides must have the same, known width. Else each
+    bit of the target takes all of the source, as before: an operator, `!`, a cast, a
+    replication, `{<<{x}}`, a sign or zero extension, an unknown width, a range against the
+    direction of its net, a run-time index, or a target that the same statement or block also
+    writes in another way.
+  - The verdict on a synchronizer follows the same bits. With `assign w = v;`, a flop that
+    reads `w[1]` is no second stage of a synchronizer that ends in `v[0]`: the crossing is
+    `no_synchronizer`, not `n_flop`. An enable `w[1]` is no `handshake` through that
+    synchronizer either. Behind an assignment that is not followed bit by bit, the enable counts
+    as a `handshake` only if every bit that the assignment reads of the synchronized net has a
+    synchronizer; the other nets it reads are not looked at, as with `en = ack & valid;`.
+  - The members of a `typedef struct` are told apart behind a port, too, when both sides have
+    this one type. Those of a `union` are not.
+  - Not told apart yet (#664): VHDL, a concatenation on a port, a copy of a `struct` as a whole
+    (`assign t = s;`), `always_comb v = {b, a};`, a process on one clock in a generate loop, a
+    port range with a parameter on its right side (`[W:1]`), and two `` `ifdef `` branches that
+    connect two bits of one net to a port. Their false rows stay.
 - <a id="port-expressions"></a>**An expression on a port is followed like an `assign` in front of the
   instance (#520).** `sync u (.d(~a_q), ...);` lists what `assign t = ~a_q;`
   and `.d(t)` list, with the same verdict: logic (`&`, `?:`, a cast, a

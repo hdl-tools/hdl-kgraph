@@ -24,6 +24,27 @@ the major version, and schema changes ship with a migration.
   of `K`, so a bit of another clock that no instance reads was a crossing. The select now stands for
   the bits of all known values. The rows of a module still stand for all its instances. No schema or
   IR version change.
+- **An unsafe crossing behind a copied vector no longer passes as synchronized (#664).** With
+  `assign w = v;` (or `~v`, `{v[1], v[0]}`, a module between them), all bits of `w` counted as
+  one. New rows appear, as `UNSYNCHRONIZED(no_synchronizer)`:
+  - `always_ff @(posedge cb) v[0] <= a;` and `q <= w[1];`: the flop on the other bit was the
+    second stage (`n_flop`), although `v[0]` has none.
+  - `if (w[1]) q <= data;` with the synchronizer on `v[0]`: the enable was a `handshake`,
+    although `w[1]` has nothing to do with the request.
+
+  Behind an assignment that is not followed bit by bit (`always_comb
+  w = {v[1], v[0]};`, a whole `struct`, a concatenation on a port), the enable is a `handshake` only if every bit of the
+  synchronized net that the assignment reads has a synchronizer. That can be a false alarm.
+- **A crossing follows a copied vector bit by bit (#664). Fewer false alarms.** Behind `assign
+  v = {b, a};`, `assign w = v;`, `assign {y, x} = v;`, `assign v[1:0] = ~x[1:0];`, or the same in a
+  generate loop, each bit took the clocks of the whole source. Now `v[0]` is `a` only,
+  in the crossings, the resets and the waivers of an SDC file (`waived_launchers`). It needs a
+  plain copy, `~` or a concatenation, with the same, known width on both sides; all else keeps
+  every source. The members of a `typedef struct` behind a port are told apart as well.
+  `byte`, `shortint` and `longint` have their own widths; they counted as 32 bits. Not yet: concatenations on a port, VHDL and
+  `always_comb v = {b, a};`.
+  See [analyses](docs/usage/analyses.md#vector-bits). No schema or IR version change.
+
 - **A loop variable that several processes share is no crossing (#750). Fewer false alarms.** With
   `integer i;` in the module and `for (i = 0; ...; i = i + 1)` in processes on two clocks, `i` was
   listed from each clock to the other, and a synchronizer in such a loop read as logic. A loop sets

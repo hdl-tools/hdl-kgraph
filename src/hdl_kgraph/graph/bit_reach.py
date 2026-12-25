@@ -13,6 +13,10 @@ known bounds. All else means the whole net: a run-time index,
 a loop or local variable, a member of a union, what stands behind a range, and two
 names of one net whose dimensions are not known to be equal.
 
+A copy (``assign v = {b, ~a[1:0]};``) is followed bit by bit (#664) if both sides have the
+same, known width and it only puts parts side by side; with any other assignment, each bit
+of the target takes all of the source.
+
 Nothing is decided, and the row stays, unless every path ends at a register or at an
 input of a top module. A bit without a writer may have one that the graph does not
 record (a hierarchical name, a task of another file), and a constant looks the same.
@@ -25,14 +29,22 @@ from __future__ import annotations
 
 import copy
 from collections import defaultdict
-from collections.abc import Callable, Container, Iterable, Sequence
+from collections.abc import Callable, Container, Iterable, Mapping, Sequence
 from itertools import product
+from math import prod
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from hdl_kgraph.graph import clocks
 from hdl_kgraph.graph.bits import BitFacts, PortRow, split_bit_id
 from hdl_kgraph.graph.elements import Decl
-from hdl_kgraph.graph.selects import range_bounds, read_net_expr, split_select
+from hdl_kgraph.graph.selects import (
+    NetExpr,
+    moved_parts,
+    nets_in,
+    range_bounds,
+    read_net_expr,
+    split_select,
+)
 from hdl_kgraph.graph.shapes import MAX_ITERATIONS, WORD_RE, Env, Shapes
 from hdl_kgraph.graph.synchronizers import Facts
 from hdl_kgraph.schema import Language, NodeKind
@@ -104,6 +116,7 @@ class BitReach(Shapes):
         self._insts: dict[str, dict[str, Any]] = {}
         self._known: dict[tuple[str, str, tuple[tuple[str, int], ...]], Steps] = {}
         self._structs: dict[str, bool] = {}
+        self._moved: dict[str, list[tuple[NetExpr, NetExpr]]] = {}
         self._start(index, view)
 
     def again(self, index: clocks.CdcIndex, view: clocks.AliasView) -> BitReach:
@@ -124,6 +137,7 @@ class BitReach(Shapes):
         self._loops: dict[str, list[dict[str, int]] | None] = {}
         self._choices: dict[tuple[str, str], list[dict[str, int]]] = {}
         self._even: dict[str, bool] = {}
+        self._alike: dict[str, bool] = {}
         self._drivers: dict[str, list[str]] = {}
         self._written: dict[Demand, bool] = {}
         self._inputs: dict[str, bool] = {}
@@ -224,15 +238,23 @@ class BitReach(Shapes):
             if not found and len(words) == 1:
                 kinds = self._decls.lookup(words[0].rpartition("::")[2])
                 found = len(kinds) == 1 and kinds[0].attrs.get("fields") == "struct"
-            self._structs[net] = found
+            self._structs[net] = found or self._decls.struct(net) is not None
         return self._structs[net]
+
+    def _is_one_struct(self, root: str) -> bool:
+        """Whether every name of the net is of one and the same ``typedef`` struct, so
+        that a member has the same bits in each."""
+        if root not in self._alike:
+            kinds = {self._decls.struct(clocks.base_id(net)) for net in self._names_of(root)}
+            self._alike[root] = len(kinds) == 1 and None not in kinds
+        return self._alike[root]
 
     def _overlap(self, root: str, one: Part, other: Part) -> bool:
         """Whether two parts of the net *root* may have a bit in common."""
         (net, steps), (net2, steps2) = one, other
         if not steps or not steps2:
             return True
-        if net != net2:
+        if net != net2 and not self._is_one_struct(root):
             if not self._is_even(root):
                 return True
             here, there = self._offsets(net, steps), self._offsets(net2, steps2)
@@ -530,6 +552,161 @@ class BitReach(Shapes):
         found = self._offsets(sig, tuple(("", index, index) for index in bit))
         return None if found is None else tuple(low for low, _high in found)
 
+    # -- copies, bit by bit (#664) ------------------------------------------------ #
+    def _span(self, part: Part) -> tuple[int, int] | None:
+        """The bits *part* of its net, counted from the right over all its dimensions;
+        ``None`` when they are not known or do not lie side by side."""
+        box, sizes = self.box(part), self._sizes(part[0]) or ()
+        if box is None:
+            return None
+        low = high = 0
+        for (first, last), (left, right) in zip(box, sizes, strict=True):
+            size = abs(left - right) + 1
+            if high > low and last - first + 1 != size:
+                return None
+            low, high = low * size + first, high * size + last
+        return low, high
+
+    def _parts_in(self, sig: str, low: int, high: int) -> list[Part]:
+        """The parts of the net *sig* that are its bits *low* to *high* (:meth:`_span`)."""
+        dims = self._sizes(sig) or []
+
+        def cut(n: int, low: int, high: int) -> list[Steps]:
+            if low == 0 and high + 1 == prod(abs(left - right) + 1 for left, right in dims[n:]):
+                return [()]
+            each = prod(abs(left - right) + 1 for left, right in dims[n + 1 :])
+            first, last = low // each, high // each
+            if first == last:
+                step = self._indexes(dims[n], first, first)
+                return [step + rest for rest in cut(n + 1, low % each, high % each)]
+            out: list[Steps] = []
+            if low % each:
+                out += cut(n, low, (first + 1) * each - 1)
+                first += 1
+            if (high + 1) % each:
+                out += cut(n, last * each, high)
+                last -= 1
+            return out if first > last else [*out, self._indexes(dims[n], first, last)]
+
+        return [(sig, steps) for steps in cut(0, low, high)]
+
+    def _laid_out(
+        self, expr: NetExpr, nets: Mapping[str, set[str]], env: Env | None
+    ) -> list[tuple[str, int, int]] | None:
+        """The nets that make up *expr*, the rightmost first, each with the lowest of its
+        bits and their number; a constant has no net. ``None`` when it does more than put
+        nets side by side, or a width is not known."""
+        out: list[tuple[str, int, int]] = []
+        for part in reversed(moved_parts(expr) or ()):
+            if part[0] == "constant":
+                if not part[1]:
+                    return None
+                out.append(("", 0, part[1]))
+                continue
+            sigs = nets.get(part[1], set())
+            sig = next(iter(sigs), "")
+            steps = self._steps(sig, part[2], env) if sig else ()
+            if len(sigs) != 1 or len(steps) != len(split_select(part[2]) or ()):
+                return None
+            if self._is_backwards(sig, part[2], env):
+                return None
+            span = None if any(step[0] for step in steps) else self._span((sig, steps))
+            if span is None:
+                return None
+            out.append((sig, span[0], span[1] - span[0] + 1))
+        return out or None
+
+    def _is_backwards(self, sig: str, select: str, env: Env | None) -> bool:
+        """Whether *select* has a range against the direction of its dimension."""
+        for step, (left, right) in zip(
+            split_select(select) or (), self._sizes(sig) or (), strict=False
+        ):
+            first, op, last = range_bounds(step)
+            if op == ":":
+                ends = [self._steps(sig, f"[{text}]", env) for text in (first, last)]
+                (_, a, _), (_, b, _) = ends[0][0], ends[1][0]
+                if a != b and (a > b) != (left > right):
+                    return True
+        return False
+
+    def _moves(self, proc: str) -> list[tuple[NetExpr, NetExpr]]:
+        """What *proc* copies, inverted or not: ``(target, source)``, without a target
+        that it also makes in another way."""
+        proc = clocks.base_id(proc)
+        if proc not in self._moved:
+            facts = self._facts.proc(proc)
+            out: list[tuple[NetExpr, NetExpr]] = []
+            # The names each target is made of; ``!v`` is one bit made of all of ``v``.
+            made: dict[str, set[str]] = defaultdict(set)
+            other: set[str] = set()
+            if facts is not None:
+                for lhs, op, data, _index in facts.assigns or ():
+                    made[lhs].update(data)
+                    if op not in ("copy", "invert"):
+                        other.add(lhs)
+                for to, of in {*facts.copies, *(move[:2] for move in facts.moves)}:
+                    out.append((read_net_expr(to), read_net_expr(of)))
+            for target, source in out:
+                for name, _select in nets_in(target):
+                    made[name] -= {held for held, _select in nets_in(source)}
+            other.update(name for name, left in made.items() if left)
+            self._moved[proc] = [
+                (target, source)
+                for target, source in out
+                if made and other.isdisjoint(name for name, _select in nets_in(target))
+            ]
+        return self._moved[proc]
+
+    def _copied(self, proc: str, root: str, want: Part) -> set[Demand] | None:
+        """The bits that *proc* copies to the bits *want* of the net *root*: ``assign v =
+        {b, a};`` makes ``v[0]`` of ``a`` only. ``None`` when that is not certain, or all
+        are constants: only for a copy or an inversion of parts side by side, both sides
+        as wide."""
+        if not self._moves(proc):
+            return None
+        drives: dict[str, set[str]] = defaultdict(set)
+        reads: dict[str, set[str]] = defaultdict(set)
+        roots: dict[str, str] = {}
+        for ends, nets in ((self._index.drives, drives), (self._index.reads, reads)):
+            for held, _conf, sig in ends.get(proc, ()):
+                nets[self._net_name(sig)].add(sig)
+                roots[sig] = held
+        onto = {sig for sigs in drives.values() for sig in sigs if roots[sig] == root}
+        # The bits asked for have the same places in each name of the net.
+        asked = self._span(want) if onto == {want[0]} or self._is_even(root) else None
+        made = {name for to, _of in self._moves(proc) for name, _select in nets_in(to)}
+        if asked is None or not onto or not made.issuperset(map(self._net_name, onto)):
+            return None
+        low, high = asked
+        out: set[Demand] = set()
+        for to, of in self._moves(proc):
+            for env in self._envs(proc, min(onto)):
+                left, right = self._laid_out(to, drives, env), self._laid_out(of, reads, env)
+                if left is None or right is None:
+                    return None
+                if sum(part[2] for part in left) != sum(part[2] for part in right):
+                    return None
+                place = 0
+                for sig, first, width in left:
+                    a, b = max(low, first), min(high, first + width - 1)
+                    if sig in onto and a <= b:
+                        sources = self._at(right, place + a - first, place + b - first)
+                        out.update((roots[part[0]], part) for part in sources)
+                    place += width
+        return out or None
+
+    def _at(self, parts: list[tuple[str, int, int]], low: int, high: int) -> list[Part]:
+        """What stands at the places *low* to *high* of *parts* (:meth:`_laid_out`), less
+        the constants."""
+        out: list[Part] = []
+        place = 0
+        for sig, first, width in parts:
+            a, b = max(low, place), min(high, place + width - 1)
+            if sig and a <= b:
+                out += self._parts_in(sig, first + a - place, first + b - place)
+            place += width
+        return out
+
     # -- the ways between two registers (#692) ---------------------------------- #
     def box(self, part: Part) -> Box | None:
         """The places of the bits *part*, from the right end of each dimension of its
@@ -652,9 +829,9 @@ class BitReach(Shapes):
         return self._found[demand, data]
 
     # -- the bits that a register hands on (#570) ------------------------------- #
-    def launched(self, proc: str, root: str, launch: str) -> frozenset[Launched]:
-        """The registers of the clock *launch* that the bits of the net *root* are made of
-        which *proc* reads."""
+    def launched(self, proc: str, root: str, launch: str = "") -> frozenset[Launched]:
+        """The registers of the clock *launch*, or of any, that the bits of the net *root*
+        are made of which *proc* reads."""
         key = proc, root, launch
         if key not in self._launched:
             found: set[Launched] = set()
@@ -667,39 +844,28 @@ class BitReach(Shapes):
                         continue
                     held = self._index.proc_domain.get(writer)
                     if held is not None:
-                        if held[0] == launch:
+                        if launch in ("", held[0]):
                             element, own = self._one_element(link, want) if link else ("", False)
                             found.add(Launched(net, writer, want, element, own))
                     elif writer not in self._index.ambiguous:
                         by = writer if writer in self._index.links else ""
-                        behind = self._copied(writer, net, want) or self._before(writer, net, want)
+                        behind = self._before(writer, net, want)
                         before = {(*each, by) for each in behind} - seen
                         seen |= before
                         todo += sorted(before)
             self._launched[key] = frozenset(found)
         return self._launched[key]
 
-    def _copied(self, proc: str, root: str, want: Part) -> set[Demand]:
-        """The bits that *proc* copies to the bits *want* of the net *root*, when it only
-        copies (or inverts) all of another net of the same size to it (``assign w = q;``)."""
-        facts, sizes = self._facts.proc(clocks.base_id(proc)), self._sizes(want[0])
-        place = self._offsets(*want) if want[1] else None
-        onto = {sig for held, _conf, sig in self._index.drives.get(proc, ()) if held == root}
-        if facts is None or not sizes or not place or len(place) != len(sizes):
-            return set()
-        if onto != {want[0]} and not self._is_even(root):
-            return set()
-        names = {self._net_name(sig) for sig in onto}
-        sources = {source for net, source, _inverted in facts.moves if net in names}
-        out: set[Demand] = set()
-        for held, _conf, sig in self._index.reads.get(proc, ()):
-            if self._net_name(sig) in sources:
-                dims = self._sizes(sig) or []
-                if [abs(a - b) for a, b in dims] != [abs(a - b) for a, b in sizes]:
-                    return set()
-                steps = [self._indexes(dim, *at)[0] for dim, at in zip(dims, place, strict=True)]
-                out.add((held, (sig, tuple(steps))))
-        return out if len(sources) == 1 else set()
+    def takes(self, reader: str, root: str, register: str, clock: str) -> bool:
+        """Whether *reader* reads a bit of the net *root* that is made of one that the
+        *register* of *clock* writes."""
+        return any(bits.writer == register for bits in self.launched(reader, root, clock))
+
+    def copied_from(self, proc: str, root: str, reader: str) -> set[str] | None:
+        """The nets of which *proc* copies the bits of the net *root* that *reader* reads;
+        ``None`` when it is no such copy."""
+        found = [self._copied(proc, root, part) for part in self.demands(reader, root)]
+        return None if None in found else {net for held in found for net, _part in held or ()}
 
     def is_shared_out(self, root: str) -> bool:
         """Whether an instance array has a port of one bit that is a name of the net
@@ -970,6 +1136,8 @@ class BitReach(Shapes):
                 (held, (sig, self._through(root, want, sig, to, end)))
                 for end in self._connections(proc)
             }
+        if (copied := self._copied(proc, root, want)) is not None:
+            return copied
         every = self._demands(proc, None)
         entries = self._parts(proc).get("a")
         if not entries:
