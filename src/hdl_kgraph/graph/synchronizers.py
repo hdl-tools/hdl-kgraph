@@ -1839,12 +1839,15 @@ def refine_crossings(
 
     *bits* does the same for the bits of the net that the reader names (#632),
     first: no register of the launch domain writes one of them, or another one does.
+    A reader that takes only bits of the net that are clocks reads no data (#688).
     """
     classifier = _Classifier(index, facts, base_id)
     cones: dict[str, dict[str, dict[str, int]] | None] = {}
     out: list[tuple[str, str, str, str, str, float]] = []
     for sig, driver, root, proc, reader_root, conf in crossings:
-        held = None if bits is None else bits.reached(proc, sig)
+        if sig in index.clock_parts and (bits is None or not bits.reads_data(proc, sig)):
+            continue
+        held = None if bits is None else bits.reached(proc, sig, data=True)
         if held is not None:
             if root not in held:
                 continue

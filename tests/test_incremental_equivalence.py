@@ -13752,6 +13752,12 @@ _HIDDEN_CASES = {
         "cdc_synchronizer_bits/top.sv", None, "if (en[1])", "if (en[0])",
         {"n_flop", "logic_in_chain", "no_synchronizer"}, {"n_flop", "logic_in_chain", "handshake"},
     ),
+    # #688: a bit of a clock register read as data, the clock bit and another one.
+    "clock_register_bit": (
+        "cdc_clock_register_bit/top.sv", ("sub u(.v(h), .d(d), .q(y));", ""),
+        "always_ff @(posedge g[1]) z <= g[2];", "always_ff @(posedge g[e]) z <= g[2];",
+        {"no_synchronizer"}, set(),
+    ),
     # #658: a buffer on a clock and on data, which has no plain net on a port.
     "shared_clock_buffer": (
         "cdc_shared_clock_buffer/top.sv", None, ".i(a_q & e)", ".i(d & e)",

@@ -4116,6 +4116,10 @@ Per task, median of 4 repetitions:
   instead of 6.7 s. One cell used 2000 times takes 1.4 s instead of 0.4 s, 4000 times 3 to 4 s
   instead of 0.6 s.
 
+  **The clock bits of a register (#688).** Base 5cdb34c (with #685): the clock summary and all
+  rows are byte-identical in the four runs. No clock pin of the design is on a bit of a vector.
+  There is no further pass: the bits that are clocks are known since #661.
+
   **Synchronizers on the bits of a vector (#685).** Base 19ef35b (with #657): the clock summary
   and all rows are byte-identical in the four runs. Twelve summaries each, in turns on a busy
   machine: 11.7 s instead of 11.1 s on average, 9.8 s at best for both. There is no further pass.
