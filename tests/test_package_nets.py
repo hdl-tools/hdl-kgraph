@@ -78,7 +78,7 @@ def _crossings(root: Path, text: str) -> list[tuple[str, str]]:
             _PK + _top(_WRITER + "always_ff @(posedge cb) begin n <= pk::w; r <= n; end\n"),
             [("w", _MANY)],
         ),
-        (_PK + _top(_WRITER + _TWO % "pk::w[pk::K]"), [("w", _MANY)]),
+        (_PK + _top(_WRITER + _TWO % "pk::w[pk::K]"), [("w", "n_flop")]),
         (_PK + _top(_WRITER + _TWO % "pk::w[2]"), [("w", "n_flop")]),
         (_PK + _top(_WRITER + _ONE % "b[pk::w[2:0]]"), [("w", "logic_in_chain")]),
         (_PK + _top(_WRITER + _ONE % "pk::v ? d : q"), [("v", "logic_in_chain")]),
@@ -319,8 +319,8 @@ def test_a_chain_from_one_name_to_the_other(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("index", "verdict"),
     [
-        # Constants, or not in the build: which bit crosses is not known.
-        ("pk::K", _MANY),
+        ("pk::K", "n_flop"),  # a constant (#587)
+        # Not in the build: which bit crosses is not known.
         ("gone::i", _MANY),
         ("cl::i", _MANY),
         ("pk::w[1:0]", "logic_before_sync"),

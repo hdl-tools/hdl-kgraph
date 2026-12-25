@@ -116,14 +116,13 @@ def _one(verdict: str, launcher: str = "top.always") -> list[tuple[str, str, str
         ("~v[1]", "no_synchronizer", "n_flop/2"),
         ("v[i]", "logic_before_sync", "logic_before_sync"),
         ("^v", "logic_before_sync", "logic_before_sync"),
-        # A constant of a package: wiring, of a bit that is not known.
-        ("v[sel_pkg::BIT]", "no_synchronizer", "multi_bit_n_flop/2"),
-        ("v[ sel_pkg::BIT ]", "no_synchronizer", "multi_bit_n_flop/2"),
-        ("v[sel_pkg::BIT+0]", "no_synchronizer", "multi_bit_n_flop/2"),
-        ("v[(sel_pkg::BIT)]", "no_synchronizer", "multi_bit_n_flop/2"),
-        ("v[sel_pkg::BIT:sel_pkg::BIT]", "no_synchronizer", "multi_bit_n_flop/2"),
-        ("{v[sel_pkg::BIT]}", "no_synchronizer", "multi_bit_n_flop/2"),
-        ("~v[sel_pkg::BIT]", "no_synchronizer", "multi_bit_n_flop/2"),
+        # A constant of a package: wiring, of one bit (#587).
+        ("v[sel_pkg::BIT]", "no_synchronizer", "n_flop/2"),
+        ("v[ sel_pkg::BIT ]", "no_synchronizer", "n_flop/2"),
+        ("v[sel_pkg::BIT+0]", "no_synchronizer", "n_flop/2"),
+        ("v[(sel_pkg::BIT)]", "no_synchronizer", "n_flop/2"),
+        ("{v[sel_pkg::BIT]}", "no_synchronizer", "n_flop/2"),
+        ("~v[sel_pkg::BIT]", "no_synchronizer", "n_flop/2"),
         ("sel_pkg::BIT ? a_q : en", "logic_before_sync", "logic_before_sync"),
         # Members of a packed struct register.
         ("s.a", "no_synchronizer", "multi_bit_n_flop/2"),
@@ -215,22 +214,39 @@ def test_an_output_expression_drives_what_it_names(
     assert _rows(payload) == _one(expected, "src.always")
 
 
+@pytest.mark.parametrize("index", ["1:1", "sel_pkg::BIT:sel_pkg::BIT"])
+def test_a_range_of_one_bit_on_a_port(tmp_path: Path, fixtures_dir: Path, index: str) -> None:
+    """One bit. An `assign` in front of it stays wide."""
+    body = "sync u (.cb(cb), .d(v[{0}]), .q(q));|assign t = v[{0}]; sync u (.cb(cb), .d(t), .q(q));"
+    port, control = (
+        _built(fixtures_dir, tmp_path / name, text.format(index))
+        for name, text in zip("ab", body.split("|"), strict=True)
+    )
+    assert _rows(port) == _one("n_flop/2")
+    assert _rows(control) == _one("multi_bit_n_flop/2")
+
+
+@pytest.mark.parametrize("bit", ["1", "sel_pkg::BIT"])
 @pytest.mark.parametrize(
-    ("cell", "verdict"), [("cap", "no_synchronizer"), ("sync", "multi_bit_n_flop/2")]
+    ("cell", "verdict", "in_front"),
+    [
+        ("cap", "no_synchronizer", "no_synchronizer"),
+        ("sync", "n_flop/2", "multi_bit_n_flop/2"),  # stays wide behind an `assign` to a part
+    ],
 )
 def test_an_output_selected_by_a_package_constant(
-    tmp_path: Path, fixtures_dir: Path, cell: str, verdict: str
+    tmp_path: Path, fixtures_dir: Path, cell: str, verdict: str, in_front: str, bit: str
 ) -> None:
     pre = "logic [3:0] w2; logic [1:0] t2; "
-    read = f" {cell} u (.cb(cb), .d(w2[sel_pkg::BIT]), .q(q));"
+    read = f" {cell} u (.cb(cb), .d(w2[{bit}]), .q(q));"
     one = "src s2 (.ca(ca), .d(d), .q(%s));"
-    found = _built(fixtures_dir, tmp_path / "a", f"{pre}{one % 'w2[sel_pkg::BIT+:2]'}{read}")
+    found = _built(fixtures_dir, tmp_path / "a", f"{pre}{one % f'w2[{bit}+:2]'}{read}")
     control = _built(
         fixtures_dir,
         tmp_path / "b",
-        f"{pre}{one % 't2'} assign w2[sel_pkg::BIT+:2] = t2;{read}",
+        f"{pre}{one % 't2'} assign w2[{bit}+:2] = t2;{read}",
     )
-    assert _rows(control) == _one(verdict, "src.always")
+    assert _rows(control) == _one(in_front, "src.always")
     assert _rows(found) == _one(verdict, "src.always")
 
 

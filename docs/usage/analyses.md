@@ -1592,6 +1592,16 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   reader.
   A select on a port (`.d(q[1])`) reads the bit that it names.
 
+  <a id="cdc-shared-constants"></a>**An index from a package (#587).** `K` in `q[K]` may be a
+  parameter, a localparam or an enum member of the module, of a package that it imports (`pk::*` or
+  `pk::K`, in the module, its header or the file, or handed on by an `export`) or of `$unit`: what
+  the file declares outside its units, with its headers. `q[pk::K]`, `q[$unit::K]`, `K - 1`, a
+  localparam with the value `K` and a parameter with the value `pk::K` are known, too, and so are
+  loop bounds, ranges and selects on ports with such names. A net of the module is what it says,
+  whatever a package has under the name. `K` stays a run-time index when no package of the build
+  has it, when the build lacks a package that may have it, or when two imported packages do. A constant that two
+  `` `ifdef `` branches declare has no known value, so its crossing is wide.
+
   <a id="cdc-bit-synchronizers"></a>**A bus through one synchronizer per bit (#570).** In
   `for (genvar g = 0; g < 4; g++) sync1 u(.clk(cb), .d(q[g]), .q(r[g]));` the port of `sync1`
   has one bit, but its copies resolve in different cycles, so the crossing is judged like `q`
@@ -1628,9 +1638,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   in the capturing clock, and when the bit is a clock itself. Three forms stay wide although
   the bit does not cross: the bit selected in the gate's own expression (`ca & q[1]`), a gate
   written as `en ? ca : 1'b0`, and a gate of a divided or muxed clock that clocks nothing else.
-  Indices are compared as written: the same bit read as `q[1]` here and `q[K]`
-  there stays wide, and so does one read in two modules unless both use the
-  same number and the net has the same numeric range in both.
+  Indices are compared by their value: `q[1]` in one place and `q[K]` in another are one bit if `K`
+  is 1. In one process they are compared as written, so there both together stay wide. So does one
+  bit read in two modules unless the net has the same numeric range in both.
 
   <a id="unsynchronized-reasons"></a>**Every `null` says why (#203).** A
   `null` entry carries `why`, the reason: the first check that failed, in the
@@ -1681,8 +1691,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `w[i+:1]`, `{w[i], p}`, `sa[i].a` and a gate output `and g (w[i], ...)`. A constant, a
   parameter and a genvar are not read. In front of a member (`sa[K].a`) and in the target of an
   `assign`, a name the module does not declare counts as a constant when a package is imported.
-  Elsewhere (`v[K]` on the right, `v[K] <= ...`) such an imported `K` still counts as a run-time
-  index.
+  Elsewhere (`v[K]` on the right, `v[K] <= ...`) it is one if the build has the
+  [package](#cdc-shared-constants).
 - <a id="cdc-members"></a>**A struct member is read wherever it stands (#620).** `q <= (s.a);`
   lists what `q <= s.a;` lists, with the same verdict. The parser takes a member for a
   method call at the start of parentheses (`(s.a & d)`), of an index (`v[s.a]`) and of an
@@ -2416,8 +2426,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     `.b(bus.m)`. It is part of the design and counts as any port does, also as a clock or a reset, or
     where a unit hands `b` on to one below. `.x(q)` of a modport makes `b.x` the net `q`, and
     `.y(w[2])` a part of `w`, whose synchronizer reads `multi_bit_n_flop`. Two instances of an interface have nets of
-    their own; the elements of an array of them are not told apart, so `bus[0]` and `bus[1]` on
-    different clocks can give a row too many. If the build does not hold the
+    their own, and so have [the elements](#path-index) of an array of them. If the build does not hold the
     interface, nothing is known of its nets, and the build warns (`` `nob` (of `b.d` in `rx`) is not
     in the build: a crossing through it is not listed ``).
   - <a id="interface-calls"></a>**A task or function of an interface or a module (#721)**, called as
@@ -2430,9 +2439,23 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     process. A process that waits for the block itself (`always @(b.cb)`, `@(i.cb)`, `@(cb)`) is on the
     clock of the block's event. Not followed, with a warning: a call or such a wait through
     several instances (`x.u.f()`), upwards (`top.f()` in a unit below) or through a port of type `interface`.
+  - <a id="path-index"></a>**An index in a name (#727)** says which element is meant, for a read and a
+    write: `bus[1].d` of an array of interfaces, `g[1].u.q` of an instance in a generate loop or
+    `u[1].q` of an array of instances is that of element 1 only, and `.b(bus[j])` in a loop over `j` is
+    another interface in each iteration. The index is a number or a constant expression of parameters
+    (generics in VHDL) that have one value in all instances of the unit. An element that does not exist gives the
+    warning for a net that is not in the design. Any other index means every element, so that
+    no crossing is lost, but one too many can be listed: a variable, a function (`$clog2(N)`), a
+    parameter of a package or a constant of an architecture, a genvar of the reader's own loop (`g[k].q`), a
+    parameter that a block, a loop or a subroutine hides, and any index of more than 64 elements. A
+    net or variable that a loop declares is one for each iteration if it is only used by names with a
+    constant index; if the loop itself uses it, it is one net for all of them.
   - Not followed: a name through a class or a `virtual interface`. An SDC object names the net of the instance
     (`u/q`), not the name in the code. One bit of a wide register that is read by name
     (`u.w[3]`) counts as the whole register, so its synchronizer reads `multi_bit_n_flop`.
+- **Limits.** Three forms that are rare in design code are not followed, so a crossing through one is not
+  listed: a process whose clock event stands in its body (`always begin @(posedge clk); q <= a; end`,
+  `initial forever @(posedge clk) ...`), a net `alias` (`alias a = b;`) and a `let`.
 - **A synchronizer in a package task of another file (#284).** The same
   inlining covers a package task called as `pkg::t()` or by the name an
   `import pkg::*` / `import pkg::t` (in the module or at file scope)
@@ -3453,7 +3476,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   directions unknown), **0.6** the complete required-signal set, **0.8**
   complete *and* confirmed by a declared SV `modport` that lists every member
   with consistent directions (an interface's per-modport roles are in
-  `modports`). `_i`/`_o`/`_in`/`_out` suffixes and `i_`/`o_` prefixes are
+  `modports`). A name of a modport has the direction that it has in the compile that reads the
+  modport; one that only a skipped `` `ifdef `` branch has is kept, but no name continues its direction (#541). `_i`/`_o`/`_in`/`_out` suffixes and `i_`/`o_` prefixes are
   ignored. Not modelled: a module whose port is an interface *type*
   (`axi_if.master m`) — follow the interface's own `PROTOCOL` node — and any
   protocol whose signals do not follow these names.

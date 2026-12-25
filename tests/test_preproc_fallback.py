@@ -3,7 +3,7 @@
 With no defines, the preprocessor keeps every branch of an `` `ifdef `` on an
 undefined name. When a branch a compile without defines skips opens or closes
 a design unit (a stub branch's early ``endmodule``, a second module header,
-port lists that end differently), the kept text is not valid SystemVerilog:
+argument lists that end differently), the kept text is not valid SystemVerilog:
 the build reported a parse error and lost what followed (``top`` ended at the
 stub's ``endmodule`` and lost its instance). Now such a branch gets a
 warning, and a unit whose both-branches text does not parse is parsed with
@@ -101,13 +101,6 @@ _HEADER = [
     _opens("header.sv", 2, "`ifdef NARROW"),
     _fallback("header.sv", "header.sv:10: missing `endmodule`", "`ifdef NARROW at header.sv:2"),
 ]
-_PORTS = [
-    _fallback(
-        "ports.sv",
-        "ports.sv:9: syntax error near `input logic d`",
-        "`ifdef SYNTHESIS at ports.sv:5",
-    )
-]
 
 # A real syntax error beside the stub branch (#441).
 _BROKEN = [
@@ -196,7 +189,8 @@ _CASES = [
     ("header.sv", ["NARROW"], ["top.u"], [], 0),
     # Port lists that do not parse side by side: no structural keyword, so
     # only the fallback says so.
-    ("ports.sv", [], ["top.u"], _PORTS, 0),
+    # No fallback: the port lists get the comma between them (#735).
+    ("ports.sv", [], ["top.u"], [], 0),
     # Whole-module alternatives parse: unchanged, no warning.
     ("balanced.sv", [], ["top.u"], [], 0),
     # A real syntax error too (#441). Before: the select-mode text does not

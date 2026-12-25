@@ -21,12 +21,16 @@ The grammar also has no attribute without a connection behind it, as in
 ``cap u (clk, (* keep *), q);`` (IEEE 1800 §23.3.2.1: an ordered port connection
 is ``{ attribute_instance } [ expression ]``). :func:`blank_open_attributes`
 writes blanks for one, so the list parses like ``cap u (clk, , q);`` (#577).
+
+The grammar puts the comments of the text among the nodes of the code, between any two
+tokens. The walker needs none of them, so :func:`blank_comments` takes them out (#588).
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Callable, Sequence
+from typing import NamedTuple
 
 _BLANKS = r"(?:\s|//[^\n]*(?:\n|\Z)|/\*(?:(?!\*/).)*\*/)*"
 _STRING = r'"(?:\\.|[^"\\])*"'
@@ -42,6 +46,9 @@ TOKEN_RE = re.compile(
     rf"|{_STRING}|\\\S+|[\w$]+|.",
     re.DOTALL,
 )
+
+#: A comment, or what may hold the start of one.
+_COMMENT_RE = re.compile(r'//[^\n]*|/\*.*?(?:\*/|\Z)|"(?:\\.|[^"\\\n])*"|\\\S+', re.DOTALL)
 
 _IDENT_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$")
 
@@ -71,6 +78,21 @@ def original_column(original: str, before: str) -> int:
 def without_attributes(text: str) -> str:
     """*text* with blanks for its attributes; every line keeps its length."""
     return _ATTRIBUTE_RE.sub(_blanked, text)
+
+
+def blank_comments(text: str) -> str:
+    """*text* without its line comments and with blanks for the others (#588), but not
+    for what looks like one in a string or an escaped name. What is left keeps its line
+    and column."""
+    if "//" not in text and "/*" not in text:
+        return text
+
+    def blank(held: re.Match[str]) -> str:
+        if held[0].startswith("//"):
+            return ""
+        return _blanked(held) if held[0].startswith("/*") else held[0]
+
+    return _COMMENT_RE.sub(blank, text)
 
 
 def _blanked(match: re.Match[str]) -> str:
@@ -176,13 +198,32 @@ _NO_TARGETS = frozenset(
     # fmt: on
 )
 _WORD_RE = re.compile(r"\\\S+|[\w$]+")
+#: What the header of a unit with ports starts with.
+_HEADERS = frozenset({"module", "macromodule", "interface", "program"})
+#: The name :func:`separate_branches` gives an ordered connection beside the named
+#: ones of another branch: the grammar has no list with both (#735). An escaped name
+#: with a control character, which no source has.
+ORDERED_NAME = "\\\x01"
+_ORDERED_START = f".{ORDERED_NAME}\f("
+
+Place = tuple[int, int]
+Exclusive = Callable[[Place, Place], bool]
 
 
-def separate_branches(
-    text: str, exclusive: Callable[[tuple[int, int], tuple[int, int]], bool]
-) -> str:
-    """*text* with :data:`BRANCH_COMMA` between two connections of an instance (or
-    two parameter overrides) that no compile reads together (#579)::
+class _Item(NamedTuple):
+    """A token of a list outside of any bracket in it, or such a bracket."""
+
+    word: str
+    start: int
+    end: int
+    place: Place
+    match: re.Match[str]
+
+
+def separate_branches(text: str, exclusive: Exclusive, *, strict: bool = False) -> str:
+    """*text* with :data:`BRANCH_COMMA` between two connections of an instance, two
+    parameter overrides, or two ports or parameters of a header (#735) that no compile
+    reads together (#579)::
 
         cap u (clk,
         `ifdef X
@@ -192,13 +233,18 @@ def separate_branches(
         `endif
           , q);
 
-    *exclusive* tells that of two places, each a line and a column from 0."""
-    out: list[str] = []
-    kept = 0
+    Ordered connections get the name :data:`ORDERED_NAME` if those of another branch
+    are named. *exclusive* tells of two places, each a line and a column from 0, that
+    the compile that reads the first and defines no more than that takes does not read
+    the second. *strict* takes only what is an entry of its own for the compiles
+    that read it, not what looks like one."""
+    edits: list[tuple[int, str]] = []
     line, line_start = 0, 0
     begun: list[str] = []  # the tokens of the statement outside of any bracket
+    header = False  # `module m import p::*; #(...) (...);`
     stack: list[str] = []
-    last: tuple[str, int, tuple[int, int]] | None = None  # token, its end, its place
+    items: list[_Item] | None = None  # of the list that is open
+    connects = False  # it is one of connections
     for token in TOKEN_RE.finditer(text):
         word, place = token[0], (line, token.start() - line_start)
         breaks = word.count("\n")
@@ -207,41 +253,116 @@ def separate_branches(
             line_start = token.start() + word.rindex("\n") + 1
         if token["blank"]:
             continue
-        if (
-            last is not None
-            and stack == ["("]
-            and lists_connections(begun)
-            and _ends_operand(last[0])
-            and _starts_operand(text, token, last[0])
-            and exclusive(last[2], place)
-        ):
-            out += (text[kept : last[1]], BRANCH_COMMA)
-            kept = last[1]
-            last = None
+        if items is not None and (len(stack) == 1 or (len(stack) == 2 and word in (")", "]", "}"))):
+            items.append(_Item(word, token.start(), token.end(), place, token))
         if token["attribute"]:
             continue
-        last = word, token.end(), place
         if word in ("(", "[", "{"):
             if not stack:
                 begun.append(word)
+                connects = lists_connections(begun)
+                if word == "(" and (connects or header):
+                    items = [_Item(word, token.start(), token.end(), place, token)]
             stack.append(word)
         elif word in (")", "]", "}"):
             if stack:
                 stack.pop()
-            if not stack and begun in (["if", "("], ["for", "("]):
-                begun = []  # `if (G) cap u (...);`
+            if not stack:
+                if items is not None:
+                    edits += _separated(text, items, exclusive, connects, strict)
+                    items = None
+                if begun in (["if", "("], ["for", "("]):
+                    begun = []  # `if (G) cap u (...);`
         elif not stack:
             if (
                 word in (";", "begin", "generate", "else")
                 or word.startswith("end")
                 or begun == [":"]
             ):
+                header = header and word == ";" and "import" in begun
                 begun = []
-            elif word == ":":  # also `0: cap u (...);`
+            elif word == ":" and not header:  # also `0: cap u (...);`
                 begun = [] if begun else [":"]
             else:
+                header = header or (not begun and word in _HEADERS)
                 begun.append(word)
+    if not edits:
+        return text
+    out: list[str] = []
+    kept = 0
+    for at, added in edits:
+        out += (text[kept:at], added)
+        kept = at
     return "".join(out) + text[kept:]
+
+
+def _separated(
+    text: str, items: Sequence[_Item], exclusive: Exclusive, connects: bool, strict: bool
+) -> list[tuple[int, str]]:
+    """What :func:`separate_branches` adds to the list of *items*, its brackets
+    included: positions in *text*, in order, and what goes there."""
+    commas = {
+        at
+        for at in range(2, len(items) - 1)
+        # Only a connection may be blank.
+        if (connects or (items[at - 1].word != "," and items[at].word != ","))
+        and not items[at - 1].match["attribute"]
+        and exclusive(items[at - 1].place, items[at].place)
+        and (
+            _alone(items, at, exclusive)
+            or (
+                connects
+                and not strict
+                and _ends_operand(items[at - 1].word)
+                and _starts_operand(text, items[at].match, items[at - 1].word)
+            )
+        )
+    }
+    # An escaped name ends with a blank only.
+    escaped = {item.end for item in items if item.word[0] == "\\"}
+    edits = [
+        (end, "\f" + BRANCH_COMMA if end in escaped else BRANCH_COMMA)
+        for end in (items[at - 1].end for at in sorted(commas))
+    ]
+    if not commas or not connects:
+        return edits
+    entries: list[list[_Item]] = [[]]  # without the attributes in front
+    ends: list[int] = []  # where the entry ends
+    for at, item in enumerate(items[1:], start=1):
+        if at in commas:
+            ends.append(items[at - 1].end)
+            entries.append([])
+        if item.word == "," or at == len(items) - 1:
+            ends.append(item.start)
+            entries.append([])
+        if item.word != "," and (entries[-1] or not item.match["attribute"]):
+            entries[-1].append(item)
+    entries.pop()
+    named = [entry[0] for entry in entries if entry and entry[0].word == "."]
+    ordered = [entry[0] for entry in entries if entry and entry[0].word != "."]
+    if not named or not ordered:
+        return edits
+    pairs = [(one.place, other.place) for one in ordered for other in named]
+    if not all(exclusive(one, other) and exclusive(other, one) for one, other in pairs):
+        return edits  # a list no compile can read
+    for entry, end in zip(entries, ends, strict=True):
+        if not entry:
+            edits.append((end, f"{_ORDERED_START})"))
+        elif entry[0].word != ".":
+            close = "\f)" if entry[-1].end in escaped else ")"
+            edits += ((entry[0].start, _ORDERED_START), (entry[-1].end, close))
+    # The `)` of an entry goes in front of the comma behind it.
+    return sorted(edits, key=lambda edit: (edit[0], edit[1].endswith(BRANCH_COMMA)))
+
+
+def _alone(items: Sequence[_Item], at: int, exclusive: Exclusive) -> bool:
+    """Whether the item *at* starts an entry of its own for the compiles that read it,
+    and the one in front ends one for those that read that."""
+    last, first = items[at - 1].place, items[at].place
+    ahead = (i for i in reversed(items[:at]) if not i.match["attribute"])
+    before = next((i.word for i in ahead if not exclusive(first, i.place)), "")
+    behind = next((i.word for i in items[at:] if not exclusive(last, i.place)), "")
+    return before in ("(", ",") and behind in (",", ")")
 
 
 def lists_connections(begun: Sequence[str]) -> bool:
