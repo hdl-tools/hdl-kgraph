@@ -13,15 +13,17 @@ that where a branch holds whole statements, items or connections, but not in::
 
 :func:`split_statements` writes such a statement once per choice of branches, each with
 the code that the compiles of that choice read, and says of each line in which branch it
-now is. Every token keeps its source line and column. So the parser reads what it reads
-where the branches hold whole statements.
+now is. The commas between connections come later (``sv_normalize.separate_branches``).
+Every token keeps its source line and column. So the parser reads what it reads where the
+branches hold whole statements.
 
 The smallest piece is written again that is a statement in each compile:
 
 * a connection of an instance, or a parameter override: ``.c(`` ... ``)``;
 * a statement between ``begin`` and ``end``, or an item of a ``case``, with all that
   hangs on it (``if (en)``, the ``else``);
-* a whole process, an ``assign``, a net declaration with a value.
+* the only statement of a process, which gets a ``begin`` and an ``end`` for that;
+* a whole process (branches in its event), an ``assign``, a net declaration with a value.
 
 A header (of a module, a port list, a subroutine) or the name in front of an instance is
 not written twice, and neither is a statement whose text with all branches parses, one
@@ -38,14 +40,15 @@ from typing import Literal, NamedTuple
 
 from hdl_kgraph.parser.positional import is_skipped
 from hdl_kgraph.parser.preprocessor import STANDARD_DIRECTIVES, BranchTest, LineOrigin
-from hdl_kgraph.parser.sv_normalize import BRANCH_COMMA, TOKEN_RE, lists_connections
+from hdl_kgraph.parser.sv_normalize import TOKEN_RE, lists_connections
 
 #: How often one statement is written, at most.
 MAX_CHOICES = 8
 
 #: What a piece of the text is in: a design unit or the file, a process or subroutine,
-#: the items of a `case` in either, or the connections of an instance.
-Kind = Literal["item", "statement", "case item", "case statement", "connection"]
+#: the only statement of a process, the items of a `case` in either, or the connections
+#: of an instance.
+Kind = Literal["item", "statement", "only", "case item", "case statement", "connection"]
 #: Whether a text parses as one of a :data:`Kind`.
 Parses = Callable[[str, Kind], bool]
 
@@ -138,6 +141,7 @@ class _Choice:
     end: int = 0  # the token behind it
     own: set[int] = field(default_factory=set)  # its tokens without those of *inner*
     cases: set[int] = field(default_factory=set)  # where a `case` ends
+    heads: set[int] = field(default_factory=set)  # behind them is the "only" statement
     inner: list[_Inner] = field(default_factory=list)
     spans: dict[int, int] = field(default_factory=dict)  # from where to where these are
     pieces: list[_Piece] = field(default_factory=list)  # to write again in *inner*
@@ -151,6 +155,7 @@ class _Piece:
     end: int
     kind: Kind
     choices: list[_Choice]
+    known: tuple[BranchTest, ...]  # around it
 
 
 class Split(NamedTuple):
@@ -307,10 +312,13 @@ class _Reader:
         while True:
             at, reads = self.ahead(at)
             if at == len(self.tokens):
-                if inner.ends:
+                if inner.ends or inner.kind == "only":
                     raise _Unreadable
                 return at
             text = self.tokens[at].text
+            if inner.kind == "only":
+                self.now.spans[inner.start] = at = self.element(at, reads, "only")
+                return at
             if text in inner.ends:
                 at = self.next(at)
                 self.now.spans[inner.start] = at
@@ -326,7 +334,7 @@ class _Reader:
         outer = self.now
         first = self.tokens[at].branches
         depths = [0]
-        if isinstance(reads, BranchTest):
+        if isinstance(reads, BranchTest) and kind != "only":
             # The branch itself holds the statement, or else what is around it does.
             held = {test.condition for test in outer.known} | {""}
             inside = [n + 1 for n, test in enumerate(first) if test.condition not in held]
@@ -359,7 +367,7 @@ class _Reader:
                     pass
                 self.now = outer
         else:
-            outer.pieces.append(_Piece(at, end, kind, choices))
+            outer.pieces.append(_Piece(at, end, kind, choices, outer.known))
         return end
 
     def selected(self, at: int, known: tuple[BranchTest, ...], kind: Kind) -> _Choice:
@@ -520,7 +528,7 @@ class _Reader:
                 at = self.take(at)
             return self.take(at) if self.word(at) == ";" else self.passed(at, "endclocking")
         if text in _PROCESSES:
-            return self.statement(self.take(at))
+            return self.process(self.take(at))
         if text == "generate":
             return self.closed(self.take(at), "item", frozenset({"endgenerate"}))
         if text == "interface" and self.word(at + 1) == "class":
@@ -540,6 +548,17 @@ class _Reader:
                 at = self.take(self.inside(_Inner(self.take(at), "connection", frozenset(")"))))
             else:
                 at = self.take_brackets(at)
+
+    def process(self, at: int) -> int:
+        """The place behind a process, from behind its first word."""
+        if self.word(at) == "@":
+            at = self.take_brackets(self.take(at))
+            while self.word(at) == ".":
+                at = self.take(self.take(at))
+        if self.word(at) in ("begin", "@", "#"):
+            return self.statement(at)
+        self.now.heads.add(at - 1)
+        return self.inside(_Inner(at, "only", frozenset()))
 
     def statement(self, at: int) -> int:
         """The place behind a statement of a process or subroutine."""
@@ -615,6 +634,7 @@ class _Reader:
     def outline(self, own: set[int], choices: Sequence[_Choice]) -> str:
         """The text of the tokens *own*, without what stands in lists of statements."""
         cases = set().union(*(choice.cases for choice in choices))
+        heads = set().union(*(choice.heads for choice in choices))
         words: list[str] = []
         behind = (-1, 0)
         for at in sorted(own):
@@ -623,6 +643,8 @@ class _Reader:
                 words.append(" default: ;")
             words.append(token.text if (token.row, token.column) == behind else f" {token.text}")
             behind = (token.row, token.column + len(token.text))
+            if at in heads:
+                words.append(" ;")
         return "".join(words)
 
 
@@ -675,36 +697,35 @@ def _runs(
     stands on one row in one branch is one line."""
     text, row = "", -1
     here: tuple[BranchTest, ...] = ()
-    for token, branches, closes in _chosen(tokens, piece):
+    for token, branches in _chosen(tokens, piece):
         if (token.row, branches) != (row, here) or len(text) > token.column:
             if text:
                 yield text, row, here
             text, row, here = "", token.row, branches
-        text = text.ljust(token.column) + token.text + (BRANCH_COMMA if closes else "")
+        text = text.ljust(token.column) + token.text
     if text:
         yield text, row, here
 
 
 def _chosen(
     tokens: Sequence[_Token], piece: _Piece
-) -> Iterator[tuple[_Token, tuple[BranchTest, ...], bool]]:
-    """The tokens of *piece*, choice by choice, each with its branches, and whether a
-    comma has to tell it from the next choice."""
-    for number, choice in enumerate(piece.choices):
-        found: list[tuple[_Token, tuple[BranchTest, ...], bool]] = []
+) -> Iterator[tuple[_Token, tuple[BranchTest, ...]]]:
+    """The tokens of *piece*, choice by choice, each with its branches."""
+    if piece.kind == "only":
+        yield _Token("begin", tokens[piece.start].row, 0, (), False), piece.known
+    for choice in piece.choices:
         inner = {p.start: p for p in choice.pieces}
         held = {test.condition for test in choice.known}
         at = piece.start
         while at < piece.end:
             if at in inner:
-                found += _chosen(tokens, inner[at])
+                yield from _chosen(tokens, inner[at])
                 at = inner[at].end
                 continue
             token = tokens[at]
             if _reads(choice.known, token) is not False:
                 rest = (t for t in token.branches if t.condition and t.condition not in held)
-                found.append((token, (*choice.known, *rest), False))
+                yield token, (*choice.known, *rest)
             at += 1
-        if piece.kind == "connection" and number + 1 < len(piece.choices) and found:
-            found[-1] = (*found[-1][:2], True)
-        yield from found
+    if piece.kind == "only":
+        yield _Token("end", tokens[piece.end - 1].row, 0, (), False), piece.known

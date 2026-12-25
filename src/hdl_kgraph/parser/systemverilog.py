@@ -7087,6 +7087,7 @@ class SystemVerilogParser:
 _WITHIN: dict[Kind, str] = {
     "item": "module m;{}\nendmodule",
     "statement": "module m; initial begin{}\nend endmodule",
+    "only": "module m; initial{}\nendmodule",
     "case item": "module m; case (1){}\nendcase endmodule",
     "case statement": "module m; initial case (1){}\nendcase endmodule",
     "connection": "module m; m m({}\n); endmodule",
