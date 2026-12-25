@@ -66,15 +66,13 @@ class Settled:
     apart: frozenset[str] = frozenset()
 
 
-def _asked(
-    index: Any, crossings: Iterable[clocks.Crossing], facts: Any, joined: _JoinedNets
-) -> set[synchronizers.Question]:
-    """What the verdicts on *crossings* rest on, and what the crossings do that
+def _asked(found: Analysis, facts: Any, joined: _JoinedNets) -> set[synchronizers.Question]:
+    """What the verdicts on the crossings *found* rest on, and what the crossings do that
     exist through a port that joins nets of *joined*, only."""
-    classifier = synchronizers._Classifier(index, facts, clocks.base_id)
+    classifier = synchronizers._Classifier(found.index, facts, clocks.base_id, bits=found.bits)
     classifier.asked = set()
     open_: list[clocks.Crossing] = []
-    for crossing in crossings:
+    for crossing in found.crossings:
         if not joined.crosses(*crossing[:2], crossing[3]):
             classifier.launchers(crossing[0])
         sync = classifier.classify(crossing)
@@ -103,6 +101,7 @@ class _JoinedNets:
     ) -> None:
         self._index = index
         ctx = view.contexts
+        linked = list(linked)
         marks = sorted({(inst, formal) for inst, formal, *_rest in linked})
         every = [*bindings, *(self._own(inst, formal) for inst, formal in marks)]
         opened = clocks.unbound_formals(every, hierarchy)(sorted({b[1] for b in every}))
@@ -128,11 +127,79 @@ class _JoinedNets:
             outside = {find(net) for net in nets} if len(nets) > 1 else set()
             if len(outside) > 1:
                 self.ports[view.find(formal)].append((formal, outside))
-        #: net -> the ports several instances are connected to it with
+        #: net -> the ports several instances are connected to it, or to a part
+        #: of it (#685), with
         self.feeds: dict[str, set[str]] = defaultdict(set)
-        for (formal, _actual), insts in takers.items():
+        parts = [(inst, formal, net, conf) for inst, formal, net, conf, out in linked if not out]
+        for inst, formal, actual, _conf in parts if ctx is None else ctx.bindings(parts):
+            takers[formal, actual].add(inst)
+        for (formal, actual), insts in takers.items():
             if len(insts) > 1:
-                self.feeds[view.find(formal)].add(formal)
+                self.feeds[view.find(actual)].add(formal)
+
+        self._hierarchy = hierarchy
+        #: The nets of packages and of ``$unit`` (#573), one for every instance.
+        self.shared = {view.find(net) for net in hierarchy().shared_nets()}
+        self._above: dict[str, list[tuple[str, str]]] = {}
+        self._counts: dict[str, dict[str, int]] = {}
+
+    def _instances(self, unit: str) -> list[tuple[str, str]]:
+        """``(instance, the unit it is in)`` of the module or architecture *unit*."""
+        if unit not in self._above:
+            h = self._hierarchy()
+            units = [unit, *h.implemented([unit]).get(unit, [])]
+            insts = sorted({i for found in h.instances_of(units).values() for i in found})
+            parents = h.declarers(insts)
+            self._above[unit] = [(i, p) for i in insts for p in parents.get(i, ())]
+        return self._above[unit]
+
+    def _copies(self, unit: str) -> dict[str, int]:
+        """How often each top level of the design has *unit*."""
+        if unit not in self._counts:
+            self._counts[unit] = {}  # in a module that holds itself
+            above = self._instances(unit)
+            out: dict[str, int] = defaultdict(int, {} if above else {unit: 1})
+            for _inst, parent in above:
+                for top, count in self._copies(parent).items():
+                    out[top] += count
+            self._counts[unit] = out
+        return self._counts[unit]
+
+    def _several(self, member: str, unit: str) -> set[str]:
+        """What to split for one *member* of *unit* per instance: *member* and the
+        instances it is under, each if its unit has several instances."""
+        found: set[str] = set()
+        seen: set[str] = set()
+        todo = [(member, unit)]
+        while todo:
+            node, scope = todo.pop()
+            above = self._instances(scope)
+            if len(above) > 1:
+                found.add(node)
+            if scope not in seen:
+                seen.add(scope)
+                todo += above
+        return found
+
+    def _on_shared(self, name: str, question: str) -> set[str]:
+        """Nodes of the modules to split where a process on the net *name* of a
+        package stands for one in each of several instances (#573): there is no
+        port that tells them apart."""
+        if name not in self.shared:
+            return set()
+        ends = self._index.drivers if question == "drivers" else self._index.readers
+        pseudo = self._index.links.keys() | self._index.expressions.keys()
+        members: set[str] = set()
+        for proc in ends.get(name, ()):
+            if proc not in pseudo:
+                path = clocks.ctx_path(proc)
+                members.add(clocks.step_id(path[0]) if path else clocks.base_id(proc))
+        found: set[str] = set()
+        for member, units in self._hierarchy().declarers(members).items():
+            for unit in units:
+                if max(self._copies(unit).values(), default=0) > 1:
+                    found |= self._several(member, unit)
+        return found
 
     @staticmethod
     def _own(inst: str, formal: str) -> clocks.Binding:
@@ -141,7 +208,7 @@ class _JoinedNets:
 
     def mixing(self, name: str, question: str) -> set[str]:
         """The ports that make the answer to a question one for several
-        instances which differ in it."""
+        instances which differ in it, and what :meth:`_on_shared` finds."""
         if question == "shape":
             # Two nets of a process that only a port joins read as one.
             roots: dict[str, set[str]] = defaultdict(set)
@@ -156,12 +223,13 @@ class _JoinedNets:
                 for formal, _outside in self.ports[root]
             }
         if question == "fanout":
-            return self.feeds.get(name, set())
-        ports = self.ports.get(name)
-        if not ports:
-            return set()
+            return self.feeds.get(name, set()) | self._on_shared(name, question)
+        ports = self.ports.get(name, [])
         if question == "net":
             return {formal for formal, _outside in ports}
+        shared = self._on_shared(name, question)
+        if not ports:
+            return shared
         ends, table = (
             (self._index.drivers, self._index.drives)
             if question == "drivers"
@@ -175,7 +243,7 @@ class _JoinedNets:
                 if root == name:
                     (linked if proc in pseudo else where).add(self._pieces.find(net))
         where |= linked
-        return {
+        return shared | {
             formal
             for formal, outside in ports
             if where & outside or self._pieces.find(formal) in linked
@@ -201,6 +269,9 @@ class _JoinedNets:
             yield net, "readers"
         for net in self.feeds:
             yield net, "fanout"
+        for net in self.shared:
+            yield net, "drivers"
+            yield net, "readers"
 
 
 def settle(
@@ -230,11 +301,13 @@ def settle(
         joined = _JoinedNets(view, found.index, bindings, linked, hierarchy)
         if not any(joined.mixing(*question) for question in joined.questions()):
             return settled
-        asked = _asked(found.index, found.crossings, facts, joined)
+        asked = _asked(found, facts, joined)
         mixed = {q: mixing for q in asked if (mixing := joined.mixing(*q))}
         split = {clocks.base_id(p) for mixing in mixed.values() for p in mixing}
         declarers = hierarchy().declarers(sorted(split))
         modules = {m for found_in in declarers.values() for m in found_in}
+        units = hierarchy().implemented(sorted(modules))
+        modules = {m for unit in modules for m in units.get(unit, [unit])}
         if modules <= apart:
             settled.joined = frozenset(mixed)
             return settled

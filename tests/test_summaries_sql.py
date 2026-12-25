@@ -318,12 +318,18 @@ _FIXTURE_SETS = [
     ["cdc_shared_synchronizer/top.sv"],
     ["cdc_shared_synchronizer/top.vhd"],
     ["cdc_shared_synchronizer/blocks.sv"],
+    # Variables of a package and of $unit (#573).
+    ["package_nets/pkg.sv", "package_nets/units.sv"],
+    ["package_nets/unit.sv", "package_nets/unit.svh"],
+    ["package_nets/pkg.vhd", "package_nets/units.vhd"],
     # #658: one buffer module on a clock and on data, without a plain net there.
     ["cdc_shared_clock_buffer/top.sv"],
     ["cdc_shared_clock_buffer/top.vhd"],
     # #657: a tied net on one instance of a module, and a tied pin.
     ["cdc_tie_instances/top.sv", "cdc_tie_instances/top.sdc"],
     ["cdc_tie_instances/top.vhd", "cdc_tie_instances/top.sdc"],
+    # #685: synchronizer cells on the bits of a vector.
+    ["cdc_synchronizer_bits/top.sv", "cdc_synchronizer_bits/clocks.sdc"],
     # #579: connections of `ifdef branches that stand for each other.
     ["positional_branches/top.sv"],
     ["positional_branches/commas.sv"],
@@ -916,6 +922,15 @@ _FIXTURE_SETS = [
     # #480: paths through instances that a VHDL configuration binds.
     [f"sdc_vhdl_configuration/{n}" for n in ("leaf.vhd", "mid.vhd", "top.vhd", "cfg.vhd")]
     + ["sdc_vhdl_configuration/paths.sdc"],
+    # #686: every kind of binding of a VHDL component, two of them on one instance.
+    [f"vhdl_component_bindings/{n}" for n in ("leaf.vhd", "top.vhd", "cfg.vhd", "clocks.sdc")],
+    # #691: aliases of nets, of parts of them and of clocks, in three files.
+    [f"vhdl_object_aliases/{n}" for n in ("pk.vhd", "ent.vhd", "top.vhd", "clocks.sdc")],
+    # #696: components with their ports in another order than the entity or module.
+    [
+        f"vhdl_component_port_order/{n}"
+        for n in ("leaf.vhd", "leaf.sv", "pk.vhd", "top.vhd", "clocks.sdc")
+    ],
     # #481: names of set_case_analysis in braces, quotes and lists.
     ["sdc_case_spellings/top.sv", "sdc_case_spellings/ties.sdc"],
     # #431: get_pins globs that match pins of an instance and nets in it.

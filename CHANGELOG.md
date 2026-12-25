@@ -19,6 +19,52 @@ the major version, and schema changes ship with a migration.
   instance paths in the output. A lone `if` or `case` in a `case` item without `begin` / `end`
   adds no block, as in an `else if` (IEEE 1800 §27.5). No schema or IR version change.
 
+- **A VHDL instance that connects by position goes by the ports of its component (#696). More
+  crossings are listed.** With `component ea is port (d, ck : ...)` and `u : ea port map (a, cb,
+  q)`, the order of the entity counted: where that is `(ck, d, q)`, `cb` ended at `d` and the
+  clock was `a`, so the crossing was missing without a warning. Now the position gives the port
+  of the component, and its name, or the `port map` of the binding, that of the entity or
+  SystemVerilog module. The component may be in the architecture, a block, the entity or a
+  package that is used or named (`work.pk.ea`). If the build does not hold it, the order of the
+  entity counts as before. A `use` clause inside an architecture is of that unit; it was taken
+  for the next one. No schema or IR version change.
+
+- **A VHDL object alias is a second name of its object (#691). More crossings are listed.**
+  With `alias x : std_logic is q;`, `x` was a net of its own: a register written as `q` and
+  read as `x`, or the other way round, had no reader, and its crossing was missing without a
+  warning. Now `x` is read as `q`, in every declarative region, also for ports, clocks and
+  resets, for a part of a net (`v(1)`, `v(6 downto 3)` with a numbering of its own), for an
+  alias of an alias, and for an alias of an entity or package in another file. A crossing that
+  was listed as `x` is listed as `q`, and an SDC path has to name `q`. New warnings say where
+  the elements of an alias are not certain. Aliases of types, subprograms and external names
+  are as before. See [analyses](docs/usage/analyses.md#vhdl-object-aliases). No schema or IR
+  version change.
+
+- **Every way to bind a VHDL component to an entity is read (#686). More crossings are
+  listed.** With `for all : leaf_c use entity work.leaf_e;` in the architecture, a block
+  configuration `for g` inside that of the architecture, or `use configuration work.cl`, the
+  instance had no entity: every crossing into it was missing, without a warning. Now these
+  bind it, by label, list, `all` and `others`, also inside the configuration of an instance.
+  A configuration declaration comes before a specification, and both are for the instances of
+  their own block. The ports that a binding renames (`port map (cb => clk)`), `u : component
+  leaf_c`, `work.pkg.leaf_c`, alternative labels (`for g(alt)`) and `use open` are read, too.
+  Where iterations (`for g(0)`) or two configurations bind an instance to different entities,
+  it has them all, at confidence 0.6; before, the first configuration won. An instance in a
+  generate statement whose component has the name of an entity is bound to that entity, no
+  longer by a component configuration outside the statement. SDC paths follow every
+  binding (#480). See [analyses](docs/usage/analyses.md#vhdl-component-bindings). No schema
+  or IR version change.
+
+- **A synchronizer whose output is one bit of a vector is judged by what reads that bit
+  (#685). More crossings can count as unsynchronized.** With `at u(.d(a), .q(ov[0]));
+  at u2(.d(b), .q(ov[1]));` and an `ASYNC_REG` flop in the cell, `u` read `n_flop` although
+  `ov[0] & en` follows its first flop. So did any `ASYNC_REG` flop (or one named `*sync*`)
+  that feeds a further flop and logic in two processes. Both are `logic_in_chain` now. Without the
+  attribute the right one, `u2`, read `logic_in_chain`, and is `n_flop` now. Data loaded
+  under `ov[1]` with one flop no longer reads `handshake` because another bit of the vector is
+  synchronized. If the bit is not known, the stricter verdict holds. No schema or IR version
+  change.
+
 - **A `set_false_path` on some bits of a vector waives those bits only (#692). Crossings that were
   hidden come back.** `-through [get_nets {w[0]}]`, `-from [get_cells {w_reg[0]}]` and the
   synthesis names `w_reg_0_` and `w_0_` waived the crossings of every bit of `w`, with no note.
@@ -336,6 +382,20 @@ the major version, and schema changes ship with a migration.
   see [benchmarks](docs/scale/benchmarks.md)).
 
 ### Fixed
+
+- **A crossing through a variable of a package or of `$unit` is listed (#573).** `pk::v`,
+  `v` after `import pk::*`, and a `v` declared outside of any module had no net, so a crossing through
+  one was hidden, even with both flops in one module; so was one through `work.pk.v`
+  in VHDL, and through a clock or a reset of a package. Each is now one net for the whole design, in the
+  crossings of clocks and resets, `query drivers`, `search` and `tree`. **More crossings are
+  listed**, and a design that shares its nets this way can get many. A package that is
+  not in the build gives a warning, as its variables cannot be followed. An undeclared net counts as wide
+  unless a connection or an `assign` makes it an implicit one-bit net, so two
+  flops on a `v` that comes from such a package read `multi_bit_n_flop` and not `n_flop`.
+  `{pk::K, a}` on a port is a copy of `a`, as `{K, a}` was. An `update` after an edit of a
+  package with variables links the whole design; other files are not parsed again. New edge kind
+  `refers_to`; no schema or IR version change. See
+  [the rules and what is not followed](docs/usage/analyses.md).
 
 - **A name in a generate block means the innermost net of that name around it (#476);
   false crossings are gone and hidden ones are listed.** A reference stood for every
