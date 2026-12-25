@@ -11,6 +11,14 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **An unnamed `begin` / `end` that holds only another generate block is part of a path (#690).
+  A false path with the wrong name no longer waives.** In `if (1) begin if (1) begin : gg ... end
+  end` the outer block was read as a chained `else if`, so `u/gg.a_q_reg` waived and the right
+  name, `u/genblk1.gg.a_q_reg`, matched no net. Now it is the other way round, with a warning
+  for the wrong name; the same goes for ties, clocks and instances (`genblk1.gg.u`), and for the
+  instance paths in the output. A lone `if` or `case` in a `case` item without `begin` / `end`
+  adds no block, as in an `else if` (IEEE 1800 §27.5). No schema or IR version change.
+
 - **A `set_case_analysis` value goes on through plain copies and inversions (#428). More
   crossings can be hidden.** With `scan_mode` tied, `assign func_mode = ~scan_mode;` left
   `func_mode` a free select, so the crossing that its mux does not pick stayed listed. The value

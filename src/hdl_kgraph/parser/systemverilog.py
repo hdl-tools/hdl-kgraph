@@ -383,17 +383,18 @@ _DECLARED_NAME_TYPES = frozenset(
 
 
 def _chain_block(block: TSNode) -> bool:
-    """IEEE 1800 §27.5: the generate block of a chained ``else if`` (an
-    ``if``'s block holding only another conditional construct) is not a
-    scope of its own between the outer ``if`` and the ``else if``'s block."""
+    """IEEE 1800 §27.5: the block of an ``if`` or ``case`` that is another
+    ``if`` or ``case`` without ``begin`` / ``end`` around it (a chained ``else
+    if``) is not a scope of its own between the two. With ``begin`` / ``end`` it
+    is one, unnamed or not (#690)."""
     if block.type != "generate_block":
         return False
-    named = [c for c in block.children if c.is_named]
+    items = [c for c in block.children if c.type != "comment"]
     return (
         block.parent is not None
-        and block.parent.type == "if_generate_construct"
-        and len(named) == 1
-        and named[0].type == "conditional_generate_construct"
+        and block.parent.type in ("if_generate_construct", "case_generate_item")
+        and len(items) == 1
+        and items[0].type == "conditional_generate_construct"
     )
 
 
@@ -2881,10 +2882,10 @@ class _Walker(_WalkerBase[_Scope]):
         entry per scope of its ``generate`` attr, outermost first,
         ``genblk<n>`` for an unnamed block and ``""`` for a named one.
         ``<n>`` is the position of the block's generate construct among the
-        generate constructs of its scope (named or not; a chained ``else
-        if`` is part of its outer ``if``), with leading zeros added while
-        that name is one the scope declares. ``None`` when every block is
-        named."""
+        generate constructs of its scope (named or not; a construct directly in
+        an ``if`` or ``case``, as in ``else if``, is part of that one), with
+        leading zeros added while that name is one the scope declares. ``None``
+        when every block is named."""
         out: list[str] = []
         parent = node.parent
         while parent is not None and parent.type not in _UNIT_DECL_TYPES:
@@ -2906,7 +2907,7 @@ class _Walker(_WalkerBase[_Scope]):
         if construct is None:
             return "genblk"
         # A chained ``else if`` (a construct alone in a chain block) is
-        # numbered as the ``if`` it chains to.
+        # numbered as the ``if`` or ``case`` it is in.
         while construct.parent is not None and _chain_block(construct.parent):
             outer: TSNode | None = construct.parent.parent
             while outer is not None and outer.type not in _GENERATE_CONSTRUCTS:
