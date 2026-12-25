@@ -1262,6 +1262,9 @@ class _Linker:
         self._set_generics()
         for ref in deferred:
             self._resolve(ref)
+        for node in list(self.node_obj.values()):
+            if calls := node.attrs.get("outer_calls"):
+                self._wait(partial(HierNames.calls, unit=node.id, calls=calls))
         link_names(self, self._waiting)
         self.check_alias_ranges()
         for src, by_pat in self.flat_ambiguous.items():

@@ -65,7 +65,7 @@ from hdl_kgraph.graph.builder import _SCOPED_REF_KINDS, RefRecord
 from hdl_kgraph.graph.clocks import SDC_CLOCK_EVIDENCE
 from hdl_kgraph.graph.summary import BUILDERS
 from hdl_kgraph.ids import file_node_id, is_placeholder, stub_node_id
-from hdl_kgraph.parser.package_tasks import CALLER_KINDS, PackageTask
+from hdl_kgraph.parser.package_tasks import CALLER_KINDS, PackageTask, task_key
 from hdl_kgraph.schema import (
     CONFIDENCE_AMBIGUOUS,
     CONFIDENCE_RESOLVED,
@@ -964,9 +964,9 @@ class SqliteStore:
     ) -> tuple[list[tuple[str, str, str, PackageTask]], list[tuple[str, str, list[str]]]]:
         """The stored facts of package calls (#284, #576): ``(tasks, callers)``.
 
-        *tasks* are ``(id, file, qualified name, declaration)`` of the TASK
-        and FUNCTION nodes of packages; *callers* ``(id, file, task_calls)`` of
-        the processes and design units that looked up another file's package
+        *tasks* are ``(id, file, key, declaration)`` of the TASK and FUNCTION nodes
+        that calls in other files may reach (:func:`task_key`); *callers* ``(id, file,
+        task_calls)`` of the processes and design units that looked up another file's
         subroutine."""
         tasks: list[tuple[str, str, str, PackageTask]] = []
         callers: list[tuple[str, str, list[str]]] = []
@@ -979,7 +979,7 @@ class SqliteStore:
             ):
                 held = json.loads(attrs)
                 if "arguments" in held:
-                    tasks.append((node_id, file, qualified, PackageTask.of(held)))
+                    tasks.append((node_id, file, task_key(qualified, held), PackageTask.of(held)))
             for node_id, file, attrs in conn.execute(
                 "SELECT id, file, attrs FROM nodes "
                 f"WHERE kind IN ({', '.join('?' * len(CALLER_KINDS))}) "

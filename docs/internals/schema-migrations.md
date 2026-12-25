@@ -1747,6 +1747,18 @@ the target has several declarations, each has the instance, the second and later
 `IR_CODEC_VERSION` stay put: the first `update` after an upgrade is a full build (#526). Later ones
 link a design with a `bind` as a whole.
 
+### Calls into an interface or a module need no bump (#721)
+
+A `TASK` or `FUNCTION` of a design unit that uses nets of the unit gets `of_unit: true` and the attrs
+that one of a package has: `arguments`, `inline_source` and `shared_use`, in which a net of the unit is
+`.d`. In `task_calls` such a subroutine is `@bif.put`; in the `calls` of a `shared_use` the
+path to it stands in front (`u|@leaf.f`). A design unit gets `outer_calls`, the calls through a path
+whose subroutine its file does not have: the text of each, with the names of the units it may be in, an empty list if
+it is not followed. A `CLOCKING_BLOCK` gets `ports`, as a `MODPORT` has. All of this is added,
+so `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put, and the first `update` after an
+upgrade is a full build anyway (#526). An `update` parses the callers again when
+the subroutine changes.
+
 ### Hierarchical names need no bump (#571)
 
 For `u.q` in a unit the link adds a `SIGNAL` without a file, as for `pk::v` (#573): its id is
