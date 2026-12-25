@@ -80,15 +80,17 @@ def _text(fixtures_dir: Path) -> str:
         (["-from [get_cells {w_reg[0]}] -to [get_clocks b]"], "g n r y z", [_PARTIAL]),
         (["-from [get_cells {w_reg[1]}] -to [get_cells y_reg]"], "g n q r x z", []),
         # Several bits: `r` takes 3 and 2, `q` takes 0 in the module of `u`.
-        # Which bits `g` takes in its generate loop is not known: all of them (#664).
-        (["-through [get_nets {w[3:2]}]"], "g n q x y z", [_PARTIAL]),
+        # `g` takes 2 and 3, one in each iteration of its generate loop (#664).
+        (["-through [get_nets {w[3:2]}]"], "n q x y z", [_PARTIAL]),
         (["-through [get_nets {w[1:0]}]"], "g n r z", [_PARTIAL]),
         (["-through [get_nets {w[3]}]"], "g n q r x y z", [_PARTIAL]),
         (
             ["-through [get_nets {w[3]}]", "-from [get_cells w_reg_2_]"],
-            "g n q x y z",
+            "n q x y z",
             [_PARTIAL] * 2,
         ),
+        (["-through [get_nets {w[2]}]"], "g n q r x y z", [_PARTIAL]),
+        (["-through [get_nets {w[2:0]}]"], "g n r z", [_PARTIAL]),
         # Every bit is the whole net.
         (["-through [get_nets w]"], "n", []),
         (["-through [get_nets {w[*]}]"], "n", []),
@@ -109,7 +111,7 @@ def _text(fixtures_dir: Path) -> str:
         # Two halves count for the bits that both name.
         (["-setup -through [get_nets {w[0]}]", "-hold -through [get_nets {w[1:0]}]"], None, None),
         # Out of the range: the part inside counts, or there is no net.
-        (["-through [get_nets {w[7:3]}]", "-through [get_nets {w[2]}]"], "g n q x y z", None),
+        (["-through [get_nets {w[7:3]}]", "-through [get_nets {w[2]}]"], "n q x y z", None),
         (["-through [get_nets {w[7]}]"], _ALL, [_NONE]),
         (["-from [get_cells w_reg_7_]"], _ALL, [_NONE]),
         # More indexes than dimensions: not known.
