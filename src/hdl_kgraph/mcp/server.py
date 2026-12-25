@@ -353,6 +353,11 @@ def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
         LOWER BOUND. `ambiguous_process_count` says how many and
         `ambiguous_processes` names the first 5 as `{process, clocks}`; both
         are present only then. Read those processes in the RTL.
+        `unread_statements`, present only then, holds the build warnings that
+        name the nets of SystemVerilog statements with a syntax error (first 5
+        files, `unread_statement_count` counts them): those statements are not
+        in the graph, so crossings over these nets may be missing. Read them
+        in the RTL.
         `clock_capped_count`, present only when above 0, counts crossings NOT
         listed because they are launched more than one combinational process
         before a net that carries a clock to a clock pin (a gated clock, a

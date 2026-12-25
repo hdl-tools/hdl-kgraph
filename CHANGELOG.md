@@ -11,6 +11,14 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **A statement that the parser cannot read is named where crossings are reported (#774).** Such a
+  statement is dropped, and the crossings over the nets that it writes were missing without a word:
+  `query cdc` said `no CDC suspects found`. Now the build warns `top.sv: a statement with a syntax
+  error is not read, so crossings over these nets may be missing: y (top.sv:8)`, and `query cdc`,
+  `query rdc`, `query clock-domains` and `status --errors` repeat it. The `clock_domains` payload
+  has the texts in `unread_statements` (first 5, `unread_statement_count` files), present only
+  then. SystemVerilog and Verilog only. No schema or IR version change; a database built before
+  gets the warnings with the next `build` or `update`.
 - **A list with a struct member in the parentheses of an expression is no longer a syntax error
   (#757). Crossings that were hidden come back.** `assign y = ({v[1], s.b} == 2'b11);`, `({y, s.a,
   s.b})`, `(d ? {v[1], s.b} : 2'b0)` and the same in an `always` block, a port connection or an

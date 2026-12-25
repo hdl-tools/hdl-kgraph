@@ -154,7 +154,7 @@ from hdl_kgraph.graph import protocols
 from hdl_kgraph.graph.selects import SOME_BIT, is_part_copy, without_comments
 from hdl_kgraph.ids import decl_node_id, file_node_id, unique_node_id
 from hdl_kgraph.names import HierStep, any_element, hier_name, hier_steps, is_hier_name
-from hdl_kgraph.parser import cut_statements, member_lists
+from hdl_kgraph.parser import cut_statements, dropped_statements, member_lists
 from hdl_kgraph.parser.base import (
     RESET_NAME_RE,
     SCOPED_KINDS,
@@ -169,6 +169,7 @@ from hdl_kgraph.parser.base import (
     validate_grammar,
 )
 from hdl_kgraph.parser.branch_statements import Kind, split_statements
+from hdl_kgraph.parser.dropped_statements import SyntaxErrorAt
 from hdl_kgraph.parser.holds import Declared, UnitCopies, declared_range
 from hdl_kgraph.parser.package_tasks import (
     CALL_PATH_SEP,
@@ -7928,6 +7929,11 @@ class SystemVerilogParser:
             protocols.annotate_ir(ir)
             if line_map is not None:
                 cut_statements.mark(ir.nodes, text, line_map)
+            dropped = dropped_statements.warning(
+                ir, _outer_errors(tree.root_node, source), walker._origin_at
+            )
+            if dropped:
+                ir.warnings.append(dropped)
         except Exception as exc:  # defensive: a walker bug must not abort the build
             ir.record_parse_error(f"{relpath}: internal parser error ({exc})")
         if rows is not None:  # the caller knows the lines of its own text
@@ -8081,6 +8087,38 @@ def _error_extents(root: TSNode) -> list[tuple[int, int]]:
             if node.is_error or node.is_missing:
                 found.append((node.start_byte, node.end_byte))
             pending.extend(node.children)
+    return found
+
+
+#: What :mod:`.dropped_statements` looks at around a syntax error.
+_ITEM_TYPES = frozenset(
+    {
+        "always_construct",
+        "continuous_assign",
+        "module_instantiation",
+        "initial_construct",
+        "net_declaration",
+        "data_declaration",
+    }
+)
+
+
+def _outer_errors(root: TSNode, source: bytes) -> list[SyntaxErrorAt]:
+    """The syntax errors that are not in another one, in the order of the text."""
+
+    def read(node: TSNode) -> tuple[int, str]:
+        text = source[node.start_byte : node.end_byte].decode(errors="replace")
+        return node.start_point[0], text
+
+    found: list[SyntaxErrorAt] = []
+    pending: list[tuple[TSNode, TSNode | None]] = [(root, None)]
+    while pending:
+        node, item = pending.pop()
+        if node.is_error or node.is_missing:
+            found.append(SyntaxErrorAt(*read(node), *read(item or node)))
+        elif node.has_error:
+            item = node if node.type in _ITEM_TYPES else item
+            pending.extend((child, item) for child in reversed(node.children))
     return found
 
 

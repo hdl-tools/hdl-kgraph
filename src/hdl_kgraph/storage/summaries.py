@@ -84,6 +84,7 @@ from hdl_kgraph.graph.shapes import Shapes
 from hdl_kgraph.graph.tie_bits import tie_bits
 from hdl_kgraph.graph.tie_copies import OpenNets, shape_derived
 from hdl_kgraph.names import vhdl_name
+from hdl_kgraph.parser import dropped_statements
 from hdl_kgraph.parser.positional import Branches, read_branches
 from hdl_kgraph.schema import CONFIDENCE_RESOLVED, Edge, EdgeKind, Language, NodeKind
 from hdl_kgraph.storage.sqlite_store import (
@@ -97,6 +98,19 @@ from hdl_kgraph.storage.sqlite_store import (
 #: SQLite caps host parameters per statement; chunk ``IN (...)`` lists under it
 #: (mirrors :data:`hdl_kgraph.storage.query._IN_CHUNK`).
 _IN_CHUNK = 800
+#: How many entries of :func:`unread_statements` the clock report lists.
+MAX_UNREAD_STATEMENTS = 5
+
+
+def unread_statements(conn: sqlite3.Connection) -> list[str]:
+    """What the build says of nets whose crossings are missing because of a syntax error,
+    per file (:mod:`~hdl_kgraph.parser.dropped_statements`, #774)."""
+    rows = conn.execute(
+        "SELECT warnings FROM files WHERE instr(warnings, ?) ORDER BY path",
+        (dropped_statements.NOTE,),
+    )
+    held = (text for (warnings,) in rows for text in json.loads(warnings))
+    return list(dict.fromkeys(text for text in held if dropped_statements.NOTE in text))
 
 
 def clock_summary_sql(

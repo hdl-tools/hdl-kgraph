@@ -157,6 +157,17 @@ def _cdc_capped_note(payload: dict) -> str:
     )
 
 
+def _cdc_unread_note(payload: dict) -> str:
+    """The warnings for nets that a syntax error keeps out of the graph, else ``""``
+    (#774)."""
+    listed = payload.get("unread_statements", [])
+    more = payload.get("unread_statement_count", 0) - len(listed)
+    lines = [f"warning: {text}" for text in listed]
+    if more > 0:
+        lines.append(f"warning: and in {more} more file(s) (`hdl-kgraph status --errors`)")
+    return "\n".join(lines)
+
+
 def _cdc_static_note(payload: dict) -> str:
     """The note for nets SDC ``set_case_analysis`` (#222) or the ``[cdc]
     static`` config list (#237) ties, else ``""``."""
@@ -624,8 +635,7 @@ def clock_domains_cmd(db_path: Path | None, as_json: bool) -> None:
     if not domains:
         click.echo("no clocked processes found")
         return
-    warning = _cdc_degraded_warning(payload)
-    if warning:
+    for warning in filter(None, (_cdc_unread_note(payload), _cdc_degraded_warning(payload))):
         click.echo(warning)
     for domain in domains:
         label = domain["clock"]
@@ -782,6 +792,7 @@ def cdc_cmd(db_path: Path | None, as_json: bool) -> None:
     notes = [
         n
         for n in (
+            _cdc_unread_note(payload),
             _cdc_capped_note(payload),
             _cdc_static_note(payload),
             _cdc_same_clock_note(payload),
@@ -905,6 +916,9 @@ def rdc_cmd(db_path: Path | None, as_json: bool) -> None:
     unmatched = _cdc_unmatched_note(payload)
     if unmatched:
         click.echo(unmatched)
+    unread = _cdc_unread_note(payload)
+    if unread:
+        click.echo(unread)
     entries = keys.get("rdc_crossings", [])
     if not entries:
         click.echo("no reset-domain crossings found")

@@ -443,6 +443,19 @@ shared code gets this warning too. If resolving every conditional adds an
 error (a skipped branch defines a macro that shared code uses), some of them
 may still be resolved.
 
+<a id="unread-statements"></a>**A statement that the parser cannot read is not in the graph
+(#774).** The nets that it writes have no driver there, so the crossings over them are missing.
+The build names them, also in valid code that the grammar does not know:
+
+    top.sv: a statement with a syntax error is not read, so crossings over these nets may be
+    missing: y, q (top.sv:8), a at .i (top.sv:12)
+
+`a at .i` is a net in a connection that was not read. `query cdc`, `query rdc`, `query
+clock-domains` and `status --errors` repeat the warning, and `query cdc` does not say `no CDC
+suspects found` then. A syntax error that takes nothing out of the graph (`y <= a & ;`) gives no
+such warning. Where a `;` or an `end` is missing, two statements can be read as one; the warning
+does not find every net of these. It covers SystemVerilog and Verilog, not VHDL.
+
 Conditionals are resolved for one file (with its `` `include ``d headers
 spliced in), the unit the preprocessor and the parser work on. Only the parsed
 text changes: the file's macro definitions and macro uses stay the
