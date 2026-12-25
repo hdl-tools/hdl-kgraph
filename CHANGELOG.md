@@ -11,6 +11,44 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **A list with a struct member in the parentheses of an expression is no longer a syntax error
+  (#757). Crossings that were hidden come back.** `assign y = ({v[1], s.b} == 2'b11);`, `({y, s.a,
+  s.b})`, `(d ? {v[1], s.b} : 2'b0)` and the same in an `always` block, a port connection or an
+  assertion are valid, but the grammar rejects them. The whole statement was lost, and `query cdc`
+  did not say so. It is now read as with `(s.b)` in place of `s.b`. The text and the columns in the
+  graph stay those of the source, and a real syntax error is reported as before. No schema or IR
+  version change; needs a rebuild, which `update` does.
+
+- **`` `ifdef `` branches in front of the ports of an instance are followed (#763). Crossings that
+  were hidden come back.** With `` `ifdef FAST fast u ( `else slow u ( `endif .c(cb), .d(a)); ``, or
+  only the module, `#(...)`, instance name or range in the branches, the build without defines read
+  one of the modules, with a warning, and the crossings into the other were missing. It now reads
+  what it reads where each branch holds the whole instance. Not followed, with the warning as before:
+  such an instance directly in a `case` generate item or a loop without `begin`, a `bind` and a gate.
+  No schema version change; needs a rebuild, which `update` does.
+
+- **A macro whose earlier text a branch overrides counts as one with two texts (#771). Crossings that
+  were hidden come back.** With `` `define IDX 0 ``, then `` `define IDX 1 `` under `` `ifndef S ``, a
+  compile with `S` reads `v[0]` in `` q <= v[`IDX]; ``, but the build without defines looked at `v[1]`
+  only, without a warning. All bits count now, as for a text in a skipped branch (#664). In return, a
+  macro counts as one text where every compile has it: in the branch that sets it, in a later branch
+  of the same condition, and behind a definition that every compile reads, also in the next files.
+  That takes false alarms away. A macro that names a whole net keeps the text of the compile without
+  defines (#511). No schema or IR version change; needs a rebuild, which `update` does.
+- **A macro that a source defines only without another one no longer counts as always defined (#755).
+  Crossings that were hidden come back.** With `` `ifndef SYNTHESIS `define USE_MODEL `endif ``, the
+  build without defines dropped the `` `else `` of each `` `ifdef USE_MODEL ``, which a compile with
+  `SYNTHESIS` reads, and said nothing. It is kept now, at 0.6. A default, the macros of an include
+  guard, and a macro that all branches define still decide the test, as does the same condition
+  around it. In return, two flops of one module that stand in opposite branches of a macro give no
+  row any more if a source defines the macro in front of the module, not only if none does. No
+  schema or IR version change; needs a rebuild, which `update` does.
+- **A synchronizer in a generate loop may have any index that is another bit in each iteration
+  (#773).** `m[g] <= w[3-g]; o[g] <= m[g];` read as `logic_in_chain`, as did `w[N-1-g]`, `w[g+1]`,
+  `w[2*g]` and `w[2-2*g+:2]`, and `assign t[g] = w[3-g];` in front of the flops as
+  `logic_before_sync`. These are `multi_bit_n_flop` now. An index that two iterations share
+  (`w[g/2]`), one out of the range, and one whose value is not the same in all instances stay
+  as they were. No schema or IR version change; needs a rebuild, which `update` does.
 - **A crossing behind a variable of a combinational process is no longer hidden (#767).** With
   `automatic logic t; t = v[1]; y = t; z = v[2];` in an `always_comb`, the crossing on `y` was missing
   without a warning, as `z` names the same net: nothing said what `t` is made of. Each output now
@@ -18,6 +56,13 @@ the major version, and schema changes ship with a migration.
   a function or task. An output that does not use the variable no longer gets its nets. Variables of
   the same name in two blocks are kept apart, and a net that a variable hides in one block is read
   outside of it. No schema or IR version change; needs a rebuild, which `update` does.
+- **A multiplexer whose index is a variable of the process no longer passes as a synchronizer
+  (#767).** `g = d[1:0]; s <= w[g]; q <= s;` with `g` declared in the `always_ff` read as
+  `multi_bit_n_flop`; it is `UNSYNCHRONIZED(logic_in_chain)`, as with the index in place. Only the
+  variable of a `for` loop over constants and a variable that was last set to a constant pick one
+  bit. A synchronizer whose first flop, or source, such a variable also takes to other logic is
+  no `n_flop`, either. New false alarm: a counter of a `repeat` or `while` loop in an index. No
+  schema or IR version change; needs a rebuild, which `update` does.
 - **A crossing that only the compile of a skipped `` `ifdef `` branch has is listed again where the
   branches override a parameter with different values (#760, since #539).** With `` `ifdef X .I(0) `else
   .I(1) `endif `` and `q <= d[I]`, only `d[1]` counted as read, so a crossing on `d[0]` was missing
@@ -91,7 +136,7 @@ the major version, and schema changes ship with a migration.
   Each statement is now read once per branch, with `` `ifndef ``, `` `elsif ``, nested and several
   conditionals, also where a branch tests its own macro again (through a header). Such a crossing is
   at 0.6, or has `only_with` if the branch is in an `assign` or a connection. What is still not
-  followed (an instance header split between branches, more than 8 choices) gives the warning that
+  followed (part of the header of a module, more than 8 choices) gives the warning that
   both branches do not parse, which now names the signals and clocks that the branch reads. No schema version change; needs a rebuild, which `update` does.
 
 - **A crossing between two `` `ifdef `` branches that no compile has together is no longer listed

@@ -365,6 +365,8 @@ _FIXTURE_SETS = [
     ["joined_instance_drivers/names.sv"],
     # #735: `ifdef branches of a list that end without a comma.
     ["branch_ends/top.sv"],
+    # #763: branches in front of the ports of an instance.
+    ["instance_branches/cells.sv", "instance_branches/top.sv"],
     # #577: attributes in positional connection lists.
     ["connection_attribute/top.sv"],
     # #569: an instance whose first positional connection is a bit select.
@@ -983,6 +985,8 @@ _FIXTURE_SETS = [
     ["false_path_bits/top.sv", "false_path_bits/paths.sdc"],
     # #767: what a process moves through its own variables.
     ["cdc_process_variables/top.sv"],
+    # #757: lists with a struct member, in parentheses.
+    ["member_lists/top.sv"],
     # #760: a crossing of the compile of a skipped branch only, by an override.
     ["cdc_override_branches/top.sv"],
     # #753: instances that select different bits by a parameter.
@@ -1484,6 +1488,9 @@ _FIXTURE_SETS = [
     ["override_branches/top.sv"],
     # #737: `ifdef branches inside a statement, and processes that no compile has together.
     ["branch_in_statement/top.sv"],
+    ["preproc_open_define/a_cfg.sv", "preproc_open_define/top.sv"],
+    # #771: a macro whose earlier text a branch overrides.
+    ["preproc_macro_overrides/a_cfg.sv", "preproc_macro_overrides/top.sv"],
     # #661: clock pins on bits of vectors, through ports, loops, gates and branches.
     ["clock_vector_bits/bits.sv"],
     ["clock_vector_bits/gated.sv", "clock_vector_bits/unknown.sv"],

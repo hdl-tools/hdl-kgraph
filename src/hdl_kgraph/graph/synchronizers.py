@@ -342,6 +342,9 @@ class ProcFacts:
     language: str
     assigns: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...]], ...] | None
     cond_reads: frozenset[str]
+    #: What the variables of an edge-sensitive process are made of: no fact says
+    #: where that goes (``attrs["local_reads"]``, #767).
+    local_reads: frozenset[str] = field(default=frozenset(), kw_only=True)
     #: Declared in an `` `ifdef `` alternative that both-branches mode kept
     #: (``attrs["conditional"]``, #193); see :func:`branch_alternatives`.
     conditional: bool = False
@@ -366,6 +369,10 @@ class ProcFacts:
     #: the generate loops around it (``attrs["loops"]``, #661).
     parts: Mapping[str, Any] = field(default_factory=dict, hash=False)
     loops: Mapping[str, Any] = field(default_factory=dict, hash=False)
+    #: The parts of the ``nets`` that the assignments of a process in generate ``loops``
+    #: read or write, where the variable of a loop is still in an index of ``assigns``
+    #: (``attrs["loop_parts"]``, #773).
+    loop_parts: Mapping[str, Any] = field(default_factory=dict, hash=False)
     #: It stands for a constant value in a declaration (``logic [1:0] v = 0;``).
     initial: bool = False
     #: ``(net, source, inverted)``: the nets it only copies or inverts another net
@@ -403,7 +410,15 @@ class NetFacts:
 
 
 #: What a process with ``attrs["cut"]`` (#664) says of one compile only.
-_OF_ONE_COMPILE = ("parts", "net_aliases", "moves", "part_copies", "copies", "index_loops")
+_OF_ONE_COMPILE = (
+    "parts",
+    "loop_parts",
+    "net_aliases",
+    "moves",
+    "part_copies",
+    "copies",
+    "index_loops",
+)
 
 
 def proc_facts_from(language: str | None, attrs: Mapping[str, Any]) -> ProcFacts:
@@ -420,6 +435,7 @@ def proc_facts_from(language: str | None, attrs: Mapping[str, Any]) -> ProcFacts
         language=str(language or ""),
         assigns=assigns,
         cond_reads=frozenset(attrs.get("cond_reads") or ()),
+        local_reads=frozenset(str(n) for n in attrs.get("local_reads") or ()),
         conditional=bool(attrs.get("conditional")),
         select_drops=tuple(
             (str(sel), str(value), tuple(str(n) for n in names))
@@ -434,6 +450,7 @@ def proc_facts_from(language: str | None, attrs: Mapping[str, Any]) -> ProcFacts
         holds=frozenset((str(reg), str(src)) for reg, src in attrs.get("holds") or ()),
         parts=attrs.get("parts") or {},
         loops=attrs.get("loops") or attrs.get("index_loops") or {},
+        loop_parts=attrs.get("loop_parts") or {},
         initial=bool(attrs.get("decl_init"))
         and not any(data or index for _lhs, _op, data, index in attrs.get("assigns") or ()),
         moves=()
@@ -552,6 +569,9 @@ class _Shape:
     temps: frozenset[str] = frozenset()
     #: ``(source root, register root)`` of :attr:`ProcFacts.holds` (#621).
     holds: frozenset[tuple[str, str]] = frozenset()
+    #: Roots of :attr:`ProcFacts.local_reads`, which may go anywhere (a subset of
+    #: ``logic``, #767).
+    local: frozenset[str] = frozenset()
 
 
 #: One process's reads of a cone: its assignments (``_Shape.transfers``) and
@@ -758,12 +778,13 @@ class _Classifier:
         gray_lhs: set[str] = set()
         logic_lhs: set[str] = unsure.intersection(drive_conf)
         transfers: list[tuple[str, str, frozenset[str], frozenset[str]]] = []
+        fixed = self._ix.fixed_genvars(proc) if facts.loop_parts else frozenset()
         for lhs, op, data, index in facts.assigns:
             lroot = drive_root.get(lhs)
             if lroot is None:
                 continue
             srcs = {r for r in map(root_of, data) if r is not None}
-            idx = {r for r in map(root_of, index) if r is not None}
+            idx = {r for r in map(root_of, set(index) - fixed) if r is not None}
             transfers.append((lroot, op, frozenset(srcs), frozenset(idx)))
             moves = op == "copy" or (
                 self._inverting
@@ -784,7 +805,8 @@ class _Classifier:
                 if op == "gray" and not idx:
                     gray_lhs.add(lroot)
         cond = {r for r in map(root_of, facts.cond_reads) if r is not None}
-        logic |= cond
+        local = frozenset(r for r in map(root_of, facts.local_reads) if r is not None)
+        logic |= cond | local
         holds: set[tuple[str, str]] = set()
         for lhs, name in facts.holds:
             source, register = root_of(name), drive_root.get(lhs)
@@ -803,6 +825,7 @@ class _Classifier:
             tuple(transfers),
             frozenset(r for r in map(drive_root.get, facts.blocking) if r is not None),
             frozenset(holds),
+            local,
         )
 
     def _is_bit(self, proc: str, data: tuple[str, ...], read: Mapping[str, str]) -> bool:
@@ -1256,7 +1279,7 @@ class _Classifier:
             pshape = self.shape(proc)
             if pshape is None:
                 return None
-            reads.append((pshape.transfers, pshape.cond))
+            reads.append((pshape.transfers, pshape.cond | pshape.local))
         # Every read of the memory is indexed, and not by the memory itself.
         read_idx: set[str] = set()
         for transfers, cond in reads:
@@ -1284,7 +1307,7 @@ class _Classifier:
                 if data and not idx:
                     return None
                 write_idx |= idx
-        if wshape.cond & mems:
+        if (wshape.cond | wshape.local) & mems:
             return None
         wregs = self._index_registers(write_idx, launch)
         rregs = self._index_registers(read_idx, capture)
