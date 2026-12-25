@@ -420,11 +420,6 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
-- **`update` stores the present size of a file that is left out of the build (#593).** The row of a
-  file that `exclude` or `max_file_size_kb` leaves out kept its old size when the file changed,
-  so `files` differed from that of a fresh build. An `update` that has something to do now writes
-  it; when only such a file changed, the database still counts as up to date. No schema or IR version change.
-
 - **A variable of a package or of `$unit` is followed into functions and tasks (#704).** A bare
   `v` of an imported package in a task or function of a module, and any variable that a
   package's own subroutine uses (`function g(); return v; endfunction`, called as `pk::g()`),
@@ -434,6 +429,11 @@ the major version, and schema changes ship with a migration.
   in an input of a gate primitive (`and u(w, d, f(d))`) is followed, too, and so is an `import` in a block
   of a process. **More crossings are listed.** Arguments, locals and
   constants of that name are no variables. No schema or IR version change.
+
+- **`update` stores the present size of a file that is left out of the build (#593).** The row of a
+  file that `exclude` or `max_file_size_kb` leaves out kept its old size when the file changed,
+  so `files` differed from that of a fresh build. An `update` that has something to do now writes
+  it; when only such a file changed, the database still counts as up to date. No schema or IR version change.
 
 - **A crossing through an interface port is listed (#572).** `b.q` of a port `bif b`, `bif.m b` or
   `interface b` lost the `q`, and a connection `.b(bus)` said nothing about what is behind it, so
