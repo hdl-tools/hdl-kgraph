@@ -4192,8 +4192,8 @@ Per task, median of 4 repetitions:
   clock summary and all rows are byte-identical in the four runs (1 245 / 791 / 489 / 303
   crossings, 15 reset crossings). The clock gate and the clock mux of the SoC are written once
   per library, and give the same clock in each branch, so no further compile is analysed. The
-  summary takes 12 to 20 s as before; it would take 78 to 97 s if every such net counted as a
-  choice.
+  summary takes 9 to 14 s and the build 21 to 45 s, before 9 to 14 s and 26 to 35 s: the same
+  within the noise. If every such net counted as a choice, the summary would take 78 to 97 s.
 
   **The clock bits of a register (#688).** Base 5cdb34c (with #685): the clock summary and all
   rows are byte-identical in the four runs. No clock pin of the design is on a bit of a vector.
