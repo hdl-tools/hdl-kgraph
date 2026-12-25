@@ -71,13 +71,14 @@ def test_past_the_limit(
 _BITS = """module top(input logic ca, cb, input logic [3:0] i, output logic x, y, z);
   typedef struct packed { logic [1:0] p; logic [1:0] r; } t;
   t w;
-  logic a_q, b_q, m;
+  logic a_q;
   always_ff @(posedge ca) w <= i;
   always_ff @(posedge cb) x <= w[0];
   always_ff @(posedge ca) a_q <= i[0];
-  always_ff @(posedge ca) b_q <= i[1];
-  assign m = i[2] ? a_q : (a_q ^ b_q);
-  always_ff @(posedge cb) z <= m;
+  always_ff @(posedge cb) begin
+    y <= a_q;
+    z <= i[2];
+  end
 endmodule
 """
 
@@ -85,11 +86,11 @@ endmodule
 def test_a_bit_that_is_not_known(tmp_path: Path) -> None:
     """Beside a command with one of the other reasons, whose texts stay."""
     (tmp_path / "top.sv").write_text(_BITS)
-    lines = ("-through [get_nets {w[0]}]", "-through [get_nets b_q] -through [get_nets m]")
+    lines = ("-through [get_nets {w[0]}]", "-through [get_nets a_q] -to [get_nets y]")
     rows, warnings, notes = _built(tmp_path, *lines)
-    assert {r["name"]: r.get("reason") for r in rows} == {"w[0]": "bits", "b_q m": None}
+    assert {r["name"]: r.get("reason") for r in rows} == {"w[0]": "bits", "a_q y": None}
     assert len(warnings) == len(notes) == 2
     assert any(f"(line 3): {UNDECIDED_REASONS['bits']}, so" in w for w in warnings)
     assert any("(line 4): a -from or -to net is one of several nets" in w for w in warnings)
     assert any(f"({UNDECIDED_REASONS['bits']})" in n and "w[0] (c.sdc:3)" in n for n in notes)
-    assert any("(several -from/-through/-to options" in n and "b_q m" in n for n in notes)
+    assert any("(several -from/-through/-to options" in n and "a_q y" in n for n in notes)
