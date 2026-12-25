@@ -204,6 +204,7 @@ def test_the_rdc_view_reads_the_generated_clocks(tmp_path: Path, fixtures_dir: P
 def test_sources_default_to_no_configured_top(tmp_path: Path, fixtures_dir: Path) -> None:
     # A caller that passes no source nets reads them itself (no configured
     # top), in both builders, and gets what the clock payload used.
+    from hdl_kgraph.graph.shapes import Shapes
     from hdl_kgraph.storage import summaries
 
     root = tmp_path / "d"
@@ -213,14 +214,20 @@ def test_sources_default_to_no_configured_top(tmp_path: Path, fixtures_dir: Path
     view = clocks.clock_view(g)
     sources = clocks.graph_generated_sources(g)
     assert sources
-    expected = clocks._declared_safe_crossings(g, view, sources=sources)[:3]
-    assert clocks._declared_safe_crossings(g, view)[:3] == expected
+    held = clocks.GraphBitFacts(g)
+
+    def shapes() -> Shapes:
+        return Shapes(held.design, held.names)
+
+    expected = clocks._declared_safe_crossings(g, view, sources=sources, shapes=shapes)[:3]
+    assert clocks._declared_safe_crossings(g, view, shapes=shapes)[:3] == expected
     assert expected[0]
     with SqliteStore(db)._connect() as conn:
         assert summaries._sql_generated_sources(conn) == sources
         names = summaries._Names(conn)
         sql_view = summaries.clock_view_sql(conn)
-        assert summaries._declared_safe_crossings(conn, sql_view, names)[:3] == expected
+        found = summaries._declared_safe_crossings(conn, sql_view, names, shapes=shapes)
+        assert found[:3] == expected
 
 
 def test_edges_of_the_pass_one_and_the_source_nets() -> None:

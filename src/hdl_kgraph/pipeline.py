@@ -1816,6 +1816,7 @@ def _execute(
             units[found.relpath] = StoredUnit(
                 ir=ir_codec.ir_to_json(ir), macro_events="[]", included="[]"
             )
+            file_warnings = list(ir.warnings)  # an object alias it cannot follow (#691)
         elif found.language in (
             Language.C,
             Language.CPP,

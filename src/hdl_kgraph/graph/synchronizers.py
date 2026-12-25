@@ -34,7 +34,9 @@ CLOCKED_BY / READS / DRIVES edges the chain rests on):
   assignments of an edge-sensitive process in statement order (#261):
   ``m1 = a; m2 <= m1;`` is recorded as ``m2 copy [a]``, one stage, and the
   register ``m1``, which nothing then reads (``attrs["blocking"]`` names it,
-  :meth:`_Classifier._dead`), is no branch of the chain.
+  :meth:`_Classifier._dead`), is no branch of the chain. What reads another bit
+  of a vector than a stage drives is no reader of that stage (#685,
+  :mod:`hdl_kgraph.graph.bit_reach`).
 * **Gray** (``gray``): a multi-bit crossing into an n-flop synchronizer whose
   source register is loaded from a binary-to-gray conversion (``b ^ (b >> 1)``,
   in its own process or in the combinational next-state that feeds it). A
@@ -64,7 +66,8 @@ of several. A register loaded with its own inverse (``t <= ~t``) is a toggle.
 Hints (evidence ``attribute`` / ``name``, confidence capped at
 :data:`SYNC_HINT_CAP`, ``stages`` ``None``): only when the structure is
 *inconclusive*, not when it disqualifies — a first-stage register that fans out
-to several flops, or a process with no register-transfer facts (VHDL, but for #519; the
+to several flops, none of which uses it in logic (#685), or a process with no
+register-transfer facts (VHDL, but for #519; the
 SystemVerilog facts are always recorded, so an SV process without them is a
 stale pre-#190 IR and gets no hint, which keeps a stale summary conservative).
 An ``ASYNC_REG``-style attribute (``(* ASYNC_REG = "TRUE" *)``, any
@@ -342,6 +345,7 @@ class ProcFacts:
     conditional: bool = False
     #: ``(select, value, names)``: the names the process no longer reads when
     #: the net *select* is tied to *value* (``attrs["select_drops"]``, #236).
+    #: The value may be :data:`~hdl_kgraph.graph.selects.SOME_BIT` (#693).
     select_drops: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
     #: The names an edge-sensitive process assigns with a blocking assignment
     #: (``attrs["blocking"]``, #261); ``assigns`` already resolves its reads.
@@ -378,6 +382,8 @@ class NetFacts:
     port: bool = False
     #: An output port: nothing outside its unit drives it.
     output: bool = False
+    #: An ``inout`` port: driven from both sides.
+    inout: bool = False
     unpacked_dims: str = ""
     #: The numbers of the generate blocks it is declared in (#476).
     blocks: tuple[int, ...] = ()
@@ -442,6 +448,7 @@ def net_facts_from(name: str, attrs: Mapping[str, Any]) -> NetFacts:
         conditional=bool(attrs.get("conditional")),
         port=attrs.get("direction") is not None,
         output=str(attrs.get("direction")).lower() in ("output", "out", "buffer"),
+        inout=str(attrs.get("direction")).lower() == "inout",
         unpacked_dims=str(attrs.get("unpacked_dims") or ""),
         undeclared=bool(attrs.get("undeclared")),
         blocks=tuple(attrs.get("blocks") or ()),
@@ -556,8 +563,11 @@ class _Classifier:
         base_id: Callable[[str], str],
         elements: ElementReads | None = None,
         joined: frozenset[Question] = frozenset(),
+        bits: BitReach | None = None,
     ) -> None:
         self._ix = index
+        #: Tells the readers of one bit of a net from those of another (#685).
+        self._bits = bits
         self._elements = elements
         self._facts = facts
         self._base = base_id
@@ -566,8 +576,9 @@ class _Classifier:
         #: Those whose answer is one for several instances of a module that could
         #: not be told apart: the strictest verdict holds (:meth:`_strictest`).
         self._joined = joined
-        #: The ends of the chain being walked, with fewer than two stages so far.
-        self._short: set[str] = set()
+        #: The ends of the chain being walked, with fewer than two stages so far,
+        #: each with the process that drives it there.
+        self._short: set[tuple[str, str]] = set()
         #: Whether its first stage is read outside its process, too.
         self._branches = False
         self._fronts: dict[tuple[str, str, str, bool], _Front] = {}
@@ -583,8 +594,9 @@ class _Classifier:
         self._through = False
         #: The registers of the chain being walked.
         self._path: set[str] = set()
-        #: Final-stage nets (and their plain buffers) of the chain being walked.
-        self._finals: set[str] = set()
+        #: Final-stage nets (and their plain buffers) of the chain being walked,
+        #: each with the process that drives it there.
+        self._finals: set[tuple[str, str]] = set()
         #: The walk reached an SV process with no transfer facts (a stale IR).
         self._stale = False
         #: The walk reached any process without transfer facts (stale or VHDL).
@@ -608,6 +620,9 @@ class _Classifier:
         #: (``n_flop``) verdicts: the requests a registered enable may load
         #: from (#235). A gray pointer is no request.
         self.sync_bits: dict[tuple[str, str], set[str]] = {}
+        #: (launch root, capture root) -> ``(synchronized net, the process that drives
+        #: it)``: the other drivers of a vector write bits that may not be (#685).
+        self.sync_drivers: dict[tuple[str, str], set[tuple[str, str]]] = {}
         #: (launch root, capture root) -> launching registers of the ``gray``
         #: crossings between them, with that verdict's confidence; the
         #: pointers :meth:`async_fifo` looks for.
@@ -627,6 +642,20 @@ class _Classifier:
         self.ask(net, "readers")
         found: list[str] = self._ix.readers.get(net, [])
         return found
+
+    def _readers_of(self, net: str, owner: str) -> list[str]:
+        """The other processes that may read a bit of *net* that *owner* drives
+        (#685): what reads another bit of a vector is behind another register."""
+        return [
+            reader
+            for reader in self._readers(net)
+            if reader != owner and (self._bits is None or self._bits.meets(owner, net, reader))
+        ]
+
+    def _drivers_of(self, net: str, reader: str) -> list[str]:
+        """What may drive a bit of *net* that *reader* reads (#685)."""
+        found = self._drivers(net)
+        return found if self._bits is None else self._bits.sources(net, reader)
 
     # -- per-process shape -------------------------------------------------- #
     def _name(self, node_id: str) -> str | None:
@@ -872,7 +901,7 @@ class _Classifier:
         # A stage before the second must feed only the next one.
         if acc < 1 and not self_loop:
             self._lookers.update(self._ix.lookers.get(reg, {}).values())
-        outside = not self_loop and any(r != proc for r in self._readers(reg))
+        outside = not self_loop and bool(self._readers_of(reg, proc))
         self._branches = self._branches or outside
         fans = reg in shape.logic or outside
         if fans and acc >= 1:
@@ -922,7 +951,7 @@ class _Classifier:
         asked = self.asked
         if asked is not None and k >= 2:
             self.asked = set()
-        readers = [r for r in self._readers(reg) if r != owner]
+        readers = self._readers_of(reg, owner)
         stages: list[str] = []
         buffers: list[str] = []
         logic = used_in_logic
@@ -959,7 +988,7 @@ class _Classifier:
             )
         if k < 2:
             self._lookers.update(self._ix.lookers.get(reg, {}).values())
-            self._short.add(reg)
+            self._short.add((reg, owner))
             if len(readers) == 1:
                 self.ask(reg, "fanout")  # one process, of how many instances?
         if k < 2 and len(readers) > 1:
@@ -988,14 +1017,14 @@ class _Classifier:
     def _add_final(self, reg: str, owner: str) -> None:
         """Record a synchronized net and the plain buffers it feeds directly. The
         verdict on this crossing does not rest on these: what uses one asks."""
-        self._finals.add(reg)
+        self._finals.add((reg, owner))
         asked, self.asked = self.asked, None
-        for reader in self._ix.readers.get(reg, []):
-            if reader == owner or reader in self._ix.proc_domain or reader in self._ix.ambiguous:
+        for reader in self._readers_of(reg, owner):
+            if reader in self._ix.proc_domain or reader in self._ix.ambiguous:
                 continue
             shape = self.shape(reader)
             if shape is not None and reg not in shape.logic:
-                self._finals |= shape.edges.get(reg, set()) - {reg}
+                self._finals |= {(net, reader) for net in shape.edges.get(reg, set()) - {reg}}
         self.asked = asked
 
     def handshake(self, sig: str, proc: str, launch: str, capture: str) -> Synchronizer | None:
@@ -1024,8 +1053,11 @@ class _Classifier:
             return None
         found: dict[str, float] = {}
         bits = self.sync_bits.get((launch, capture), set())
+        by = self.sync_drivers.get((launch, capture), set())
         for cond in sorted(shape.cond):
-            self._enable_sources(cond, held[0], qualifiers, bits, False, found, 1, 1, frozenset())
+            self._enable_sources(
+                cond, proc, held[0], qualifiers, bits, by, False, found, 1, 1, frozenset()
+            )
         if not found:
             return None
         names = self.sync_via.get((launch, capture), {})
@@ -1039,58 +1071,82 @@ class _Classifier:
     def _enable_sources(
         self,
         net: str,
+        reader: str,
         domain: str,
         qualifiers: Mapping[str, float],
         bits: set[str],
+        by: set[tuple[str, str]],
         behind: bool,
         found: dict[str, float],
         comb: int,
         regs: int,
         seen: frozenset[str],
     ) -> None:
-        """The synchronized nets (*qualifiers*) a capture enable *net* is
-        derived from, into *found*: *net* itself, or one reached back through
-        at most *comb* combinational processes and *regs* registers of
-        *domain*, with no combinational process behind a register. Behind a
-        register (*behind*) only the single-bit requests in *bits* count; in
-        front of one, any synchronized net."""
-        if net in qualifiers and (not behind or net in bits):
+        """The synchronized nets (*qualifiers*, driven by the processes in *by*) a
+        capture enable *net* of *reader* is derived from, into *found*: *net*
+        itself, or one reached back through at most *comb* combinational processes
+        and *regs* registers of *domain*, with no combinational process behind a
+        register. Behind a register (*behind*) only the single-bit requests in
+        *bits* count; in front of one, any synchronized net."""
+        if net in qualifiers and (not behind or net in bits) and self._drives_all(by, net, reader):
             self.ask(net, "net")
             found[net] = max(found.get(net, 0.0), qualifiers[net])
             return
         if net in seen:
             return
         seen = seen | {net}
-        for drv in self._drivers(net):
-            if drv in self._ix.ambiguous:
-                continue
-            clocked = self._ix.proc_domain.get(drv)
-            if clocked is None:
-                if comb < 1:
-                    continue
-                for root, _conf, _sig in self._ix.reads.get(drv, []):
-                    self._enable_sources(
-                        root, domain, qualifiers, bits, behind, found, comb - 1, regs, seen
-                    )
-                continue
-            if clocked[0] != domain or regs < 1:
-                continue
-            # A register of the capture domain loaded straight from the
-            # request: its data (``start_q <= req_m & ~req_d``), or, when it
-            # only loads constants (``if (req_m && !req_d) start_q <= 1'b1``),
-            # its process's conditions. No logic before it: a register
-            # decoded from a synchronized word is not a request.
-            shape = self.shape(drv)
-            if shape is None:
-                continue
-            srcs: set[str] = set()
-            for lhs, _op, data, index in shape.transfers:
-                if lhs == net:
-                    srcs |= data | index
-            if not srcs:
-                srcs = set(shape.cond)
-            for src in sorted(srcs - {net}):
-                self._enable_sources(src, domain, qualifiers, bits, True, found, 0, regs - 1, seen)
+        drivers = self._drivers_of(net, reader)
+        parts: list[dict[str, float]] = []
+        for drv in drivers:
+            part: dict[str, float] = {}
+            for src, comb_left, regs_left in self._before_enable(net, drv, domain, comb, regs):
+                late = behind or regs_left < regs
+                self._enable_sources(
+                    src, drv, domain, qualifiers, bits, by, late, part, comb_left, regs_left, seen
+                )
+            parts.append(part)
+        if self._bits is not None and not all(parts):
+            return  # *reader* may read the bit of a driver without a request (#685)
+        for part in parts:
+            for source, conf in part.items():
+                found[source] = max(found.get(source, 0.0), conf)
+
+    def _before_enable(
+        self, net: str, drv: str, domain: str, comb: int, regs: int
+    ) -> list[tuple[str, int, int]]:
+        """The nets that *drv* makes the enable *net* of, each with the
+        combinational processes and registers that may still come before it."""
+        if drv in self._ix.ambiguous:
+            return []
+        clocked = self._ix.proc_domain.get(drv)
+        if clocked is None:
+            reads = self._ix.reads.get(drv, []) if comb >= 1 else []
+            return [(root, comb - 1, regs) for root, _conf, _sig in reads]
+        if clocked[0] != domain or regs < 1:
+            return []
+        # A register of the capture domain loaded straight from the
+        # request: its data (``start_q <= req_m & ~req_d``), or, when it
+        # only loads constants (``if (req_m && !req_d) start_q <= 1'b1``),
+        # its process's conditions. No logic before it: a register
+        # decoded from a synchronized word is not a request.
+        shape = self.shape(drv)
+        if shape is None:
+            return []
+        srcs: set[str] = set()
+        for lhs, _op, data, index in shape.transfers:
+            if lhs == net:
+                srcs |= data | index
+        if not srcs:
+            srcs = set(shape.cond)
+        return [(src, 0, regs - 1) for src in sorted(srcs - {net})]
+
+    def _drives_all(self, by: set[tuple[str, str]], net: str, reader: str) -> bool:
+        """Whether the synchronizers *by* drive each bit of *net* that *reader* may
+        read (#685), as far as the bits are looked at."""
+        if self._bits is None:
+            return True
+        found = self._bits.sources(net, reader)
+        return bool(found) and all((net, driver) in by for driver in found)
 
     # -- async FIFO memory (#218) ------------------------------------------- #
     def async_fifo(
@@ -1495,9 +1551,11 @@ class _Classifier:
         if sync is not None and not is_unsynchronized(sync) and sync.kind != "handshake":
             out = self.sync_out.setdefault((launch, capture), {})
             via = self.sync_via.setdefault((launch, capture), {})
+            finals = {net for net, _owner in self._finals}
+            self.sync_drivers.setdefault((launch, capture), set()).update(self._finals)
             if sync.kind == "n_flop":
-                self.sync_bits.setdefault((launch, capture), set()).update(self._finals)
-            for net in self._finals:
+                self.sync_bits.setdefault((launch, capture), set()).update(finals)
+            for net in finals:
                 held = out.get(net)
                 if (
                     held is None
@@ -1544,7 +1602,7 @@ class _Classifier:
                 status != "ok"
                 and not self._branches
                 and self.hint(sig, proc) is None
-                and not any(self._any_stage(reg, capture, 1) for reg in ends)
+                and not any(self._any_stage(*end, capture, 1) for end in ends)
             ):
                 # No instance has a further stage: unsafe for each, whatever is
                 # in front of it, and no reason to tell them apart. A net before
@@ -1580,15 +1638,15 @@ class _Classifier:
             self.unsync = why
             return None
         ends = [
-            reg
-            for reg in sorted(self._short)
+            (reg, owner)
+            for reg, owner in sorted(self._short)
             if not self._joined.isdisjoint({(reg, "readers"), (reg, "fanout")})
         ]
         if any(q in self._joined for q in asked if q[1] == "shape") or (ends and sync.stages):
             self.unsync = Unsynchronized("no_synchronizer")
             return None
         # A hint counts for each instance, unless logic follows its first stage.
-        if any(self._into_logic(reg, capture, 1) for reg in ends):
+        if any(self._into_logic(*end, capture, 1) for end in ends):
             self.unsync = Unsynchronized("logic_in_chain")
             return None
         wide = []
@@ -1605,24 +1663,28 @@ class _Classifier:
             return dataclasses.replace(sync, kind="multi_bit_n_flop")
         return sync
 
-    def _into_logic(self, reg: str, domain: str, hops: int) -> bool:
-        """Whether one of the readers of *reg*, each of another instance, uses
-        it in logic of *domain*, as :meth:`_continue` finds for a sole one."""
-        return self._any_reader(reg, domain, "logic", hops)
+    def _into_logic(self, reg: str, owner: str, domain: str, hops: int) -> bool:
+        """Whether one of the readers of *reg*, which *owner* drives, uses it in
+        logic of *domain*, as :meth:`_continue` finds for a sole one."""
+        return self._any_reader(reg, owner, domain, "logic", hops)
 
-    def _any_stage(self, reg: str, domain: str, hops: int) -> bool:
+    def _any_stage(self, reg: str, owner: str, domain: str, hops: int) -> bool:
         """Whether one of the readers of *reg* is a further clean stage."""
-        return self._any_reader(reg, domain, "ok", hops)
+        return self._any_reader(reg, owner, domain, "ok", hops)
 
-    def _any_reader(self, reg: str, domain: str, status: str, hops: int) -> bool:
-        for reader in self._readers(reg):
+    def _any_reader(self, reg: str, owner: str, domain: str, status: str, hops: int) -> bool:
+        for reader in self._readers_of(reg, owner):
             if reader in self._ix.proc_domain:
                 if self.stage(reg, reader, domain, 1, hops)[1] == status:
                     return True
             elif reader not in self._ix.ambiguous and hops < MAX_SYNC_STAGES:
                 shape = self.shape(reader)
-                nets = shape.edges.get(reg, set()) - {reg} if shape is not None else set()
-                if any(self._any_reader(net, domain, status, hops + 1) for net in sorted(nets)):
+                if shape is None:
+                    continue
+                if status == "logic" and reg in shape.logic:
+                    return True
+                nets = sorted(shape.edges.get(reg, set()) - {reg})
+                if any(self._any_reader(net, reader, domain, status, hops + 1) for net in nets):
                     return True
         return False
 
@@ -1728,6 +1790,10 @@ class _Classifier:
                 else "no_synchronizer"
             )
             self.unsync = Unsynchronized(reason)
+            return None
+        if any(self._into_logic(*end, capture, 1) for end in sorted(self._short)):
+            # Several processes read the first stage, one of them in logic (#685).
+            self.unsync = Unsynchronized("logic_in_chain")
             return None
         kind = "n_flop"
         if wide and self.gray(sig, driver) is not None:
@@ -1854,6 +1920,7 @@ def classify_with_reasons(
     base_id: Callable[[str], str],
     elements: ElementReads | None = None,
     joined: frozenset[Question] = frozenset(),
+    bits: BitReach | None = None,
 ) -> tuple[list[Synchronizer | None], list[Unsynchronized | None]]:
     """:func:`classify_crossings` plus, for each ``None``, why (#203): an
     :class:`Unsynchronized` exactly where the synchronizer is ``None``.
@@ -1861,9 +1928,10 @@ def classify_with_reasons(
     without it every wide register counts whole. *joined* are the questions
     whose answer mixes instances that could not be told apart (#656,
     :func:`hdl_kgraph.graph.shared_cells.settle`): a verdict that rests on one
-    is the strictest of any instance."""
+    is the strictest of any instance. *bits* tells the readers of the bits of a
+    vector apart (#685)."""
     crossings = list(crossings)
-    classifier = _Classifier(index, facts, base_id, elements, joined)
+    classifier = _Classifier(index, facts, base_id, elements, joined, bits)
 
     def one_use(found: Callable[[], Synchronizer | None]) -> Synchronizer | None:
         """A verdict on how data is qualified, of one instance."""

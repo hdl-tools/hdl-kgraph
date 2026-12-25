@@ -295,8 +295,10 @@ dead-end silently. Ambiguous matches render as `[~0.6]`.
 
 VHDL names are case-insensitive (normalized to lowercase, original casing
 kept in attrs); `tree` and `query` cross the language boundary in both
-directions, and a VHDL configuration overriding a component's default
-binding is honored. Cross-language matches are by name at confidence ≤0.8 —
+directions, and a VHDL configuration or configuration specification overriding a
+component's default binding is honored
+([how](../usage/analyses.md#vhdl-component-bindings)). An object alias is read as the
+object ([how](../usage/analyses.md#vhdl-object-aliases)). Cross-language matches are by name at confidence ≤0.8 —
 never 1.0 — because vendor tools may bind differently (case folding,
 library prefixes, extended/escaped identifiers, generic-dependent
 wrappers); the score is the honest contract.
