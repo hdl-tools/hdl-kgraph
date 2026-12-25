@@ -1657,6 +1657,11 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
 
   The reason is part of the grouping key, so the occurrences merged into one
   entry share it.
+- <a id="cdc-generate-loop-synchronizer"></a>**The variable of a generate loop is no mux select
+  (#749).** With `m[g] <= w[g]; o[g] <= m[g];` in `for (genvar g = ...)`, each iteration has two
+  flops for one bit, so the verdict is the one of `m <= w; o <= m;`: `multi_bit_n_flop`. An index
+  with a net in it (`w[i]`, `w[i + g]`) is a mux and stays `logic_in_chain`. So does a shift
+  register over the iterations (`s[g] <= s[g-1]`), since its number of stages depends on them.
 - <a id="cdc-inverters"></a>**An inverter is no glitch logic (#606).** It has one
   input, which changes once per edge of the launching clock, so `assign n = ~a_q;` in front
   of a synchronizer is `n_flop`, as `assign n = a_q;` is, and so is `m <= ~a_q; q

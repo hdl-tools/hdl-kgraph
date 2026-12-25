@@ -15959,3 +15959,39 @@ def test_incremental_matches_full_type_parameters(
     assert updated != before
     run_build(tmp_path)
     assert updated == _tables(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "kind"),
+    [
+        ("<= w[g];", "<= w[i];", "logic_in_chain"),
+        ("genvar g = 0; g < 4; g++", "genvar h = 0; h < 4; h++", "logic_in_chain"),
+        ("m[g] <= w[g];", "", None),
+    ],
+    ids=["run_time", "other_name", "gone"],
+)
+@pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
+def test_incremental_matches_full_generate_loop_synchronizer(
+    tmp_path: Path, fixtures_dir: Path, old: str, new: str, kind: str | None, back: bool
+) -> None:
+    """#749: the select of a synchronizer in a generate loop changes."""
+
+    def kinds() -> list[str]:
+        found = json.loads(_clock_summary(tmp_path) or "{}")["cdc_suspects"]
+        return [(e["synchronizer"] or {"kind": e["why"]})["kind"] for e in found]
+
+    shutil.copy(fixtures_dir / "cdc_generate_loop_synchronizer" / "top.sv", tmp_path)
+    text = (tmp_path / "top.sv").read_text()
+    assert old in text
+    texts, expected = [text, text.replace(old, new)], [["multi_bit_n_flop"], [kind] if kind else []]
+    if back:
+        texts, expected = texts[::-1], expected[::-1]
+    (tmp_path / "top.sv").write_text(texts[0])
+    run_build(tmp_path)
+    assert kinds() == expected[0]
+    (tmp_path / "top.sv").write_text(texts[1])
+    _update(tmp_path)
+    updated = _tables(tmp_path)
+    assert kinds() == expected[1]
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)

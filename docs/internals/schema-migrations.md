@@ -2039,3 +2039,10 @@ one by position has in the INSTANCE attr `param_overrides`: its branches
 (`[["W", "4", [...]], ["V", "2"]]`). Its ref in a skipped branch has the confidence 0.6. No
 table, column, metadata key or IR encoding changes. `update` rebuilds a database another
 version of the tool wrote (#526); until then both overrides stay at 1.0.
+
+### Genvars in selects need no bump (#749)
+
+#749 leaves the variable of a generate loop around the process out of the index names in the `assigns`
+attr (`["m", "copy", ["w"], []]`, not `["g"]`), except where a net is made of itself. No table, column,
+metadata key or IR encoding changes. `update` rebuilds a database another version of the tool wrote
+(#526); until then such a synchronizer is `logic_in_chain`.

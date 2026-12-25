@@ -11,6 +11,11 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **A synchronizer written in place in a generate loop is recognized (#749). Fewer false alarms.**
+  `m[g] <= w[g]; o[g] <= m[g];` in a `for (genvar g = ...)` was `logic_in_chain`, since `g` counted as
+  a run-time index. It is `multi_bit_n_flop` now, as `m <= w; o <= m;` is, and one flop alone is
+  `no_synchronizer`. An index with a net in it is still logic. No schema or IR version change.
+
 - **A type parameter has its position among the parameters (#586). Fewer false alarms.** With
   `#(parameter type T = logic, parameter int K = 0)`, `el #(logic, 3)` set `K` to `logic` and `3` to
   nothing. `T` is a PARAMETER node now, with `is_type`, and `K` is 3. The same goes for parameters

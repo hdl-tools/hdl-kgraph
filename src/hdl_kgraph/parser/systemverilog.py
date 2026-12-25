@@ -595,6 +595,8 @@ _LOOP_HEAD_RE = re.compile(
 
 #: Net name -> the selects it is named with, ``""`` for all of the net (#632).
 _Parts = dict[str, set[str]]
+#: What one assignment moves: ``(lhs root, op, data roots, index roots)`` (#190).
+_Fact = tuple[str, str, tuple[str, ...], tuple[str, ...]]
 
 
 def _known_parts(parts: _Parts) -> dict[str, list[str]]:
@@ -4859,7 +4861,7 @@ class _Walker(_WalkerBase[_Scope]):
             if kind is EdgeKind.READS:
                 self._read_in.setdefault(name, set()).add(where)
         reads = set(self._read_in)
-        facts: set[tuple[str, str, tuple[str, ...], tuple[str, ...]]] = set()
+        facts: set[_Fact] = set()
         # #272: a clocked process walks a task it calls as if written in place.
         # Of several it may mean, each is a branch of the walk (#575).
         walked: dict[int, list[_Inline | None]] = {}
@@ -4915,6 +4917,8 @@ class _Walker(_WalkerBase[_Scope]):
         # ``[lhs, op, data roots, index roots]`` per assigned root, ``op`` being
         # ``copy`` / ``gray`` / ``logic``, or ``invert`` / ``not`` (#606, see
         # :meth:`_inversion`). Lists, so cached IRs round-trip.
+        named = [*sites.drives, *sites.reads, *sites.skipped_drives, *sites.skipped_reads]
+        facts = self._without_genvars(body, facts, named, bool(calls))
         proc.attrs["assigns"] = [
             [lhs, op, list(data), list(index)] for lhs, op, data, index in sorted(facts)
         ]
@@ -4963,6 +4967,53 @@ class _Walker(_WalkerBase[_Scope]):
         self._record_select_drops(proc, picks, sites.reads, set(), locals_ | called | only_other)
         self._record_elements(proc, body, reads - called, locals_)
         return reads
+
+    def _without_genvars(
+        self, body: TSNode, facts: set[_Fact], named: Iterable[TSNode], calls: bool
+    ) -> set[_Fact]:
+        """*facts* of the process *body* without the variables of the generate loops
+        around it among the index roots (#749): in each iteration such an index is a
+        constant, no mux. A net that such an index selects and that takes from itself
+        (``s[g] <= s[g-1]``) keeps it, since how many stages that is depends on the
+        iterations; the selects are those of *named*, the references to nets in *body*.
+        So does a name that a declaration inside the loop hides or, with *calls*, one
+        that may be a net of the unit in a subroutine."""
+        genvars: set[str] = set()
+        hidden: set[str] = set(self._unit_names) if calls else set()
+        parent = body.parent
+        while parent is not None and parent.type not in _UNIT_DECL_TYPES:
+            if parent.type == "generate_block" and not _chain_block(parent):
+                hidden |= self._genblk_scope_of(parent)[1]
+            elif parent.type == "loop_generate_construct":
+                init = self._child(parent, "genvar_initialization")
+                ident = self._child(init, *_IDENTIFIER_TYPES) if init is not None else None
+                if ident is not None:
+                    genvars |= {self._text(ident).strip()} - hidden
+            parent = parent.parent
+        if not genvars:
+            return facts
+        own: dict[str, set[str]] = {}  # net -> the words in its selects
+        for node in named:
+            whole = self._whole_term(node)
+            while whole.parent is not None and whole.parent.type in (
+                "hierarchical_identifier",
+                "variable_lvalue",
+                "net_lvalue",
+            ):
+                whole = whole.parent
+                if whole.type != "hierarchical_identifier":
+                    break
+            words = _WORD_RE.findall(self._text(whole))
+            for name in {self._root_name(node), self._hier_root(node)}:
+                own.setdefault(name, set()).update(words)
+
+        def moved(fact: _Fact) -> _Fact:
+            lhs, op, data, index = fact
+            if lhs in data and (calls or not genvars.isdisjoint(own.get(lhs, genvars))):
+                return fact
+            return lhs, op, data, tuple(n for n in index if n not in genvars)
+
+        return set(map(moved, facts))
 
     # -- the parts of nets a process names (#632) ---------------------------
 
@@ -5153,7 +5204,7 @@ class _Walker(_WalkerBase[_Scope]):
         node: TSNode,
         state: _BlockingState,
         locals_: set[str],
-        facts: set[tuple[str, str, tuple[str, ...], tuple[str, ...]]],
+        facts: set[_Fact],
     ) -> _BlockingState:
         """The transfer facts of a clocked process in statement order (#261).
 
@@ -5208,7 +5259,7 @@ class _Walker(_WalkerBase[_Scope]):
         inline: _Inline | None,
         state: _BlockingState,
         locals_: set[str],
-        facts: set[tuple[str, str, tuple[str, ...], tuple[str, ...]]],
+        facts: set[_Fact],
     ) -> _BlockingState:
         """:meth:`_blocking_walk` of an inlined task's body."""
         if inline is None:
@@ -5226,7 +5277,7 @@ class _Walker(_WalkerBase[_Scope]):
         node: TSNode,
         state: _BlockingState,
         locals_: set[str],
-        facts: set[tuple[str, str, tuple[str, ...], tuple[str, ...]]],
+        facts: set[_Fact],
     ) -> _BlockingState:
         for child in node.children:
             state = self._blocking_walk(child, state, locals_, facts)
@@ -5237,7 +5288,7 @@ class _Walker(_WalkerBase[_Scope]):
         assignment: TSNode,
         state: _BlockingState,
         locals_: set[str],
-        facts: set[tuple[str, str, tuple[str, ...], tuple[str, ...]]],
+        facts: set[_Fact],
     ) -> _BlockingState:
         """One assignment's facts with the blocking values that reach it
         substituted; a blocking one then sets its targets in *state*."""
@@ -5309,9 +5360,7 @@ class _Walker(_WalkerBase[_Scope]):
             return set()
         return {self._text(names[0])}
 
-    def _assign_facts(
-        self, assignment: TSNode, locals_: set[str]
-    ) -> list[tuple[str, str, tuple[str, ...], tuple[str, ...]]]:
+    def _assign_facts(self, assignment: TSNode, locals_: set[str]) -> list[_Fact]:
         """``(lhs root, op, data roots, index roots)`` for one assignment (#190).
 
         ``op`` is ``copy`` when the RHS only moves bits (identifiers,
@@ -5635,7 +5684,8 @@ class _Walker(_WalkerBase[_Scope]):
             if root and root not in seen:
                 seen.add(root)
                 self._dataflow_ref(EdgeKind.READS, proc.id, root, ident, role="rhs")
-        for (root, where), sure in self._called_reads(expr):
+        called = self._called_reads(expr)
+        for (root, where), sure in called:
             if where is None and root in seen:
                 continue
             self._dataflow_ref(
@@ -5648,7 +5698,8 @@ class _Walker(_WalkerBase[_Scope]):
                 blocks=None if where is None else list(where),
             )
         op, data, index = self._rhs_facts(expr)
-        proc.attrs["assigns"] = [[name, op, list(data), list(index)]]
+        facts = self._without_genvars(decl, {(name, op, data, index)}, idents, bool(called))
+        proc.attrs["assigns"] = [[lhs, op, list(d), list(i)] for lhs, op, d, i in facts]
         self._copies.process(proc, False, ()).copies.append((name, self._text(expr)))
         proc.attrs["cond_reads"] = []
         picks: dict[tuple[str, str], list[TSNode]] = {}
@@ -5844,7 +5895,7 @@ class _Walker(_WalkerBase[_Scope]):
                 emit(EdgeKind.READS, name, lvalue, "rhs")
         for name in sorted(out_index):
             emit(EdgeKind.READS, name, inst, "rhs")
-        facts: set[tuple[str, str, tuple[str, ...], tuple[str, ...]]] = set()
+        facts: set[_Fact] = set()
         out_op = "logic"
         if gate in ("buf", "not") and len(ops) == 1 and ops[0] in _MOVES:
             out_op = ops[0] if gate == "buf" or ops[0] == "not" else "invert"
