@@ -2047,6 +2047,14 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   or of a register (a divider) have no source in common, so they are apart. An instance in a
   loop is then analysed per element where the elements are on different clocks, and a
   process in a loop per clock.
+  - <a id="clock-register-bit"></a>**Only the bits that are clocks count as clocks (#688).** With
+    `always_ff @(posedge g[1]) z <= g[2];`, `g[2]` is data, and its crossing from the clock
+    of `g` to `g[1]` is listed, also through ports. Reading the clock bit itself as data lists
+    nothing, as for a clock register of its own. A bit counter is the usual case: `g[2]` read
+    on `g[1]` is a crossing, unless SDC says that they are one clock. An index that is not
+    known (`g[i]`) may be another bit, so it is listed. If the bit on the clock pin is not
+    known, all of `g` counts as one clock (`undecided_clock_bits`). A bit that is a clock only
+    behind a port is data in all other places.
   - In VHDL, `ck(0)`, `ck <= cb & ca;`, `ck <= (others => clk);` and `gck(i) <= clk and en(i);`
     are read the same way. A concurrent assignment of whole scalar signals (`clk2 <= clk;`) is
     not: as before, both are domains.

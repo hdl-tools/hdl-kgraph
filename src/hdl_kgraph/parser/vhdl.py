@@ -782,7 +782,8 @@ class _Walker(_WalkerBase[_Scope]):
     def _clock_parts(self, proc: Node, site: TSNode, terms: Iterable[tuple[str, str]]) -> None:
         """``attrs["parts"]["c"]`` and ``attrs["loops"]`` of the process *proc*, as the
         SystemVerilog parser records them (#661). *terms*: the clocks and how each
-        is written; an index reads ``[0]``."""
+        is written; an index reads ``[0]``. ``["r"]`` has the parts that *site* names of a
+        vector of which it is clocked by a bit (#688), those in its clock too."""
         found: dict[str, set[str]] = {}
         for name, text in terms:
             found.setdefault(name, set()).add(vhdl_select(text[len(name) :]))
@@ -790,6 +791,14 @@ class _Walker(_WalkerBase[_Scope]):
         if not loops and not any(any(texts) for texts in found.values()):
             return
         proc.attrs["parts"] = {"c": {name: sorted(held) for name, held in sorted(found.items())}}
+        names: list[tuple[str, TSNode]] = []
+        self._collect_names(site, names)
+        reads: dict[str, set[str]] = {name: set() for name in found if any(found[name])}
+        for name, ref in names:
+            if name in reads:
+                reads[name].add(vhdl_select(net_text(ref)[len(name) :]))
+        if reads:
+            proc.attrs["parts"]["r"] = {name: sorted(held) for name, held in sorted(reads.items())}
         if loops:
             proc.attrs["loops"] = loops
 

@@ -672,6 +672,7 @@ def select_links(
     guarded: Iterable[tuple[str, str]],
     unlinked: set[str] | None = None,
     clock_nets: Iterable[str] = (),
+    data: Iterable[str] = (),
 ) -> list[Link]:
     """The select bindings as directed links, per instance context (#224).
 
@@ -684,17 +685,19 @@ def select_links(
     binding through two candidate definitions, or both halves of an inout,
     can repeat), keeping the highest confidence. The sources of the dropped
     ones are added to *unlinked*. *clock_nets* are more alias-roots a link must not
-    touch.
+    touch, *data* those it may after all (:meth:`AliasView.data_nets`, #688), also
+    from a clock: the bit that it drives is one, and can be read as data in logic.
     """
     ctx = view.contexts
-    hot = _target_roots(view, guarded).union(clock_nets)
+    data = set(data)
+    hot = _target_roots(view, guarded).union(clock_nets) - data
     best: dict[tuple[str, str], float] = {}
     for inst, formal, actual, conf, outward in selects:
         pairs = [(formal, actual)] if ctx is None else ctx.pairs([(inst, formal, actual, conf)])
         for f, a in pairs:
             src, dst = (f, a) if outward else (a, f)
             rs, rd = view.find(src), view.find(dst)
-            if rs == rd or rs in hot or rd in hot:
+            if rs == rd or rd in hot or (rs in hot and rd not in data):
                 if unlinked is not None:
                     unlinked.add(src)
                 continue
@@ -1858,14 +1861,42 @@ class AliasView:
         copies = (c for n in nets for c in ([n] if ctx is None else ctx.copies(n)))
         return {self.find(net) for net in copies if not self.is_look(net)}
 
+    def clock_parts(self) -> dict[str, list[tuple[str, str]]]:
+        """The alias-roots of the nets of which only bits are clocks, all known ->
+        ``(net, select)`` of each (#688): the other bits are data, like those of a net
+        whose bits are clocks behind a port only."""
+        if self.bits is None:
+            return {}
+        ctx, parts = self.contexts, self.bits.parts
+        out: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        whole: set[str] = set()
+        for net in sorted({net for _node, net in self.bits.clocked}):
+            for held in [net] if ctx is None else ctx.copies(net):
+                if net in parts:
+                    out[self.find(held)] += [(held, select) for select in parts[net]]
+                else:
+                    whole.add(self.find(held))
+        return {root: held for root, held in out.items() if root not in whole}
+
+    def data_nets(self) -> set[str]:
+        """The roots of :meth:`clock_parts` and those of the nets whose bits are clocks
+        behind a port only: their other bits, and a clock read in logic, are data."""
+        clocks, ctx = self.bit_nets() - self.clock_parts().keys(), self.contexts
+        nets = () if self.bits is None else self.bits.parts
+        return {
+            self.find(c) for n in nets for c in ([n] if ctx is None else ctx.copies(n))
+        } - clocks
+
     def bits_of(self, net: str, select: str, whole: bool = False) -> list[str]:
         """The ids of the bits *select* (``[1]``, ``""`` for all) of *net*, a real id
         or a per-instance copy (#661): *net* itself where its bits are one clock.
-        With *whole*, all of them are the net itself, too."""
+        With *whole*, all of them are the net itself, too, and so are the bits that are
+        data beside a clock (#688)."""
         if self.bits is None or base_id(net) not in self.bits.nets:
             return [net]
         found = self.bits.of(base_id(net), select)
-        if whole and not select:
+        data = base_id(net) in self.bits.parts and select not in self.bits.nets[base_id(net)]
+        if whole and (not select or data):
             found = [*found, base_id(net)]
         path = ctx_path(net)
         return found if path is None else [ctx_id(bit, path) for bit in found]
@@ -2760,6 +2791,7 @@ def alias_view(
         if clock_edges is not None:
             clock_edges = [e for src, dst in clock_edges for e in bits.edge(src, dst, True)]
         bindings = bit_bindings(bindings, bits)
+        selects += bits.data
         copies = [*(c for c in copies if (c[0], c[1], c[2]) not in bits.replaced), *bits.assigns]
         gates = [*gates, *bits.gates]
     view = _resolve_aliases(
@@ -2781,6 +2813,7 @@ def alias_view(
     view.looks = looks
     gate_sources(view, gates, drives)
     clock_nets = view.bit_nets()  # behind the gates: none of them is a clock pin's
+    data = view.data_nets()  # nets with bits that are none (#688)
     if bits is not None:
         view.target_roots |= clock_nets
         whole = bits.net_gates
@@ -2792,10 +2825,11 @@ def alias_view(
             clocked if clock_edges is None else clock_edges,
             view.unlinked,
             clock_nets,
+            data,
         )
     if expressions:
         clock_roots = _target_roots(view, clocked if clock_edges is None else clock_edges)
-        clock_roots |= clock_nets
+        clock_roots = (clock_roots | clock_nets) - data
         view.expressions = expression_links(
             expressions, view.placed, lambda net: view.find(net) in clock_roots
         )
@@ -12387,6 +12421,8 @@ class CdcIndex:
     held_nets: set[str] = field(default_factory=set)
     reset_nets: set[str] = field(default_factory=set)
     one_step_nets: set[str] = field(default_factory=set)
+    #: The nets of which only bits are clocks (:meth:`AliasView.clock_parts`, #688).
+    clock_parts: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
     #: The nets each ``[cdc] same_clock`` group resolves to (#248), with their
     #: pattern's instance path, one sorted list per canonical group
     #: (:func:`same_clock_nets`), so the RDC view can match its own roots.
@@ -12629,6 +12665,7 @@ def cdc_analysis(
         elif held[0] != root:
             proc_domain[proc] = ("", 0.0)  # multi-clock process: ambiguous
     clock_nets |= view.bit_nets()
+    clock_parts = view.clock_parts()
     # Reset nets: the alias roots of RESETS targets (#213).
     # Not one still merged with data of another instance (#651).
     reset_nets = {
@@ -12712,6 +12749,7 @@ def cdc_analysis(
         held_nets=set(static_roots),
         reset_nets=reset_nets,
         one_step_nets=set(reset_nets) | set(network.carrying),
+        clock_parts=clock_parts,
     )
     reach = static_values.reach if tied.bits and isinstance(static_values, ties.Ties) else None
     constant, true = constant_reads(tied, reach and reach(index, view), readers, drivers)
@@ -12737,7 +12775,10 @@ def cdc_analysis(
         static_roots,
         links,
     )
-    crossings = _reader_crossings(proc_domain, tied_reads, clock_nets, sig_domain)
+    # What reads a net with bits that are clocks may read another one (#688):
+    # ``synchronizers.refine_crossings`` looks at its bits.
+    no_data = clock_nets - clock_parts.keys()
+    crossings = _reader_crossings(proc_domain, tied_reads, no_data, sig_domain)
     seen = {(c[0], c[2], c[3], c[4]) for c in crossings}
 
     def missed(
@@ -12747,7 +12788,7 @@ def cdc_analysis(
         """The crossings a rerun of the bridge finds and the real run does not."""
         return sorted(
             c
-            for c in _reader_crossings(proc_domain, reads, clock_nets, rerun)
+            for c in _reader_crossings(proc_domain, reads, no_data, rerun)
             if (c[0], c[2], c[3], c[4]) not in seen
         )
 
@@ -13302,6 +13343,13 @@ def refine_static(index: CdcIndex, facts: Any, bits: Any = None) -> None:
 
     if index.static:
         index.static = synchronizers.refine_crossings(index, index.static, facts, base_id, bits)
+    if index.clock_parts:  # a clock read as data is no crossing that the cap hides (#688)
+        index.capped = [
+            key
+            for key in index.capped
+            if key[0] not in index.clock_parts
+            or (bits is not None and bits.reads_data(key[2], key[0]))
+        ]
 
 
 #: Cap on the tied nets and on the hidden crossings' nets the clock payload

@@ -30,6 +30,15 @@ the major version, and schema changes ship with a migration.
   for the wrong name; the same goes for ties, clocks and instances (`genblk1.gg.u`), and for the
   instance paths in the output. A lone `if` or `case` in a `case` item without `begin` / `end`
   adds no block, as in an `else if` (IEEE 1800 §27.5). No schema or IR version change.
+- **The other bits of a register of which one bit is a clock are data (#688). More crossings
+  are listed.** `always_ff @(posedge g[1]) z <= g[2];` listed nothing, with no warning: all of
+  `g` counted as a clock, and a clock read as data is no crossing. `g[2]` is listed now, also
+  through ports, in expressions and in VHDL. Reading `g[1]` itself still lists nothing. The bits
+  of a counter that are read on a clock made of another bit become rows; a
+  `create_generated_clock ... -divide_by 1` or `[cdc] same_clock` says that they are one clock. The
+  clock is named `g[1]` instead of `g`, or like a port that it is connected to. A flop on
+  `g[1]` no longer makes `s` in `assign g[1] = s;` a driver of the other bits, which gave false
+  rows. No schema version change; VHDL needs a rebuild, which `update` does.
 
 - **A VHDL instance that connects by position goes by the ports of its component (#696). More
   crossings are listed.** With `component ea is port (d, ck : ...)` and `u : ea port map (a, cb,

@@ -331,6 +331,9 @@ _FIXTURE_SETS = [
     ["cdc_tie_instances/top.vhd", "cdc_tie_instances/top.sdc"],
     # #685: synchronizer cells on the bits of a vector.
     ["cdc_synchronizer_bits/top.sv", "cdc_synchronizer_bits/clocks.sdc"],
+    # #688: a register of which one bit is a clock.
+    ["cdc_clock_register_bit/top.sv", "cdc_clock_register_bit/clocks.sdc"],
+    ["cdc_clock_register_bit/top.vhd"],
     # #579: connections of `ifdef branches that stand for each other.
     ["positional_branches/top.sv"],
     ["positional_branches/commas.sv"],
