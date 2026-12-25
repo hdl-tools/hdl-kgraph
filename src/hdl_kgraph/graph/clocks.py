@@ -10390,8 +10390,8 @@ def note_undecided(index: CdcIndex, undecided: Iterable[str]) -> None:
     ):
         notes: dict[tuple[str, str, int], set[str]] = defaultdict(set)
         for tc in sorted(found & index.false_path_notes.keys()):
-            why = index.sdc_undecided_why.get(tc) if source == "sdc_undecided_false_path" else None
-            notes[index.false_path_notes[tc]] |= why or {""}
+            known = index.sdc_undecided_why if source == "sdc_undecided_false_path" else {}
+            notes[index.false_path_notes[tc]] |= known.get(tc) or {""}
         rows = [r for r in rows if r["source"] != source] + [
             {
                 "source": source,
@@ -11709,8 +11709,8 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
             halves[str(row.get("file"))].append(int(row.get("line", 0)))
             continue
         if source == "sdc_undecided_false_path":
-            where = (str(row.get("file")), str(row.get("reason") or ""))
-            undecided[where].append(int(row.get("line", 0)))
+            why = str(row.get("reason") or "")
+            undecided[(str(row.get("file")), why)].append(int(row.get("line", 0)))
             continue
         if source == "sdc_partial_false_path":
             partial[str(row.get("file"))].append(int(row.get("line", 0)))
