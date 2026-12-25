@@ -530,8 +530,10 @@ clock gates, dividers, declarations (`wire k = ca;`), gate primitives and instan
 bits of a vector, and with copies, gates or buffers behind the net. Branches that all give
 it the same clock are none: a clock gate that is written once for each library, as an
 `assign` or as an instance, costs no further analysis. Not seen are branches
-inside one assignment, different declarations of one module, and a driver that is a
-black box, as nothing says what it drives: build with `-D` for these.
+inside one assignment or inside the event of an `always` (`@(posedge`, a branch with `ca`,
+one with `cb`, `)`), where only the branch without defines counts, different declarations of
+one module, and a driver that is a black box, as nothing says what it drives. There is no
+warning for these: build with `-D`.
 
 `query cdc` and `query rdc` list what the compile without defines has, and what only
 the others have, marked `[ifdef: with X]` (`only_with` in JSON) and at 0.6 at most.
