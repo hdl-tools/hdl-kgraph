@@ -64,7 +64,7 @@ from hdl_kgraph.graph import primitives
 from hdl_kgraph.graph.builder import _SCOPED_REF_KINDS, RefRecord
 from hdl_kgraph.graph.clocks import SDC_CLOCK_EVIDENCE
 from hdl_kgraph.graph.summary import BUILDERS
-from hdl_kgraph.ids import file_node_id, stub_node_id
+from hdl_kgraph.ids import file_node_id, is_placeholder, stub_node_id
 from hdl_kgraph.parser.package_tasks import PackageTask
 from hdl_kgraph.schema import (
     CONFIDENCE_AMBIGUOUS,
@@ -1390,7 +1390,8 @@ class SqliteStore:
                 "SELECT 1 FROM nodes WHERE kind = ? AND language IN (?, ?) "
                 "AND json_extract(attrs, '$.type_text') IS NULL "
                 "AND json_extract(attrs, '$.net_type') IS NULL "
-                "AND json_extract(attrs, '$.unresolved') IS NULL LIMIT 1",
+                "AND json_extract(attrs, '$.unresolved') IS NULL "
+                "AND json_extract(attrs, '$.refers_to') IS NULL LIMIT 1",
                 (
                     NodeKind.SIGNAL.value,
                     Language.VERILOG.value,
@@ -2173,7 +2174,7 @@ def _diff_stub_edges(
     rewrite (#495). Both link paths hand over every stub and its edges."""
 
     def is_net(kind: str, attrs: Any) -> bool:
-        return kind == NodeKind.SIGNAL.value and bool(attrs.get("unresolved"))
+        return kind == NodeKind.SIGNAL.value and is_placeholder(attrs)
 
     stored_nets = {
         node_id

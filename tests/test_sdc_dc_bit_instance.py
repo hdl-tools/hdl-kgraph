@@ -53,6 +53,12 @@ def _result(payload: dict[str, Any]) -> tuple[list[str], list[str]]:
     return _names(payload.get("cdc_suppressed", [])), _names(payload["cdc_suspects"])
 
 
+def _both(obj: str) -> str:
+    """A false path to *obj*, which names bit 0 of a register, and to bit 1 (#692)."""
+    paths = [f"set_false_path -to {name}" for name in (obj, obj.replace("_0_", "_1_"))]
+    return "; ".join(paths)
+
+
 def _element(name: str, *others: str) -> tuple[list[str], list[str]]:
     """*name* waived, the flop ``s``'s ``a_q`` and *others* listed."""
     return [name], sorted(["a_q", *others])
@@ -162,7 +168,7 @@ def test_ties_and_clocks(tmp_path: Path, fixtures_dir: Path, line: str, warning:
 def test_an_array_elsewhere_hides_no_register(
     tmp_path: Path, fixtures_dir: Path, obj: str, waived: list[str]
 ) -> None:
-    payload, warnings = _built(tmp_path, fixtures_dir, "units.sv", f"set_false_path -to {obj}")
+    payload, warnings = _built(tmp_path, fixtures_dir, "units.sv", _both(obj))
     assert _result(payload)[0] == waived
     assert "a_q" in _result(payload)[1]
     assert warnings == []
@@ -175,14 +181,11 @@ def test_an_array_elsewhere_hides_no_register(
         ("none.sv", "[get_pins s_reg_0_/D]", (["a_q"], [])),
         ("other.sv", "[get_cells s_reg_0_]", _FLOP),
         ("other.sv", "[get_pins s_reg_0_/D]", _FLOP),
-        # The array is named with its block's scope (#415), an index past its
-        # bounds names no element, nor does one index of two (#328).
+        # The array is named with its block's scope (#415), and one index of two
+        # names no element (#328).
         ("block.sv", "[get_cells s_reg_0_]", _FLOP),
         ("block.sv", "[get_pins s_reg_0_/D]", _FLOP),
-        ("bounds.sv", "[get_cells s_reg_3_]", _FLOP),
-        ("bounds.sv", "[get_pins s_reg_3_/D]", _FLOP),
-        ("bounds.sv", "[get_cells {s_reg[3]}]", _FLOP),
-        ("dims.sv", "[get_cells s_reg_1_]", _FLOP),
+        ("dims.sv", "[get_cells s_reg_0_]", _FLOP),
     ],
 )
 def test_the_register_is_named(
@@ -192,6 +195,16 @@ def test_the_register_is_named(
     obj: str,
     result: tuple[list[str], list[str]],
 ) -> None:
-    payload, warnings = _built(tmp_path, fixtures_dir, design, f"set_false_path -to {obj}")
+    payload, warnings = _built(tmp_path, fixtures_dir, design, _both(obj))
     assert _result(payload) == result
     assert warnings == []
+
+
+@pytest.mark.parametrize(
+    "obj", ["[get_cells s_reg_3_]", "[get_pins s_reg_3_/D]", "[get_cells {s_reg[3]}]"]
+)
+def test_an_index_past_the_array_is_a_bit(tmp_path: Path, fixtures_dir: Path, obj: str) -> None:
+    """It names no element (#328) but one of the four bits of the register (#692)."""
+    payload, _w = _built(tmp_path, fixtures_dir, "bounds.sv", f"set_false_path -to {obj}")
+    assert "a_q" in _result(payload)[1]
+    assert [row["source"] for row in payload["unmatched_names"]] == ["sdc_partial_false_path"]

@@ -1505,6 +1505,15 @@ SDC names get CONSTRAINS edges, with `via`, through the instances that a configu
 as through other instances. No attr, table, column or IR encoding changes; `update` rebuilds a
 database another version of the tool wrote (#526).
 
+### VHDL component ports need no bump (#696)
+
+#696 records the ports of each component declaration, in order, in the optional attr
+`components` of the ARCHITECTURE, ENTITY or VHDL_PACKAGE that holds it: per name a list of
+`{"blocks": [...], "ports": [...]}`. An INSTANCE of `work.pk.c` has `component_package`. The
+CONNECTS edge of a connection by position has the name of the port instead of a position where
+the component is known. No table, column or IR encoding changes; `update` rebuilds a database
+another version of the tool wrote (#526).
+
 ### VHDL object aliases need no bump (#691)
 
 #691 replaces an object alias by what it names before the facts of a file are taken. New
@@ -1543,6 +1552,12 @@ rebuilds a database another version of the tool wrote (#526).
 `source_count` to the entries of `cdc_suspects` in the `clock_domains` payload, only where one
 entry stands for several uses of such a module. No node, edge, attr, table or metadata key
 changes. `update` rebuilds a database another version of the tool wrote (#526).
+
+### Synchronizers on the bits of a vector need no bump (#685)
+
+#685 changes the verdict (`synchronizer`, `why`) of crossings whose synchronizer drives one
+bit of a vector, or whose first stage feeds logic beside a flop. The bits come from facts
+that are stored since #632. No node, edge, attr, table or metadata key changes.
 
 ### Ties per instance need no bump (#657)
 
@@ -1675,6 +1690,21 @@ and `instance`, and the attrs and edges of the same code by hand. It is on the g
 only, not in the stored parse results. No table, column or metadata key changes;
 `update` rebuilds a database another version of the tool wrote (#526).
 
+### Variables of a package need no bump (#573)
+
+#573 stores a `SIGNAL` for each variable of an SV package and of `$unit`, with
+`attrs["shared"]` (`"package"` or `"unit"`), a child of the `PACKAGE` or `FILE` node. A
+`PACKAGE` that exports gets `exports` (`[[package, name or "*"], ...]`). For `pk::v` in a unit the link adds a `SIGNAL` without a file: its id is
+`~net:<unit id>.pk::v`, its name `pk::v`, and `attrs["refers_to"]` the qualified name of the
+variable. The new edge kind `refers_to` goes from it to the variable. The stub of an undeclared net
+that no reference makes an implicit net (LRM 6.10) has `attrs["undeclared"]`. All of this
+is added, so `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put, and the first `update` after
+an upgrade is a full build anyway (#526).
+
+An `update` that changes a file with such a package, or with one that exports, links the
+design as a whole (the parse stays incremental): the units that use it may mean another
+net now, and `ref_index` does not tell which they are.
+
 ### The branches of ports and connections need no bump (#579)
 
 #579 binds a positional connection of a skipped `` `ifdef `` branch to its port in
@@ -1764,6 +1794,23 @@ since the tool changed
 and `IR_CODEC_VERSION` stay put. The meta key `header_scope` ([#497](#the-module-of-a-shared-header-needs-no-bump-497))
 is still written; it matters for the headers that like-named packages share, whose
 nodes stay stored once.
+
+### A false path on some bits of a vector needs no bump (#692)
+
+#692 reads which bits a `set_false_path` names from the pattern on its CONSTRAINS edge, and
+the bits of a crossing from the attrs of #632. `unmatched_names` of `clock_domains` has a new
+`source`, `sdc_partial_false_path`, with the keys of `sdc_undecided_false_path`. No node, edge,
+table, column or metadata key changes, and an `update` of a database another version of the
+tool wrote rebuilds it (#526).
+
+### A tie on some bits of a vector needs no bump (#693)
+
+#693 reads which bits a `set_case_analysis` names from the pattern on its CONSTRAINS edge.
+The `select_drops` attr of a PROCESS or a connection can have a third value besides `"0"`
+and `"1"`: `"some"`, for what is not read when some bit of the select is 1, where that
+differs from `"1"`. An `unmatched_names` entry of `clock_domains` can have
+`bits_unknown: true`. No node, edge, table, column or metadata key changes, and an `update`
+of a database another version of the tool wrote rebuilds it (#526).
 
 ### Ties behind copies and inversions need no bump (#428)
 

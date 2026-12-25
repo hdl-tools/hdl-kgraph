@@ -55,6 +55,7 @@ constraint has one of four effects on a crossing:
 | `set_false_path` with several options including a net | suppress only the crossings that match every option together; a `-to` port (`get_ports`) is a path endpoint and matches no crossing | [false paths](#sdc-async-groups) |
 | `set_false_path -through` a net on the combinational path (assigns, combinational `always`) from the launching flop to the crossing net, in one option or several | suppress when every path from the launching flop passes through the option's nets; when only some do, or the path cannot be followed, the crossing stays listed and the command is a `sdc_undecided_false_path` entry | [false paths](#sdc-async-groups) |
 | `set_false_path` on a pin of a hierarchical instance (`get_pins u/d`, a module port), alone or with other options | suppress only the crossings whose paths pass that pin, not every one on its net: those that go on into `u` (an input pin) or come out of it (an output pin) (#515); a `get_nets` object (`get_nets u/d`) names the whole net | [false paths](#sdc-async-groups) |
+| `set_false_path` on some bits of a vector (`get_nets {w[3:0]}`, `get_cells {w_reg[0]}`, `get_cells w_reg_0_`) | suppress only the crossings whose bits are all named, by one command or by several; one that also takes another bit, or whose bits are not known, stays listed, and the command is a `sdc_partial_false_path` or `sdc_undecided_false_path` entry (#692) | [bits](#false-path-bits) |
 | `set_false_path` with only one of `-setup` / `-hold` or `-rise` / `-fall`, or an object named only by `-rise_*` or only by `-fall_*` options | Nothing alone; halves on the same net or clock pair combine, across SDC files | [false paths](#sdc-async-groups) |
 | `set_case_analysis 0` / `1` (`zero`, `one`, `1'b0`, `1'b1`) on a net, port, pin or a register's output pin (`get_pins sel_reg/Q`, `/q`, #403, #437); `rise` / `fall` tie nothing | tie; a flop reading the tied net itself stays listed; a tied mux select passes only the operand it picks | [case analysis](#sdc-case-analysis) |
 | `set_multicycle_path`, `set_max_delay`, `set_min_delay`, `set_input_delay`, `set_output_delay` | Stored, not read by CDC / RDC | — |
@@ -87,6 +88,7 @@ matched, take their place in this order too (#322):
 | `sdc_port_waiver` | A `get_ports` false path that matches a top-level port but waives some crossing only through a sub-module port | `file`, `line`, `declared_in`, `command`, `waived`, `waived_count` |
 | `sdc_half_false_path` | A one-check, one-transition or one-edge false path that no other false path of the build completes | `name` (its objects), `file`, `line` |
 | `sdc_undecided_false_path` | A false path that the graph cannot match to a crossing, which stays listed: several options it cannot match together, a `-through` net or instance, or a pin of a hierarchical instance (#429, #515), on only some of the combinational paths into the crossing (#327, #340), or an instance object, a register name or a net under one element of an array or loop it cannot match (#329, #343, #350, #387; past the element cap, or a net the elements share, #349) | `name`, `file`, `line` |
+| `sdc_partial_false_path` | A false path on some bits of a vector (`{w[0]}`, `{w_reg[0]}`, `w_reg_0_`) that covers some of the bits a crossing takes, or may take, but not all of them, so the crossing stays listed (#692) | `name` (its objects), `file`, `line` |
 | `sdc_pin_feed_through` | A `-to` input pin or `-from` output pin of a hierarchical instance (`get_pins u/d`, `get_pins u/q`) that the path of a crossing passes on its way to (from) a flop outside the instance: no end of that path, so the crossing stays listed (#518). Also when the same line waives other crossings; not when some other line waives every crossing of this kind. Since #522 also a pin whose path ends in the reset of a flop, and a `-from` inout pin, which cover no path past logic | `file`, `line`, `role` (`to` / `from`), `listed` (the names of the crossings' nets, at most 5, plus `listed_signal_count` past that), and last `reason` (`reset` / `inout`) in the cases of #522 |
 | `sdc_generated_clock` | A generated clock whose master is not known, while some `get_clocks -include_generated_clocks` object is read; for `reason: "source"`, an optional `object` (the first `-source` object that names no net and that a hint says how to write), then `flattened` / `indexed` / `in_block` for it, as for `sdc_clock` (#413, #476) | `file`, `line`, `reason` (`source`, `master_clock`, `chain`) |
 | `sdc_other_top` | A path that names something at the top level of one unit and fits only further down in another unit that nothing instantiates, with no `[build].top` to say which the file is for (#647): `named_in`, the units it names something in (at most five, plus `named_in_count` past that), and `below`, the paths that name the others (at most three, plus `below_count` past that). It does take effect on what it names. `role: "source"` for a `-source` object of a generated clock | `file`, `line`, `command` or `clock`, `named_in`, `below` |
@@ -456,6 +458,26 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   crossings they may waive stay listed`.
   Two lone `-through` commands that each cover some of the paths are each
   said, and the crossing stays listed: they are not combined.
+  <a id="false-path-bits"></a>**An object can name some bits of a vector (#692).**
+  `{w[0]}`, `{w[3:1]}`, `{w_reg[0]}`, `{w_reg[0]/C}`, `w_reg_0_` and `w_0_` name those bits
+  only; until #692 each waived the crossings of every bit, silently. The bits are followed from
+  the launching flop to the capturing one ([which bits a reader takes](#vector-bits)), and **a
+  crossing is waived only when each bit that crosses is waived**, by one command or by several:
+  with `x <= w[0]; y <= w[1]; z <= w;`, `-through [get_nets {w[0]}]` waives `x` only, and
+  `{w[0] w[1]}`, `{w[1:0]}`, `{w[*]}`, a `foreach` over the bits and one line per bit waive what
+  `w` does. `-to [get_cells {z_reg[0]}]` names a bit of the capturing register in the same way.
+  - What stays listed for another bit is a `sdc_partial_false_path` entry, with the build warning
+    `c.sdc: 1 set_false_path command(s) that name only some of the bits a crossing may take
+    (line 3), so it stays listed` and a `query cdc` note.
+  - An index outside the range names no net (`{w[7]}` of `logic [1:0] w`), and the command says
+    so. Of a range, only the part inside counts.
+  - Not known, so that the crossing stays listed with a `sdc_undecided_false_path` entry: a bit
+    of a net whose dimensions are not known (a struct, a type without a declaration, a parameter that differs per
+    instance), of a black box's pin, or more indexes than the net has dimensions. Naming the
+    whole net always works.
+  - Not told apart: which bit goes to which in a copy of a whole vector (`x <= w`, `assign z =
+    w`). `-from {w_reg[0]} -to {x_reg[0]}` for each bit leaves the crossing listed, with the
+    note; so does one command on `{z[0]}` and one on `{w[1]}`.
   A `-from` / `-to` object may name a flop by its synthesized register
   name (#316), as Vivado and Design Compiler name an inferred flop:
   `get_cells a_q_reg` (a bus bit `a_q_reg[3]` or `a_q_reg[*]` names the
@@ -483,16 +505,15 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   crossing, and a CDC net the capturing process resets on); `get_cells`
   does. Since #328 a register name may also be:
   - a Design Compiler bit after `change_names -rules verilog`
-    (`a_q_reg_3_`, `mem_reg_1__2_`), naming the whole register as
-    `a_q_reg[3]` does, but only when `a_q` is a vector (a packed or VHDL
+    (`a_q_reg_3_`, `mem_reg_1__2_`), naming the bit that
+    `a_q_reg[3]` does ([bits](#false-path-bits)), but only when `a_q` is a vector (a packed or VHDL
     range, or an integer type) or, since #589, has unpacked dimensions
     (`logic a_q [4]`) or a named type (`word_t a_q`, whose width is not
     looked up): a one-bit `b_q` has no `b_q_reg_0_`. `get_nets a_q_3_` and
     `get_nets mem_1__2_` name such a net's bit in a false path (#589), as
     `get_nets {a_q[3]}` does, when no net has the name as written. A
     `set_case_analysis` reads neither the array, the named type nor the
-    `get_nets` form: a select is taken as one bit wide, so one tied bit would
-    tie all of `if (a_q)`. The
+    `get_nets` form. The
     two bit forms never read one name two ways (`x_reg_3__reg` is the
     register of a signal `x_reg_3_`);
   - a glob stem (`get_cells a_*_reg`, `*_reg`, `?_q_reg`, `[ab]_q_reg`,
@@ -1497,7 +1518,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   attribute (`(* ASYNC_REG = "TRUE" *)`, any `*sync*`/`*cdc*` attribute) on
   a first-stage register, else a `*sync*` / `*meta*` / `*_ffN` name — are
   used only when the structure is *inconclusive* (a first stage fanning out
-  to several flops; a VHDL process, for which no register-transfer facts are
+  to several flops, none of which uses it in logic (#685); a VHDL process, for which no register-transfer facts are
   recorded), never against a disqualifying structure, and are capped at
   **0.6** with `stages: null`. Not recognized: a FIFO memory whose pointers
   are not both `gray` (binary pointers synchronized bit by bit stay
@@ -1506,6 +1527,15 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   pointer belongs to, is `null` too), pulse/toggle synchronizers as such
   (their single-bit leg is an `n_flop`), and a negedge/posedge pair of one
   clock is treated as one domain.
+
+  <a id="cdc-synchronizer-bits"></a>**A synchronizer on one bit of a vector (#685).** With
+  `at u(.d(a), .q(ov[0])); at u2(.d(b), .q(ov[1]));` only what reads `ov[0]` is behind `u`,
+  so each bit has the verdict it has on a net of its own. A bit is known as
+  [below](#vector-bits). If it is not (`ov[i]` with a run-time index), or if one process
+  reads both bits, the readers of all of them count: logic behind any gives
+  `logic_in_chain`, and no attribute or name overrides it. For a `handshake`, too, the
+  enable has to read a synchronized bit: `ov[1]` with one flop is no request because
+  `ov[0]` has two, and `ov[i]` is one only if both have.
 
   **One constant bit of a wide net (#548).** `q[1]`, `q[K]` or `q[1][2]` through
   two flops is an `n_flop` when it is certain that one bit crosses: every read
@@ -1552,7 +1582,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
 
   | `why` (reason) | case |
   |---|---|
-  | `logic_in_chain` | the reader uses the crossing net in logic, a mux select or a condition; or a register before the second stage feeds logic, or fans out to several processes with no attribute/name hint to rescue it |
+  | `logic_in_chain` | the reader uses the crossing net in logic, a mux select or a condition; or a register before the second stage feeds logic, or fans out to several processes with no attribute/name hint to rescue it (none does if one of them uses it in logic) |
   | `logic_before_sync` | the capture side may be fine, but the crossing net is not a plain copy of the launching register: logic, a mux or a second register drives it, and that can glitch (`assign irq_o = en & pend;` in front of a 2-flop synchronizer; registering `irq_o` gives `n_flop`). [An inverter alone](#cdc-inverters) is not such logic. `via` is that process's qualified name (`timer.assign@230`) |
   | `no_synchronizer` | no second register stage follows the capture (a single flop, or the net is not registered at all) |
   | `unknown` | the walk reached a process without register-transfer facts (an IR built before #190, or VHDL with no hint), so no verdict can be given; rebuild, or read the RTL |
@@ -1657,9 +1687,10 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   (`for g(k)`) may leave iterations out, unless it is the range of the loop as written there.
   An instance that nothing binds, or `use open` leaves open, is a black box, as an
   instance of a SystemVerilog module without a source: the build counts it, its unit and ports,
-  under `unresolved`, and `hdl-kgraph query unresolved` lists it. Two things are not read: a
-  `generic map` in a binding, and the order of a component's ports where it is not
-  that of the entity's and the instance connects by position.
+  under `unresolved`, and `hdl-kgraph query unresolved` lists it. A connection by position goes
+  by the order of the component's ports, then by name or by the `port map` of the binding
+  (#696); by the order of the entity's if the build does not hold the component. A `generic map`
+  in a binding is not read.
 - <a id="vhdl-object-aliases"></a>**VHDL object aliases (#691).** With `alias x : std_logic is
   q;`, `x` is read as `q`: a crossing, a clock and an SDC path have the name `q`, and no net `x`
   is listed. An alias of a part is that part, in its own numbering: with `alias x :
@@ -1757,7 +1788,21 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   module has too many instances to analyse it per instance (4096 paths), a
   tie on some of them does not hold, and a warning says so (`... is one net with
   those of other instances, which are not analysed apart; it ties nothing`;
-  `not_apart: true` in the `unmatched_names` entry). A name without a query is a
+  `not_apart: true` in the `unmatched_names` entry). <a id="sdc-tie-bits"></a>A name of
+  some bits (`{s[3]}`, `{s[3:0]}`, `[get_pins s_reg_3_/Q]`) ties those bits (#693). When
+  all bits are tied, by one command or by several, that is a tie on `s`. Else `s` still
+  launches, and a tie on `s[3]` hides only what a process or a connection without a
+  clock makes of `s[3]` and of no other bit of `s` (`bf u0(.i(s[3]))`, `assign y =
+  s[3] & e;`); a generate loop over `s` reads all its bits. A port
+  on a part of `s` (`.i(s[3:2])`) takes the tie to its own bit (`i[1]`), if every
+  connection of the port that is analysed as one has it there. It does not go on to a bit of
+  another vector: with `assign w[0] = s[0]; assign w[1] = s[1];`, a tie on `s[0]` leaves the
+  crossing of `w[0]` listed. For `s` as a condition see
+  [below](#sdc-tie-selects). A bit that the net does not have, or of a net whose
+  dimensions are not known (a struct, a parameter that differs per instance), a name with fewer
+  indexes than the net has dimensions, and a bit of a black box's pin tie nothing, and a
+  warning says so (`... names no bits that are known to be of the net; it ties nothing`;
+  `bits_unknown: true`). Bits of a VHDL net are only read as a whole net. A name without a query is a
   pin or port, as with `get_pins`, in each way Tcl writes a word (#481): `u0/sel`, `{u0/sel}`,
   `"u0/sel"`, `[list u0/sel u1/sel]`, `u0/sel\[0\]`; the value may be in braces or
   quotes, too. The Quartus form `{u0:sel}` reads the
@@ -1831,7 +1876,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   re-parsed, the whole-design summaries are recomputed. `merge` unions the
   lists of its sources (#263, see [merge-design.md](merge-design.md)).
 
-  A mux whose select is tied passes only the operand the tied value picks
+  <a id="sdc-tie-selects"></a>A mux whose select is tied passes only the operand the tied value picks
   (#236). The parser records, per process, what a select tied to 0 or to 1
   does not pick (the `select_drops` fact): the other operand of a `?:`; in
   an `always` block, the `if`/`else if` arms it skips or does not reach and
@@ -1839,8 +1884,11 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   of the select with 1-bit labels); the other operands of an `&` / `&&`
   chain it makes 0 and of an `||` chain it makes 1, and of an
   `and`/`nand`/`or`/`nor` primitive. A select test is the bare net, `!s`,
-  `~s` (in a condition), or a comparison with a 1-bit literal; a select is
-  taken as one bit wide. Under the ties a process no longer reads a net only
+  `~s` (in a condition), or a comparison with a 1-bit literal. A
+  select of several bits is 0 when every bit is tied to 0, and true as soon as one is tied to
+  1 (#693): that decides `s`, `!s`, `s == 0`, `s != 0` and the `1'b0` item of a `case`,
+  but not `~s`, `s == 1'b1` or an item `1'b1`. A net of a named type counts as one of
+  several bits. Under the ties a process no longer reads a net only
   those parts read, so with `set_case_analysis 0` on `scan_mode`,
   `assign y = scan_mode ? scan_d : func_d;` passes `func_d`'s domain only,
   and a flop sampling `scan_mode ? scan_d : q` no longer captures `scan_d`.
@@ -1862,7 +1910,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   (`static_derived_count` counts them). Not followed: any
   other logic, a net or source of more than one bit (or of a named type, whose
   width is not known), as one tied bit says nothing of a copy of the vector, a
-  net with another driver, a copy in an `if`/`case` generate block or in one
+  net with another driver, one that something without source may drive (a pin of an
+  instance whose module is not in the sources, an output port that its module does not
+  drive, an `inout` port), a copy in an `if`/`case` generate block or in one
   `` `ifdef `` branch, an inversion in the connection of a port or gate (`.sel(~e)`), and `[cdc] static` nets, which have no value. A
   net with a tie of its own keeps it. An input port that several instances
   connect to different nets does not hand such a value on, unless the module is
@@ -1996,8 +2046,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     are read the same way. A concurrent assignment of whole scalar signals (`clk2 <= clk;`) is
     not: as before, both are domains.
   - An SDC object or a `[cdc] same_clock` member that names one bit (`[get_ports {ck[0]}]`,
-    `"u_pll.ck[1]"`) means that bit; one that names the whole net means all of them. A
-    `[cdc] static` pattern and `set_case_analysis` tie the whole net.
+    `"u_pll.ck[1]"`) means that bit; one that names the whole net means all of them. So do a
+    `[cdc] static` pattern and `set_case_analysis` (#693).
   - Where the bit is not known, the net stays one clock, and a build warning and
     `undecided_clock_bits` in the payload (`count`, `pins`, the first 5) say where: a run-time
     index (`posedge ck[sel]`), a loop with unknown bounds or more than 64 iterations, and a gate all of whose terms may
@@ -2209,6 +2259,27 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   function it calls reads), neither gets a synchronizer from it. All nets of
   the name count in a module with a syntax error, and for a name that no block
   around it declares. A hierarchical name (`gg.a_q`) is not followed.
+- **Variables of a package and of `$unit` (#573).** `logic v;` in a package, or
+  outside of any module, is one net for the whole design. A crossing through it is
+  listed whether the units say `pk::v`, `v` after an `import` (`pk::*` or `pk::v`, in
+  the unit, its header or the file), `v` or `$unit::v`, and as an operand, a target, a
+  clock, a reset or the actual of a port. So is one through a signal of a VHDL package
+  (`use work.pk.all;`, or `work.pk.v`). A unit's own `v` hides the others, an import of
+  the name comes before one of the whole package, and a package hands on what it
+  imports only with an `export`. Two packages that a unit imports whole and that both have a
+  `v` are both meant, at 0.6. Parameters, `const`s, enum members and functions of a
+  package are no nets. `$unit` ends with the file (and what it includes). A width counts as
+  declared: two flops do not synchronize a `logic [7:0]`. A package that is not in the build
+  gives a warning (`package 'pk' (of `pk::v`) is not in the build`), and a crossing
+  through `pk::v` is not listed; a bare `v` imported from it is an undeclared net,
+  whose width is not known, so two flops on it read `multi_bit_n_flop` (an implicit
+  net of a connection or an `assign` has one bit). Not followed: a bare `v` in the body of
+  a function or task, or any variable that a subroutine of a package uses (`pk::v` in a
+  subroutine of the module itself is followed), a static
+  member of a class (`cls::v`), and an SDC object (`get_nets v` names a net of the
+  hierarchy). `lint` says nothing of such a variable, as classes use them, too. If two
+  testbenches that are never run together use one variable, a crossing between them is
+  listed.
 - **A synchronizer in a package task of another file (#284).** The same
   inlining covers a package task called as `pkg::t()` or by the name an
   `import pkg::*` / `import pkg::t` (in the module or at file scope)
@@ -2481,8 +2552,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   above, and a `-through` instance is said when no crossing passes
   through it, #340). A `get_ports` pattern with a trailing bus bit
   select (`[get_ports {sw[*]}]`, `[get_ports led[3]]`, as a Vivado XDC
-  names the bits of a bus) names the bus port, as `get_pins` / `get_nets`
-  already dropped the bit select. Only a bit select is dropped (#298): a
+  names the bits of a bus) finds the bus port by its name without the select,
+  as `get_pins` / `get_nets` do; in a `set_false_path` it names those bits only
+  ([bits](#false-path-bits), #692). Only a bit select is read so (#298): a
   trailing `[N]`, `[*]` or `[N:M]` range (repeated, as `mem[1][2]`);
   any other bracket is a glob character class, so `[get_ports {x[ab]}]`
   matches the ports `xa` / `xb`, not `x`, and `[get_pins {u/x[ab]}]` the

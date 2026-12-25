@@ -85,8 +85,8 @@ def _listed(payload: dict[str, Any]) -> list[tuple[str, str, str]]:
         ("-from [get_cells qb_reg]", [_AB, _AC, _ZC]),
         ("-from [get_pins qb_reg/Q]", [_AB, _AC, _ZC]),
         ("-from [get_pins qb_reg/CK]", [_AB, _AC, _ZC]),
-        # A bus bit names the whole register, as a get_nets bit does (#281).
-        ("-from [get_cells {a_q_reg[1]}]", [_QA, _ZC]),
+        # A bus bit names that bit of the register (#692): `qc` takes it, not `qb`.
+        ("-from [get_cells {a_q_reg[1]}]", [_AB, _QA, _ZC]),
         ("-from [get_cells {a_q_reg[*]}]", [_QA, _ZC]),
         # With a clock in the other option.
         ("-from [get_cells z_q_reg] -to [get_clocks c]", [_AB, _AC, _QA]),
