@@ -1835,7 +1835,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   pin to use instead (`... matches no net; it ties nothing; 'D' is an
   input pin of the register, ...: name its output pin 'p1/sel_reg/Q' ...`).
   For a cell as the `-source` it names the clock pin first (`p1/div_reg/C`), as
-  the output of the divider is the generated clock itself.
+  the output of the divider is the generated clock itself. The note of `query cdc`
+  and `query rdc` says the same (#414); in the JSON, the entry's `source` and
+  `name` are what the hint is made of.
   The narrowing:
   - a hierarchical path (`u_dft_ctrl/scan_mode_o`, globs allowed) keeps the
     nets declared in a unit the path's instances reach, matched from the

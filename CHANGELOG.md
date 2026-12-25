@@ -39,6 +39,10 @@ the major version, and schema changes ship with a migration.
   clock is named `g[1]` instead of `g`, or like a port that it is connected to. A flop on
   `g[1]` no longer makes `s` in `assign g[1] = s;` a driver of the other bits, which gave false
   rows. No schema version change; VHDL needs a rebuild, which `update` does.
+- **`query cdc` and `query rdc` say what to write in place of a register's cell or input pin
+  (#414).** For `set_case_analysis 0 [get_pins sel_reg/D]`, or a clock on `div_reg/CK` or on a
+  cell, the build warning named the output pin to use, but the note said only that the object
+  matches no net. The JSON is unchanged.
 
 - **A VHDL instance that connects by position goes by the ports of its component (#696). More
   crossings are listed.** With `component ea is port (d, ck : ...)` and `u : ea port map (a, cb,
