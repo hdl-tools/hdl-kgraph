@@ -1513,6 +1513,12 @@ rebuilds a database another version of the tool wrote (#526).
 entry stands for several uses of such a module. No node, edge, attr, table or metadata key
 changes. `update` rebuilds a database another version of the tool wrote (#526).
 
+### Synchronizers on the bits of a vector need no bump (#685)
+
+#685 changes the verdict (`synchronizer`, `why`) of crossings whose synchronizer drives one
+bit of a vector, or whose first stage feeds logic beside a flop. The bits come from facts
+that are stored since #632. No node, edge, attr, table or metadata key changes.
+
 ### Ties per instance need no bump (#657)
 
 #657 changes which crossings a `set_case_analysis` or `[cdc] static` tie hides, and which

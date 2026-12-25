@@ -13742,6 +13742,16 @@ _HIDDEN_CASES = {
         "always_ff @(posedge cb) a_q <= d;", "assign a_q = r | e;",
         {"n_flop", "logic_before_sync"}, {"n_flop", "logic_before_sync"},
     ),
+    # #685: logic behind the first flop of a cell on one bit of a vector.
+    "synchronizer_bits": (
+        "cdc_synchronizer_bits/top.sv", None, "z <= ov[0] & pe;", "z <= ov[0];",
+        {"n_flop", "logic_in_chain", "no_synchronizer"},
+        {"n_flop", "logic_in_chain", "no_synchronizer"},
+    ),
+    "synchronizer_bits_enable": (
+        "cdc_synchronizer_bits/top.sv", None, "if (en[1])", "if (en[0])",
+        {"n_flop", "logic_in_chain", "no_synchronizer"}, {"n_flop", "logic_in_chain", "handshake"},
+    ),
     # #658: a buffer on a clock and on data, which has no plain net on a port.
     "shared_clock_buffer": (
         "cdc_shared_clock_buffer/top.sv", None, ".i(a_q & e)", ".i(d & e)",

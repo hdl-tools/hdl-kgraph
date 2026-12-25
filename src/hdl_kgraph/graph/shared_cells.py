@@ -66,15 +66,13 @@ class Settled:
     apart: frozenset[str] = frozenset()
 
 
-def _asked(
-    index: Any, crossings: Iterable[clocks.Crossing], facts: Any, joined: _JoinedNets
-) -> set[synchronizers.Question]:
-    """What the verdicts on *crossings* rest on, and what the crossings do that
+def _asked(found: Analysis, facts: Any, joined: _JoinedNets) -> set[synchronizers.Question]:
+    """What the verdicts on the crossings *found* rest on, and what the crossings do that
     exist through a port that joins nets of *joined*, only."""
-    classifier = synchronizers._Classifier(index, facts, clocks.base_id)
+    classifier = synchronizers._Classifier(found.index, facts, clocks.base_id, bits=found.bits)
     classifier.asked = set()
     open_: list[clocks.Crossing] = []
-    for crossing in crossings:
+    for crossing in found.crossings:
         if not joined.crosses(*crossing[:2], crossing[3]):
             classifier.launchers(crossing[0])
         sync = classifier.classify(crossing)
@@ -103,6 +101,7 @@ class _JoinedNets:
     ) -> None:
         self._index = index
         ctx = view.contexts
+        linked = list(linked)
         marks = sorted({(inst, formal) for inst, formal, *_rest in linked})
         every = [*bindings, *(self._own(inst, formal) for inst, formal in marks)]
         opened = clocks.unbound_formals(every, hierarchy)(sorted({b[1] for b in every}))
@@ -128,11 +127,15 @@ class _JoinedNets:
             outside = {find(net) for net in nets} if len(nets) > 1 else set()
             if len(outside) > 1:
                 self.ports[view.find(formal)].append((formal, outside))
-        #: net -> the ports several instances are connected to it with
+        #: net -> the ports several instances are connected to it, or to a part
+        #: of it (#685), with
         self.feeds: dict[str, set[str]] = defaultdict(set)
-        for (formal, _actual), insts in takers.items():
+        parts = [(inst, formal, net, conf) for inst, formal, net, conf, out in linked if not out]
+        for inst, formal, actual, _conf in parts if ctx is None else ctx.bindings(parts):
+            takers[formal, actual].add(inst)
+        for (formal, actual), insts in takers.items():
             if len(insts) > 1:
-                self.feeds[view.find(formal)].add(formal)
+                self.feeds[view.find(actual)].add(formal)
 
     @staticmethod
     def _own(inst: str, formal: str) -> clocks.Binding:
@@ -230,7 +233,7 @@ def settle(
         joined = _JoinedNets(view, found.index, bindings, linked, hierarchy)
         if not any(joined.mixing(*question) for question in joined.questions()):
             return settled
-        asked = _asked(found.index, found.crossings, facts, joined)
+        asked = _asked(found, facts, joined)
         mixed = {q: mixing for q in asked if (mixing := joined.mixing(*q))}
         split = {clocks.base_id(p) for mixing in mixed.values() for p in mixing}
         declarers = hierarchy().declarers(sorted(split))

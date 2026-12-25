@@ -11,6 +11,16 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **A synchronizer whose output is one bit of a vector is judged by what reads that bit
+  (#685). More crossings can count as unsynchronized.** With `at u(.d(a), .q(ov[0]));
+  at u2(.d(b), .q(ov[1]));` and an `ASYNC_REG` flop in the cell, `u` read `n_flop` although
+  `ov[0] & en` follows its first flop. So did any `ASYNC_REG` flop (or one named `*sync*`)
+  that feeds a further flop and logic in two processes. Both are `logic_in_chain` now. Without the
+  attribute the right one, `u2`, read `logic_in_chain`, and is `n_flop` now. Data loaded
+  under `ov[1]` with one flop no longer reads `handshake` because another bit of the vector is
+  synchronized. If the bit is not known, the stricter verdict holds. No schema or IR version
+  change.
+
 - **SDC names reach a VHDL instance that a configuration binds (#480). More crossings can be
   waived, and more nets tied.** With `for all : leaf_c use entity work.leaf_e`, `u/a_q`
   named the net in `u`, but `{u:a_q}`, `{u:a_q_reg}`, `u_a_q` and `u_a_q_reg` matched no net, and

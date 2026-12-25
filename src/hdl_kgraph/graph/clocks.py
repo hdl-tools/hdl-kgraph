@@ -14044,7 +14044,7 @@ def cdc_report(
     masters = generated_masters(generated, view, objects, lambda: GraphHierarchy(g), name_of, tops)
     elements = element_reads(GraphDesign(g), index, view, name_of, classes, masters, facts)
     syncs, unsyncs = synchronizers.classify_with_reasons(
-        index, crossings, facts, base_id, elements, settled.joined
+        index, crossings, facts, base_id, elements, settled.joined, found.bits
     )
     branches = synchronizers.branch_alternatives(crossings, syncs, facts, base_id)
     clock_ambiguous: dict[ClockDecl, list[str]] = {}
