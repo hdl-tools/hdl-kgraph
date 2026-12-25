@@ -1437,6 +1437,13 @@ only where a condition is; `loop_conds` stays as it was. The clock summary has
 of them and keeps its results until `update`, which rebuilds a database another
 version of the tool wrote (#526). No table, column, metadata key or IR encoding changes.
 
+### The branches of a process and an instance need no bump (#689)
+
+A PROCESS or INSTANCE that is in an `` `ifdef `` branch of its unit has the attr
+`in_branches` also outside a generate block. A database without it lists what the
+compile without defines has, as before; `update` rebuilds a database another version of
+the tool wrote (#526). The `instances` of `ifdef_compiles_left_out` can be nets.
+
 ### The branches of a connection need no bump (#639)
 
 The derived READS and DRIVES edges of a connection in an `` `ifdef `` branch have a

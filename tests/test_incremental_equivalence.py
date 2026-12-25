@@ -14255,6 +14255,34 @@ def test_incremental_matches_full_branch_clocks(
     assert updated == _tables(tmp_path)
 
 
+@pytest.mark.parametrize("back", [False, True], ids=["added", "removed"])
+@pytest.mark.parametrize("what", ["assign", "instance", "other instance"])
+def test_incremental_matches_full_branch_clock_nets(tmp_path: Path, what: str, back: bool) -> None:
+    """An edit lets another clock drive a net in a branch (#689), or connects it there to an
+    instance of a module whose crossing another instance has (#687)."""
+    text = (Path(__file__).parent / "fixtures/branch_clock_nets/top.sv").read_text()
+    clock = {
+        "assign": "assign k = ca;",
+        "instance": "bufm u_x (.i(ca), .o(j));",
+        "other instance": "`ifdef X\n    .ca(ca),",
+    }[what]
+    assert text.count(clock) == 1
+    edited = text.replace(clock, clock.replace("(ca)", "(cb)").replace("= ca", "= cb"))
+    counts = []
+    for version in (text, edited) if back else (edited, text):
+        (tmp_path / "top.sv").write_text(version)
+        if not counts:
+            run_build(tmp_path)
+        else:
+            _update(tmp_path)
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        counts.append(sum("only_with" in row for row in payload["cdc_suspects"]))
+    assert counts == ([3, 2] if back else [2, 3])
+    updated = _tables(tmp_path)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
 @pytest.mark.parametrize("counts", [(0, 1, 9, 3, 0), (9, 0, 9)], ids=["more", "past-the-limit"])
 def test_incremental_matches_full_branches_that_come_and_go(
     tmp_path: Path, counts: tuple[int, ...]

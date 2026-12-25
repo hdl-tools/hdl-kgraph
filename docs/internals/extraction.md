@@ -228,6 +228,9 @@ says is looked up from the block that declares it. All nets of the name count wh
 declaration is around the reference, and in a unit with a syntax error (attribute
 `blocks_unsure`), as code behind the error may be in another block than it seems.
 
+A PROCESS or INSTANCE has `in_branches` outside a generate block, too (#689). There it says
+in which compiles the net has that driver, not what a name means.
+
 An SDC object names a SIGNAL in a block by its blocks (`gg.a_q`, `u/gg/a_q`), which
 `graph/block_paths.py` reads before the other readers look for nets outside any block.
 

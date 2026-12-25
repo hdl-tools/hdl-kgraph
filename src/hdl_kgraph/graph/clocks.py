@@ -168,10 +168,12 @@ from hdl_kgraph.graph.bits import (
 from hdl_kgraph.graph.branch_compiles import (
     Compile,
     Compiles,
+    Connection,
     Flows,
     NetFlow,
     Sources,
     branch_compiles,
+    driver_branches,
     moving_nets,
     upstream,
 )
@@ -203,6 +205,7 @@ from hdl_kgraph.names import (
     vhdl_name,
     vhdl_name_matches,
 )
+from hdl_kgraph.parser.positional import Branches
 from hdl_kgraph.schema import CONFIDENCE_RESOLVED, EdgeKind, Language, NodeKind
 
 if TYPE_CHECKING:
@@ -322,6 +325,8 @@ class CdcSuspect:
     cell: str | None = None
     #: The clock nets on both sides and the signal, as analysed (#639).
     roots: tuple[str, str, str] = ("", "", "")
+    #: The instance paths of the two processes, by id (#687).
+    paths: tuple[InstancePath | None, InstancePath | None] = (None, None)
 
 
 class _UnionFind:
@@ -539,6 +544,7 @@ def copies_of(
     proc_id: str,
     attrs: Mapping[str, Any],
     refs: Iterable[tuple[EdgeKind, str, str, float]],
+    skipped: bool = False,
 ) -> list[Copy]:
     """The whole-net copies one PROCESS records, resolved through its edges (#198).
 
@@ -552,10 +558,12 @@ def copies_of(
     following it could merge asynchronous clocks): a process inside an
     ``if``/``case`` generate construct (``attrs["cond_generate"]``) or inside
     an `` `ifdef `` alternative kept by both-branches mode
-    (``attrs["conditional"]``). Shared by the NetworkX and SQL paths.
+    (``attrs["conditional"]``), or with *skipped* every other one: those are only for
+    the compiles that have them (:meth:`Compile.copies`, #689). Shared by the NetworkX
+    and SQL paths.
     """
     raw = attrs.get("net_aliases")
-    if not raw or attrs.get("cond_generate") or attrs.get("conditional"):
+    if not raw or attrs.get("cond_generate") or bool(attrs.get("conditional")) is not skipped:
         return []
     drives: dict[str, list[tuple[str, float]]] = defaultdict(list)
     reads: dict[str, list[tuple[str, float]]] = defaultdict(list)
@@ -573,8 +581,9 @@ def copies_of(
     return out
 
 
-def assign_copies(g: nx.MultiDiGraph) -> list[Copy]:
-    """Every whole-net copy in *g* (#198); SQL twin ``storage.summaries._assign_copies``."""
+def assign_copies(g: nx.MultiDiGraph, skipped: bool = False) -> list[Copy]:
+    """Every whole-net copy in *g* (#198), or those in *skipped* `` `ifdef `` branches
+    (#689); SQL twin ``storage.summaries._assign_copies``."""
     out: list[Copy] = []
     for proc, data in g.nodes(data=True):
         if data["kind"] is not NodeKind.PROCESS or not data["attrs"].get("net_aliases"):
@@ -584,7 +593,7 @@ def assign_copies(g: nx.MultiDiGraph) -> list[Copy]:
             for _, v, d in g.out_edges(proc, data=True)
             if d["kind"] in (EdgeKind.DRIVES, EdgeKind.READS)
         ]
-        out.extend(copies_of(proc, data["attrs"], refs))
+        out.extend(copies_of(proc, data["attrs"], refs, skipped))
     return sorted(out)
 
 
@@ -1128,8 +1137,10 @@ class Hierarchy(Protocol):
 class GraphHierarchy:
     """:class:`Hierarchy` over a materialised graph."""
 
-    def __init__(self, g: nx.MultiDiGraph) -> None:
+    def __init__(self, g: nx.MultiDiGraph, present: Container[str] = ()) -> None:
         self._g = g
+        #: Instances in `` `ifdef `` branches that the compile analysed has (#689).
+        self._present = present
 
     def _collect(self, ids: Iterable[str], kind: EdgeKind, outgoing: bool) -> dict[str, list[str]]:
         out: dict[str, set[str]] = defaultdict(set)
@@ -1174,7 +1185,7 @@ class GraphHierarchy:
             if n in self._g
             and (
                 self._g.nodes[n]["attrs"].get("cond_generate")
-                or self._g.nodes[n]["attrs"].get("conditional")
+                or (n not in self._present and self._g.nodes[n]["attrs"].get("conditional"))
             )
         }
 
@@ -2862,14 +2873,14 @@ def clock_view(
     view = alias_view(
         taken.bindings(alias_bindings(g)),
         [(u, v) for u, v, _d in _edges(g, EdgeKind.CLOCKED_BY)],
-        lambda: GraphHierarchy(g),
-        assign_copies(g),
-        assign_gates(g),
-        lambda: [
+        lambda: GraphHierarchy(g, taken.present),
+        taken.copies(assign_copies(g), assign_copies(g, skipped=True)),
+        taken.driving(assign_gates(g)),
+        lambda: taken.driving(
             (u, v, d["confidence"])
             for u, v, d in _edges(g, EdgeKind.DRIVES)
             if g.nodes[u]["kind"] is NodeKind.PROCESS
-        ],
+        ),
         taken.bindings(select_bindings(g)),
         graph_sdc_paths(g, inactive),
         taken.expressions(expression_bindings(g)),
@@ -2884,7 +2895,7 @@ def clock_view(
             for u, v, d in _edges(g, EdgeKind.RESETS)
             if g.nodes[u]["kind"] is NodeKind.PROCESS and not d["attrs"].get("part")
         ],
-        apart=apart,
+        apart=[*apart, *taken.apart],
     )
     view.join(taken.joined)
     view.has = taken.has
@@ -2956,6 +2967,7 @@ def graph_clock_bits(g: nx.MultiDiGraph, taken: Compile) -> ClockBits | None:
             v for u, v, _d in _edges(g, EdgeKind.DRIVES) if g.nodes[u]["kind"] is NodeKind.PROCESS
         ],
         lambda row: taken.has(row.inst, row.formal, row.net, row.expr),
+        taken.runs,
     )
 
 
@@ -2980,8 +2992,8 @@ def graph_compiles(g: nx.MultiDiGraph) -> Compiles:
 
     return branch_compiles(
         rows,
-        lambda formals: on_clock(
-            formals,
+        lambda nets, behind=False: on_clock(
+            nets,
             alias_bindings(g),
             select_bindings(g),
             expression_bindings(g),
@@ -2989,6 +3001,7 @@ def graph_compiles(g: nx.MultiDiGraph) -> Compiles:
             [(u, v) for u, v, _d in _edges(g, EdgeKind.RESETS)],
             process_edges(EdgeKind.READS),
             process_edges(EdgeKind.DRIVES),
+            behind,
         ),
         lambda: process_flows(
             alias_bindings(g),
@@ -2999,7 +3012,25 @@ def graph_compiles(g: nx.MultiDiGraph) -> Compiles:
             process_edges(EdgeKind.READS),
             process_edges(EdgeKind.DRIVES),
         ),
+        _branch_drivers(g),
     )
+
+
+def _branch_drivers(g: nx.MultiDiGraph) -> Iterator[tuple[Connection, list[Branches]]]:
+    """What drives the nets that a process or an instance in an `` `ifdef `` branch
+    drives, as :func:`~hdl_kgraph.graph.branch_compiles.branch_compiles` reads it
+    (#689). SQL twin: ``storage.summaries._branch_drivers``."""
+    kinds = (NodeKind.PROCESS, NodeKind.INSTANCE)
+    drives = [(u, v, d) for u, v, d in _edges(g, EdgeKind.DRIVES) if g.nodes[u]["kind"] in kinds]
+    around = {u: g.nodes[u]["attrs"].get("in_branches") for u, _v, _d in drives}
+    nets = {v for u, v, _d in drives if around[u]}
+    for node, net, data in drives:
+        if net not in nets:
+            continue
+        port, ways = str(data["attrs"].get("via_port", "")), data["attrs"].get("branches")
+        is_inst = g.nodes[node]["kind"] is NodeKind.INSTANCE
+        for formal in _formal_ports(g, node, port) or [port] if is_inst else [""]:
+            yield (node, formal, net), driver_branches(around[node], ways)
 
 
 def graph_port_directions(g: nx.MultiDiGraph) -> dict[str, str]:
@@ -3020,9 +3051,11 @@ def on_clock(
     resets: Iterable[tuple[str, str]],
     reads: Iterable[tuple[str, str]],
     drives: Iterable[tuple[str, str]],
+    behind: bool = False,
 ) -> set[str]:
-    """Those of the ports *formals* that a clock or a reset comes through, as a
-    net, an element or an expression, and through any logic (#639)."""
+    """Those of the ports and nets *formals* that a clock or a reset comes through, as a
+    net, an element or an expression, and through any logic (#639); with *behind* those
+    that a clock goes on to that way (#689)."""
     uf = alias_uf((formal, actual) for _inst, formal, actual, _conf in bindings)
     reads, drives = list(reads), list(drives)
     links = [(f, a, outward) for _i, f, a, _c, outward in selects]
@@ -3033,6 +3066,8 @@ def on_clock(
         drives.append((f"{LINK_SEP}{at}", dst))
     clocked = list(clocked)
     targets = [net for _src, net in (*clocked, *resets)]
+    if behind:
+        reads, drives, targets = drives, reads, [net for _src, net in clocked]
     found = upstream(targets, uf.find, {src for src, _net in clocked}, reads, drives)
     return {formal for formal in formals if uf.find(formal) in found}
 
@@ -3089,12 +3124,13 @@ def net_flow(
     (#639); *directions* are those of the ports by id."""
     flows: list[tuple[tuple[str, str, str] | None, str, str]] = []
     flows += _binding_flows(bindings, directions)
-    flows += [(None, rhs, lhs) for _p, lhs, rhs, _c in copies]
+    flows += [((p, "", lhs), rhs, lhs) for p, lhs, rhs, _c in copies]
     fed = {dst for _connection, _src, dst in flows}
     # What follows takes a clock on, but is no net with it.
     flows += _link_flows(selects, expressions)
-    flows += [(None, term, lhs) for _p, lhs, terms, _c in gates for term in terms]
-    return NetFlow(moving_nets(compiles, flows), fed, elaboration_tops(hierarchy))
+    flows += [((p, "", lhs), term, lhs) for p, lhs, terms, _c in gates for term in terms]
+    moving = moving_nets(compiles, flows)
+    return NetFlow(moving, fed, elaboration_tops(hierarchy), compiles.driven)
 
 
 def shape_instance_contexts(
@@ -14250,6 +14286,7 @@ def cdc_report(
                 ),
                 cell=cell,
                 roots=(root, reader_root, sig),
+                paths=(ctx_path(driver), ctx_path(proc)),
             )
         )
     path_misses += idle_through_misses(index, constraints, safe.paths.idle_through())

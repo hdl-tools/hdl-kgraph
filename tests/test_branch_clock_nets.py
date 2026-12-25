@@ -1,0 +1,289 @@
+"""Clock and reset nets that something in an `` `ifdef `` branch drives (#689), and the
+instances that have a crossing in another compile only (#687)."""
+
+from __future__ import annotations
+
+import json
+from itertools import combinations
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from hdl_kgraph.graph import summary
+from hdl_kgraph.pipeline import BuildOptions, default_db_path, run_build
+from hdl_kgraph.storage.sqlite_store import SqliteStore
+from hdl_kgraph.storage.summaries import clock_summary_sql
+
+_FIXTURE = Path(__file__).parent / "fixtures" / "branch_clock_nets" / "top.sv"
+
+_CELLS = """
+module leaf(input logic ca, cb, d, output logic q);
+  logic r; always_ff @(posedge ca) r <= d;
+  always_ff @(posedge cb) q <= r;
+endmodule
+module mid(input logic ca, cb, d, output logic q);
+  leaf l(.ca(ca), .cb(cb), .d(d), .q(q));
+endmodule
+module rst(input logic ca, cb, d, output logic q);
+  logic r; always_ff @(posedge ca) r <= d;
+  always_ff @(posedge cb or negedge r) if (!r) q <= 1'b0; else q <= d;
+endmodule
+module ff(input logic c, d, output logic q); always_ff @(posedge c) q <= d; endmodule
+module bufm(input logic i, output logic o); assign o = i; endmodule
+module onto_a(input logic ca, cb, output logic k); assign k = ca; endmodule
+module onto_b(input logic ca, cb, output logic k); assign k = cb; endmodule
+"""
+_TOP = """
+module top(input logic ca, cb, cc, d, e, input logic [1:0] ck, output logic q, p, z);
+  logic a, k, k2;
+{body}
+endmodule
+"""
+_READ = "always_ff @(posedge {k}) a <= d;\nalways_ff @(posedge cb) z <= a;"
+
+
+def _either(one: str, other: str, macro: str = "X") -> str:
+    return f"`ifdef {macro}\n{one}\n`else\n{other}\n`endif\n"
+
+
+def _inst(module: str, name: str, one: str, other: str, macro: str = "X") -> str:
+    clock = _either(f".ca({one}),", f".ca({other}),", macro)
+    return f"{module} {name}(\n{clock}\n.cb(cb), .d(d), .q({name}));"
+
+
+def _cells(body: str) -> str:
+    """The modules that *body* uses: no other one is a top of its own."""
+    cells = ["module" + text for text in _CELLS.split("\nmodule")[1:]]
+    names = {cell.split("(")[0].split()[1]: cell for cell in cells}
+    used = {n for n in names if f"{n} " in body or (n == "leaf" and "mid " in body)}
+    return "\n".join(names[n] for n in names if n in used) + "\n"
+
+
+def _payload(root: Path, text: str, *defines: str) -> dict[str, Any]:
+    """The clock summary; both builders agree on it."""
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "top.sv").write_text(text)
+    report = run_build(root, options=BuildOptions(defines=dict.fromkeys(defines)))
+    assert (report.parse_error_count, report.preproc_warnings) == (0, [])
+    store = SqliteStore(default_db_path(root))
+    payload = summary.clock_summary(store.load()[0])
+    with store._connect() as conn:
+        assert clock_summary_sql(conn) == payload
+    return json.loads(json.dumps(payload))
+
+
+def _listed(payload: dict[str, Any], paths: list[str]) -> list[tuple[str, str, str]]:
+    """Signal, instance and compile of each crossing; *paths* are the instances meant
+    where the report names none."""
+    return sorted(
+        (s["signal_name"], instance, s.get("only_with") or "")
+        for s in payload["cdc_suspects"]
+        for instance in s["instances"] or paths
+    )
+
+
+def _check(
+    tmp_path: Path, body: str, paths: list[str] | None = None, macros: str = "X"
+) -> list[tuple[str, str, str]]:
+    """What the build without defines lists: each once, what the real compiles have."""
+    paths = paths or ["top"]
+    text = _cells(body) + _TOP.format(body=body)
+    rows = _listed(_payload(tmp_path / "none", text), paths)
+    real = set()
+    for count in range(len(macros) + 1):
+        for taken in combinations(macros, count):
+            compiled = _payload(tmp_path / ("with" + "".join(taken)), text, *(taken or ("NONE",)))
+            assert "ifdef_compiles" not in compiled
+            real |= {row[:2] for row in _listed(compiled, paths)}
+    assert {row[:2] for row in rows} == real
+    assert len(rows) == len(real)
+    return rows
+
+
+_ALWAYS = "{module} q(.ca(ca), .cb(cb), .d(d), .q(q));\n"
+
+
+@pytest.mark.parametrize(
+    ("module", "below"), [("leaf", ""), ("mid", ".l"), ("rst", "")], ids=["one", "deep", "reset"]
+)
+def test_the_instance_that_has_it_with_the_define(tmp_path: Path, module: str, below: str) -> None:
+    body = _ALWAYS.format(module=module) + _inst(module, "p", "ca", "cb")
+    paths = [f"top.q{below}", f"top.p{below}"]
+    assert _check(tmp_path, body, paths) == [
+        ("r", f"top.p{below}", "X"),
+        ("r", f"top.q{below}", ""),
+    ]
+
+
+def test_the_opposite_branch(tmp_path: Path) -> None:
+    body = _ALWAYS.format(module="leaf") + _inst("leaf", "p", "cb", "ca")
+    assert _check(tmp_path, body, ["top.q", "top.p"]) == [("r", "top.p", ""), ("r", "top.q", "")]
+
+
+def test_several_instances_with_the_define(tmp_path: Path) -> None:
+    body = _ALWAYS.format(module="leaf") + _inst("leaf", "p", "ca", "cb")
+    body += _inst("leaf", "z", "ca", "cb") + _inst("leaf", "a", "ca", "cb", "Y")
+    rows = _check(tmp_path, body, ["top.q", "top.p", "top.z", "top.a"], "XY")
+    assert rows == [
+        ("r", "top.a", "Y"),
+        ("r", "top.p", "X"),
+        ("r", "top.q", ""),
+        ("r", "top.z", "X"),
+    ]
+
+
+def test_an_instance_told_apart_further_up(tmp_path: Path) -> None:
+    """Without defines both ``pair`` are alike, with X they are not."""
+    pair = """
+module pair(input logic c1, ca, cb, d, output logic q, p);
+  leaf u(.ca(ca), .cb(cb), .d(d), .q(q));
+  leaf w(.ca(c1), .cb(cb), .d(d), .q(p));
+endmodule
+"""
+    body = "logic q2, p2;\npair a1(.c1(cb), .ca(ca), .cb(cb), .d(d), .q(q), .p(p));\npair b1(\n"
+    body += _either(".c1(ca),", ".c1(cb),") + "\n.ca(ca), .cb(cb), .d(d), .q(q2), .p(p2));"
+    text = _cells(pair) + pair + _TOP.format(body=body)
+    rows = _listed(_payload(tmp_path / "none", text), [])
+    assert rows == [("r", "pair.u", ""), ("r", "top.b1.w", "X")]
+
+
+def test_a_reset_crossing_names_the_instance(tmp_path: Path) -> None:
+    body = _ALWAYS.format(module="rst") + _inst("rst", "p", "ca", "cb")
+    payload = _payload(tmp_path, _cells(body) + _TOP.format(body=body))
+    rows = {(r.get("only_with"), *r["launcher_instances"]) for r in payload["rdc_crossings"]}
+    assert rows == {(None, "top.q"), ("X", "top.p")}
+
+
+def test_a_reset_crossing_of_both_compiles_is_one_row(tmp_path: Path) -> None:
+    body = _ALWAYS.format(module="rst") + _inst("rst", "p", "cb", "ca")
+    payload = _payload(tmp_path, _cells(body) + _TOP.format(body=body))
+    assert [r.get("only_with") for r in payload["rdc_crossings"]] == [None]
+
+
+def test_reset_crossing_of_one_instance(tmp_path: Path) -> None:
+    """Only the reset pin differs: no clock tells the instances apart."""
+    cell = """
+module cell_r(input logic cb, rst, d, output logic q);
+  always_ff @(posedge cb or negedge rst) if (!rst) q <= 1'b0; else q <= d;
+endmodule
+"""
+    body = "logic s, t; always_ff @(posedge ca) s <= d; always_ff @(posedge cb) t <= d;\n"
+    body += "cell_r u(.cb(cb), .rst(s), .d(d), .q(q));\ncell_r w(\n"
+    body += _either(".rst(s),", ".rst(t),") + "\n.cb(cb), .d(d), .q(p));"
+    payload = _payload(tmp_path / "none", cell + _TOP.format(body=body))
+    found = [(r.get("only_with"), r["flop_count"]) for r in payload["rdc_crossings"]]
+    assert sorted(found, key=str) == [("X", 1), (None, 1)]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        _either("assign k = ca;", "assign k = cb;") + _READ.format(k="k"),
+        "`ifndef X\nassign k = cb;\n`else\nassign k = ca;\n`endif\n" + _READ.format(k="k"),
+        _either("wire j = ca;", "wire j = cb;") + _READ.format(k="j"),
+        _either("buf g1(k, ca);", "buf g2(k, cb);") + _READ.format(k="k"),
+        _either("always_ff @(posedge ca) k <= ~k;", "assign k = cb;") + _READ.format(k="k"),
+        _either("assign k2 = ca;", "assign k2 = cb;") + "assign k = k2;\n" + _READ.format(k="k"),
+        _either("assign k2 = ca;", "assign k2 = cb;")
+        + "bufm b(.i(k2), .o(k));\n"
+        + _READ.format(k="k"),
+        _either("bufm b(.i(ca), .o(k));", "bufm b(.i(cb), .o(k));") + _READ.format(k="k"),
+        _either("bufm b(.i(ca), .o(k));", "assign k = cb;") + _READ.format(k="k"),
+        _either("assign k = ca;", "bufm b(.i(cb), .o(k));") + _READ.format(k="k"),
+        _either("onto_a b(.ca, .cb, .k);", "onto_b b(.ca, .cb, .k);") + _READ.format(k="k"),
+        "logic [1:0] g;\nassign g[1] = cb;\n"
+        + _either("assign g[0] = ca;", "assign g[0] = cb;")
+        + _READ.format(k="g[0]"),
+        "logic [1:0] g;\n"
+        + _either("assign g = {cb, ca};", "assign g = {cb, cb};")
+        + _READ.format(k="g[0]").replace("posedge cb", "posedge g[1]"),
+        _either("assign k = ck[0];", "assign k = ck[1];")
+        + _READ.format(k="k").replace("posedge cb", "posedge ck[1]"),
+    ],
+    ids=[
+        "assign",
+        "ifndef",
+        "declaration",
+        "primitive",
+        "divider",
+        "chain",
+        "buffer behind",
+        "buffers",
+        "buffer or assign",
+        "assign or buffer",
+        "modules",
+        "bit",
+        "bits",
+        "from a bit",
+    ],
+)
+def test_a_clock_net_driven_in_branches(tmp_path: Path, body: str) -> None:
+    assert _check(tmp_path, body) == [("a", "top", "X")]
+
+
+def test_the_clock_of_a_module(tmp_path: Path) -> None:
+    body = _either("assign k = ca;", "assign k = cb;")
+    body += "\nff f(.c(k), .d(d), .q(a));\nalways_ff @(posedge cb) z <= a;"
+    assert _check(tmp_path, body) == [("q", "top", "X")]
+
+
+def test_the_crossing_of_the_compiled_branch(tmp_path: Path) -> None:
+    body = _either("assign k = cb;", "assign k = ca;") + _READ.format(k="k")
+    assert _check(tmp_path, body) == [("a", "top", "")]
+
+
+@pytest.mark.parametrize("behind", ["", "assign k2 = k & e;\n"])
+def test_a_gate_is_one_row(tmp_path: Path, behind: str) -> None:
+    """Both compiles have the crossing from the gated net."""
+    gate = "" if behind else " & e"
+    body = _either(f"assign k = ca{gate};", f"assign k = cb{gate};") + behind
+    body += _READ.format(k="k2" if behind else "k")
+    assert _check(tmp_path, body) == [("a", "top", "")]
+
+
+def test_three_branches(tmp_path: Path) -> None:
+    body = "`ifdef X\nassign k = ca;\n`elsif Y\nassign k = cc;\n`else\nassign k = cb;\n`endif\n"
+    payload = _payload(tmp_path, _TOP.format(body=body + _READ.format(k="k")))
+    rows = {(s["driver_domain"], s.get("only_with")) for s in payload["cdc_suspects"]}
+    assert rows == {("ca", "X"), ("cc", "Y")}
+    assert payload["ifdef_compiles"] == ["X", "Y"]
+
+
+def test_a_reset_flop_on_the_net(tmp_path: Path) -> None:
+    body = _either("assign k = ca;", "assign k = cb;") + "\nlogic s;\n"
+    body += "always_ff @(posedge k) s <= d;\n"
+    body += "always_ff @(posedge cb or negedge s) if (!s) z <= 1'b0; else z <= d;"
+    payload = _payload(tmp_path, _cells(body) + _TOP.format(body=body))
+    assert [(r["launch_domains"], r["only_with"]) for r in payload["rdc_crossings"]] == [
+        (["ca"], "X")
+    ]
+
+
+def test_two_clocks_onto_a_net_that_is_no_clock(tmp_path: Path) -> None:
+    """``k`` clocks nothing, but both instances on it would make one clock of the two."""
+    body = _either("bufm b(.i(ca), .o(k));", "bufm c(.i(cb), .o(k));") + _READ.format(k="ca")
+    assert _check(tmp_path, body) == [("a", "top", "")]
+
+
+def test_a_net_that_is_no_clock_needs_no_compile(tmp_path: Path) -> None:
+    body = _either("assign k = d;", "assign k = e;") + _READ.format(k="ca")
+    payload = _payload(tmp_path, _cells(body) + _TOP.format(body=body))
+    assert "ifdef_compiles" not in payload
+
+
+def test_past_the_limits_the_net_is_named(tmp_path: Path) -> None:
+    macros = ["X", "Y", "Z", "V", "W"]
+    body = "".join(
+        f"logic k{m}, a{m}, z{m};\n"
+        + _either(f"assign k{m} = ca;", f"assign k{m} = cb;", m)
+        + f"\nalways_ff @(posedge k{m}) a{m} <= d;\nalways_ff @(posedge cb) z{m} <= a{m};\n"
+        for m in macros
+    )
+    payload = _payload(tmp_path, _cells(body) + _TOP.format(body=body))
+    assert payload["ifdef_compiles_left_out"]["instances"] == [f"top.k{m}" for m in sorted(macros)]
+
+
+def test_the_fixture(tmp_path: Path) -> None:
+    rows = _listed(_payload(tmp_path, _FIXTURE.read_text()), ["top"])
+    assert rows == [("a", "top", "X"), ("b", "top", "X"), ("r", "top.p_", "X"), ("r", "top.u", "")]

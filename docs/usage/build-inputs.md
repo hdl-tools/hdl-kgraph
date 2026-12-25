@@ -524,9 +524,18 @@ cap u_cap(
   .d(b_q), .q(q));
 ```
 
+A net that branches drive differently is such a choice, too, if a clock or a reset comes
+over it (#689): `assign k = ca;` in one branch and `assign k = cb;` in the other, also with
+clock gates, dividers, declarations (`wire k = ca;`), gate primitives and instances, on
+bits of a vector, and with copies, gates or buffers behind the net. Not seen are branches
+inside one assignment, different declarations of one module, and a driver that is a
+black box, as nothing says what it drives: build with `-D` for these.
+
 `query cdc` and `query rdc` list what the compile without defines has, and what only
 the others have, marked `[ifdef: with X]` (`only_with` in JSON) and at 0.6 at most.
-A crossing that several of them have is listed once, with the fewest defines. The
+A crossing that several of them have is listed once, with the fewest defines. If only some
+instances of a module have it without defines, the entry of the other compile names those
+that have it there only (#687). The
 clock domains are those of the compile without defines. An SDC false path or clock
 group is read in each choice, so it waives there what it waives in that compile. The
 notes about SDC objects, the crossings and processes that are not analysed
@@ -534,7 +543,7 @@ notes about SDC objects, the crossings and processes that are not analysed
 
 Each other compile costs about as much time as the clock summary of the design. At
 most 8 are analysed. With more, or with more than 6 conditions,
-the build warns, and names the instances and the defines that are left out:
+the build warns, and names the instances or nets and the defines that are left out:
 
 ```text
 `ifdef branches change the clock or reset of top.u_cap: the crossings with M8; M9 are

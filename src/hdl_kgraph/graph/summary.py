@@ -901,6 +901,7 @@ def clock_summary(
     inactive = clocks.graph_sdc_inactive(graph, tops)
     compiles = clocks.graph_compiles(graph)  # #639
     view = clocks.clock_view(graph, inactive, compiles.default)
+    others = compiles.beside(view)
     groups = clocks.same_clock_groups(same_clock)
     suspect_objs, index = clocks.cdc_report(graph, view, tops, static, groups, async_groups)
     view = index.view or view  # with the shared cells apart (#656)
@@ -949,13 +950,13 @@ def clock_summary(
             clocks.alias_bindings(graph),
             clocks.select_bindings(graph),
             clocks.expression_bindings(graph),
-            clocks.assign_copies(graph),
+            compiles.copies(clocks.assign_copies(graph), clocks.assign_copies(graph, skipped=True)),
             clocks.assign_gates(graph),
             clocks.graph_port_directions(graph),
             clocks.GraphHierarchy(graph),
         )
     analyses = [view.bits]
-    for taken in compiles.others:
+    for taken in others:
         other_view = clocks.clock_view(graph, inactive, taken)
         objs, other = clocks.cdc_report(
             graph, other_view, tops, static, groups, async_groups, taken, index.apart

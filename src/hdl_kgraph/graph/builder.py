@@ -1488,7 +1488,8 @@ class _Linker:
         visible = [s for s in scopes if list(s) == blocks[: len(s)]] if known else []
         # The conditions of the `ifdef branches around the reference; one that a
         # `define has decided is not written there, and says nothing.
-        here = {t.condition: t.holds for t in read_branches(src.attrs.get("in_branches"))}
+        around = src.attrs.get("in_branches") if src.attrs.get("blocks") else None
+        here = {t.condition: t.holds for t in read_branches(around)}
         here.pop("", None)
 
         def tests(node: Node) -> list[bool | None]:

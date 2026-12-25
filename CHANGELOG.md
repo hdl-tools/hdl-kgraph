@@ -11,6 +11,17 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **A clock net that `` `ifdef `` branches drive differently is analysed in each choice
+  (#689). More crossings are listed.** With `assign k = ca;` in a branch that the build
+  skips and `assign k = cb;` in the other, a crossing from `k` to `cb` was not listed, with no
+  warning. It is listed with `only_with`, as for branches of an instance port, also over
+  gates, dividers, buffers in branches, bits of a vector, and for resets. Two buffers in
+  two branches that put different clocks on one net made one clock of them, and hid every
+  crossing between the two in the whole design. No schema version change; needs a rebuild,
+  which `update` does.
+- **A crossing that an instance has only with a define is listed beside the one that
+  another instance always has (#687).** It was left out. The entry names the instances.
+
 - **A synchronizer whose output is one bit of a vector is judged by what reads that bit
   (#685). More crossings can count as unsynchronized.** With `at u(.d(a), .q(ov[0]));
   at u2(.d(b), .q(ov[1]));` and an `ASYNC_REG` flop in the cell, `u` read `n_flop` although
