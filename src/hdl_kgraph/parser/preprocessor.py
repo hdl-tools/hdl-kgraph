@@ -397,7 +397,7 @@ class MacroTable:
         #: none, no expansion holds one and no line is looked at for it.
         self.directive_names: set[str] = set()
         #: The macros that have another text in a compile that reads a skipped
-        #: branch (#664). One stays here, whatever sets it later.
+        #: branch (#664). One stays here for the next units, whatever sets it later.
         self.varied: set[str] = set()
         #: The macros of the command line (`-D`, `+define+`, config): what an
         #: `` `undefineall `` of the source leaves defined (#538).
@@ -645,12 +645,12 @@ class Preprocessor:
         # defines reads (#493).
         self._touched: dict[str, tuple[bool | None, MacroDef | None]] = {}
         self._settled: set[str] = set()
-        #: What MacroTable.state had of the names this unit set, and whether the line
-        #: read now uses a macro of MacroTable.varied (#664).
-        self._states: dict[str, MacroState] = {}
+        #: What MacroTable.state had of the names this unit set, ``None`` for one that
+        #: code which every compile reads has set since, and whether the line read now
+        #: uses a macro of MacroTable.varied (#664).
+        self._states: dict[str, MacroState | None] = {}
         self._varied = False
-        #: The macros that code of this unit set last which every compile reads.
-        self._certain: set[str] = set()
+        self._varied_before: set[str] = set()
         pp.prior_varied = frozenset(self.macros.varied)
         # ... and whether that code undefined all but the command line's (#538).
         self._all_settled = False
@@ -661,6 +661,7 @@ class Preprocessor:
                 self._close(self._cond.pop())
         pp.text = "\n".join(self._out) + ("\n" if self._out else "")
         pp.varied = frozenset(self.macros.varied)
+        self.macros.varied |= self._varied_before
         return pp
 
     # -- the line loop ---------------------------------------------------------
@@ -1018,11 +1019,11 @@ class Preprocessor:
     def _note_expand(self, name: str) -> None:
         """Record a use of a name whose definition an earlier unit set, or
         could set (#446), and whether another compile has another (#664)."""
-        if self._setting(name) is None and name not in self._certain:
+        if self._setting(name) is None:
             varied = name in self.macros.varied or name in self.varied
             if name in self._states or varied:
-                if name not in self._pp.macro_states:
-                    state = self._states.get(name) or self.macros.state(name)
+                state = self._states.get(name, self.macros.state(name))
+                if state is not None and name not in self._pp.macro_states:
                     self._pp.macro_states[name] = state_signature(state)
                 self._varied = self._varied or varied
         if self._is_settled(name) or self._setting(name) is not None:
@@ -1047,12 +1048,15 @@ class Preprocessor:
         was before (#408), and the skipped branch that does it (#440). True if
         there is one: a compile without defines then does not (#493)."""
         self._touched.setdefault(name, (self.macros.tested(name), self.macros.get(name)))
-        self._states.setdefault(name, self.macros.state(name))
-        if any(f.ambiguous or (f.resolved and self.varied) for f in self._cond):
-            self._certain.discard(name)
-        else:
-            self._certain.add(name)
         self._pp.prior_macros.append((name, self.macros.last(name), self.macros.plain.get(name)))
+        if any(f.ambiguous or (f.resolved and self.varied) for f in self._cond):
+            self._states.setdefault(name, self.macros.state(name))
+        else:  # every compile reads this: nothing from before counts in this unit
+            self._states[name] = None
+            self.macros.set(name, macro)
+            if name in self.macros.varied:
+                self.macros.varied.discard(name)
+                self._varied_before.add(name)
         for frame in reversed(self._cond):
             if not frame.selected:
                 frame.changed = True
