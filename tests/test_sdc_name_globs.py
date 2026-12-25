@@ -223,7 +223,7 @@ def fitting(pattern: str) -> list[str]:
 @pytest.mark.parametrize(
     "pattern",
     ["*", "?*[13]_", "*_reg_*1*", "[!vw]*", "w_reg[?]", "w_reg_[!3]_", "*[ab]*", "*_1__1_", "k*1*"]
-    + ["*_reg[*]", "[!k]*_reg[1]", "[!k]*_reg_1_", "[av]*_reg[*]"],
+    + ["*_reg[*]", "[!k]*_reg[1]", "w_reg[**]", "[!k]*_reg_1_", "[av]*_reg[*]"],
 )
 def test_a_pattern_is_its_list(pattern: str, tmp_path: Path, fixtures_dir: Path) -> None:
     text = _text(fixtures_dir)

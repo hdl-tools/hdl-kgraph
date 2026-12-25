@@ -43,7 +43,7 @@ _NET_BITS_RE = re.compile(rf"(?<=[^\[!^])(?P<bits>{_INDEXES})$")
 #: Design Compiler's bits of a net, of which one is a glob (``v_?_``).
 _DC_NET_BITS_RE = re.compile(r"(?<=[A-Za-z0-9$*?\]])(?P<bits>(?:_[\d*?]+_)+)$")
 #: An index with a glob, in what a tool or :data:`_DC_NET_BITS_RE` writes.
-_SOME_RE = re.compile(r"\?|\d\*|\*\d|_\*")
+_SOME_RE = re.compile(r"\?|\d\*|\*[\d*]|_\*")
 #: ``v_reg*`` and ``v_reg_*_``: whatever register they fit, they fit with all its bits.
 _ANY_BIT_RE = re.compile(r"_[Rr][Ee][Gg](?P<bits>\*+|_\*+_)$")
 #: The indexes in a register's cell: behind the ``_reg``; or one with a glob, of one digit,
