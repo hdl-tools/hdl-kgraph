@@ -430,6 +430,10 @@ the major version, and schema changes ship with a migration.
   the whole design; other files are not parsed again. No schema or IR version change. Not yet
   followed: a net of an interface port (#572) and VHDL external names. See
   [the rules](docs/usage/analyses.md#hierarchical-names).
+- **An element of an instance array or a generate loop is no longer reported as unresolved in
+  `query power-domains` (#528).** `create_power_domain PD -elements {u1[0]}` found the array and still
+  listed `u1[0]` under `unresolved_elements`; so did `{g[0].w}` and a path. An instance that two
+  objects name (`{u1[0] u1[1]}`) is listed once. No schema or IR version change.
 
 - **A crossing through a variable of a package or of `$unit` is listed (#573).** `pk::v`,
   `v` after `import pk::*`, and a `v` declared outside of any module had no net, so a crossing through
