@@ -132,6 +132,7 @@ class PortRead:
     expr: str
     select: bool
     arrayed: bool  # of an instance array
+    cut: bool = False  # of an instance that lost an `ifdef branch (#664)
 
 
 class Design(Protocol):
@@ -200,12 +201,18 @@ def decl_from(
     return Decl(node_id, NodeKind(kind), name, scope, file, Language(language), attrs, unit)
 
 
+def overrides_of(held: Iterable[Any] | None, cut: Any) -> list[Any]:
+    """The ``param_overrides`` *held* of an instance. One that lost an `ifdef branch
+    (*cut*, #664) has a value more that is not known, as that of no parameter's place."""
+    return [*(held or ()), *([[None, "", ""]] if cut else ())]
+
+
 def port_read_from(
-    inst: str, formal: str, net: str, net_name: str, expr: Any, select: Any, array: Any
+    inst: str, formal: str, net: str, net_name: str, expr: Any, select: Any, array: Any, cut: Any
 ) -> PortRead:
     """The :class:`PortRead` of one edge's columns."""
     text = str(expr or "").strip()
-    return PortRead(inst, formal, net, net_name, text, select == "static", bool(array))
+    return PortRead(inst, formal, net, net_name, text, select == "static", bool(array), bool(cut))
 
 
 def odd_connection(
@@ -385,6 +392,8 @@ class Declarations:
         return decl.scope, dims
 
     def _dimensions(self, attrs: dict[str, Any], user: Decl, depth: int) -> list[str] | None:
+        if attrs.get("cut"):  # an `ifdef branch of it is not read (#664)
+            return None
         found = bit_dimensions(
             str(attrs.get("type_text") or ""), str(attrs.get("unpacked_dims") or "")
         )
@@ -432,14 +441,16 @@ class Declarations:
         """The ``typedef struct`` that is the type of the net *net*, by its id; ``None``
         for any other type, an array of structs included."""
         decls = [d for d in self.lookup(self._name_of(net)) if d.id == net]
-        if len(decls) != 1 or decls[0].attrs.get("other_type"):
+        if len(decls) != 1 or decls[0].attrs.get("other_type") or decls[0].attrs.get("cut"):
             return None
         attrs = decls[0].attrs
         dims, named = bit_dimensions(
             str(attrs.get("type_text") or ""), str(attrs.get("unpacked_dims") or "")
         ) or ([], "")
         found = self._typedef(named, decls[0], NodeKind.STRUCT) if named and not dims else None
-        return found.id if found is not None and found.attrs.get("fields") == "struct" else None
+        if found is None or found.attrs.get("cut") or found.attrs.get("fields") != "struct":
+            return None
+        return found.id
 
     def is_package(self, scope: str) -> bool:
         """Whether a package of the design has the name *scope*."""
@@ -668,7 +679,7 @@ class Declarations:
     def _default(self, decl: Decl, depth: int, key: tuple[str, str]) -> frozenset[int] | None:
         """The values of the default of *decl*, the constant *key* reads."""
         default = decl.attrs.get("default")
-        if default is None or decl.kind not in _CONSTANTS:
+        if default is None or decl.kind not in _CONSTANTS or decl.attrs.get("cut"):
             return None
         scope = self._home(decl)
         found = self.values(scope, str(default), depth + 1)
@@ -737,7 +748,7 @@ class ElementReads(Declarations):
         #: The gated clocks with a hidden net.
         self._hidden_gates: set[str] = set()
         #: Nets a port of an instance array reads: its elements may each take
-        #: another part.
+        #: another part. As with an instance of which an `ifdef branch is not read.
         self._split: set[str] = set()
         #: net -> the ports an expression on them reads it into, and back.
         self._flows: dict[_Net, set[_Net]] = defaultdict(set)
@@ -1044,6 +1055,8 @@ class ElementReads(Declarations):
             if read.net.startswith("unresolved:"):  # a `bind` in another unit
                 nets.update(self._nets_named(read.net_name))
                 continue
+            if read.cut:  # another compile may connect or read another element
+                self._split.update(self._roots_of(read.net))
             if read.select:
                 pairs = self._pairs(read.inst, read.formal, read.net)
                 if all((self._find(net), self._find(port)) in linked for port, net in pairs):

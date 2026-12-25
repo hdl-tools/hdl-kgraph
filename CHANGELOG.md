@@ -28,7 +28,10 @@ the major version, and schema changes ship with a migration.
   in the crossings, the resets and the waivers of an SDC file (`waived_launchers`). It needs a
   plain copy, `~` or a concatenation, with the same, known width on both sides; all else keeps
   every source. The members of a `typedef struct` behind a port are told apart as well.
-  `byte`, `shortint` and `longint` have their own widths; they counted as 32 bits. Not yet: concatenations on a port, VHDL and
+  `byte`, `shortint` and `longint` have their own widths; they counted as 32 bits. Where an
+  `` `ifdef `` changes a part of the expression, the range or the parameter that says which bits
+  (`` {a, `ifdef X b, `endif c} ``), every source stays, too. So it does for an instance whose unit
+  or parameters are in such a branch. Not yet: concatenations on a port, VHDL and
   `always_comb v = {b, a};`.
   See [analyses](docs/usage/analyses.md#vector-bits). No schema or IR version change.
 

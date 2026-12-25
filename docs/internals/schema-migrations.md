@@ -1982,8 +1982,12 @@ again ([#526](#the-tool-that-wrote-the-database-needs-no-bump-526)). `SCHEMA_VER
 
 #664 reads the attrs `net_aliases`, `part_copies`, `moves` and `assigns` that a PROCESS node
 has already, and the `typedef struct` of a port. Fewer rows in the `clock_domains` payload,
-and other `waived_launchers`; no attr, table, column, metadata key, payload key or IR
-encoding changes.
+and other `waived_launchers`. A PROCESS, INSTANCE, PORT, SIGNAL, PARAMETER, TYPEDEF, STRUCT, ENUM or
+ENUM_MEMBER node has the new attr `cut: true` when a compile may read another part of its
+statement than the graph holds (an `` `ifdef `` in it that is not read once per branch). A
+database without the attr is one of another version of the tool, which `update` rebuilds
+([#526](#the-tool-that-wrote-the-database-needs-no-bump-526)). No table, column, metadata key,
+payload key or IR encoding changes.
 
 ### A false path on some bits of a vector needs no bump (#692)
 

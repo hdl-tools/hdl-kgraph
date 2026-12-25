@@ -119,7 +119,7 @@ from hdl_kgraph.incremental import (
     package_nets_edited,
     shared_ref_srcs,
 )
-from hdl_kgraph.parser import fallback, reparse
+from hdl_kgraph.parser import cut_statements, fallback, reparse
 from hdl_kgraph.parser.base import FileIR
 from hdl_kgraph.parser.c import CParser, CppParser
 from hdl_kgraph.parser.filelist import (
@@ -980,6 +980,8 @@ def _select_fallback(
         )
         return ir, replace(pp, warnings=[*pp.warnings, note])
     new, text = result.reading.ir, result.reading.pp
+    rows = [(a, b) for a, b, known in text.resolved_rows if known in result.conditionals]
+    cut_statements.mark(new.nodes, text.text, text.line_map, rows)
     named = ", ".join(f"{d} at {f}:{line}" for f, line, d in result.conditionals[:3])
     if len(result.conditionals) > 3:
         named += f" and {len(result.conditionals) - 3} more"

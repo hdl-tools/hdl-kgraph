@@ -2172,6 +2172,13 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     replication, `{<<{x}}`, a sign or zero extension, an unknown width, a range against the
     direction of its net, a run-time index, or a target that the same statement or block also
     writes in another way.
+  - **An `` `ifdef `` inside a statement (#664)** may give a compile other bits than the text that
+    is read. Where the statement is not read once per branch (#737), all bits count: in a copy,
+    in what a process or a port takes of a vector, and behind a range, a type or a parameter with
+    such a branch in it. This is so for an optional element (`` {a, `ifdef X b, `endif c} ``),
+    an index in a generate loop without `begin` (`` x[`ifdef X g `else 1-g `endif] ``), more than
+    8 choices in one statement, and a branch around the name or the parameters of an instance. A
+    synchronizer beside such a read is `multi_bit_n_flop`, as another bit may cross, too.
   - The verdict on a synchronizer follows the same bits. With `assign w = v;`, a flop that
     reads `w[1]` is no second stage of a synchronizer that ends in `v[0]`: the crossing is
     `no_synchronizer`, not `n_flop`. An enable `w[1]` is no `handshake` through that

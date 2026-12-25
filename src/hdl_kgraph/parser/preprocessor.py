@@ -316,6 +316,9 @@ class PreprocessedFile:
     #: The conditionals :meth:`Preprocessor.selecting` was to resolve that are
     #: not in a branch this text drops, in order (#440).
     resolved_conditionals: list[Conditional] = field(default_factory=list)
+    #: ``(row of the first directive, row of the `endif, conditional)`` of each of them in
+    #: the output text (#664).
+    resolved_rows: list[tuple[int, int, Conditional]] = field(default_factory=list)
     #: ``(name, last definition before, MacroTable.plain's before)`` per table
     #: mutation, in order: undoing them gives the table this unit started
     #: from (#408).
@@ -1181,6 +1184,9 @@ class Preprocessor:
             frame.never = False
             frame.branch, frame.branch_line = "`else", line
         else:  # endif
+            if frame.resolved and not frame.dead:
+                known = (frame.file, frame.line, frame.directive)
+                self._pp.resolved_rows.append((frame.row, len(self._out), known))
             self._close(self._cond.pop())
 
     def _branch_test(self, directive: str, decided: bool, holds: bool, default: bool) -> BranchTest:

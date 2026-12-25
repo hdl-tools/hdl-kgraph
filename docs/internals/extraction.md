@@ -260,6 +260,14 @@ Code whose branch contradicts one around it takes no part in that.
 Lines and columns stay those of the source file, so a second process of one statement has an id
 like any second declaration on a line.
 
+Some statements stay as they are: those of which the text of all branches parses
+(`` {a, `ifdef X b, `endif c} ``), and those that `branch_statements.py` does not write, where
+`parser/fallback.py` leaves the text of one branch. What they say of bits, widths and values is
+that of one reading. `parser/cut_statements.py` sets the attribute `cut` of each process,
+instance and declaration in such a statement (#664): of all that lost a branch, and else only
+where the branch changes a concatenation, an index or a range, the header of a loop, the
+connection of a port or the value of a parameter. The analyses then take all bits.
+
 An SDC object names a SIGNAL in a block by its blocks (`gg.a_q`, `u/gg/a_q`), which
 `graph/block_paths.py` reads before the other readers look for nets outside any block. A glob
 in the bits or the `_reg` of a register (`v_reg[?]`, `ab_reg*`, #705) is read by

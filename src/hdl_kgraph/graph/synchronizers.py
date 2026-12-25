@@ -401,7 +401,13 @@ class NetFacts:
         return self.undeclared or multi_bit(self.type_text) or many_elements(self.unpacked_dims)
 
 
+#: What a process that lost an `ifdef branch (``attrs["cut"]``, #664) says of one compile only.
+_OF_ONE_COMPILE = ("elements", "parts", "net_aliases", "moves", "part_copies")
+
+
 def proc_facts_from(language: str | None, attrs: Mapping[str, Any]) -> ProcFacts:
+    if attrs.get("cut"):
+        attrs = {key: value for key, value in attrs.items() if key not in _OF_ONE_COMPILE}
     raw = attrs.get("assigns")
     assigns = (
         None
@@ -459,7 +465,7 @@ def net_facts_from(name: str, attrs: Mapping[str, Any]) -> NetFacts:
         output=str(attrs.get("direction")).lower() in ("output", "out", "buffer"),
         inout=str(attrs.get("direction")).lower() == "inout",
         unpacked_dims=str(attrs.get("unpacked_dims") or ""),
-        undeclared=bool(attrs.get("undeclared")),
+        undeclared=bool(attrs.get("undeclared") or attrs.get("cut")),
         blocks=tuple(attrs.get("blocks") or ()),
     )
 
