@@ -8,7 +8,7 @@ import pytest
 
 from hdl_kgraph.discovery import SKIPPED_DIRS, discover, glob_sources
 from hdl_kgraph.pipeline import DB_DIRNAME, default_db_path, run_build, run_update
-from hdl_kgraph.schema import Language
+from hdl_kgraph.schema import Language, NodeKind
 from hdl_kgraph.storage.sqlite_store import SqliteStore
 
 needs_symlinks = pytest.mark.skipif(
@@ -76,7 +76,7 @@ def test_update_drops_what_an_older_build_read_there(
 ) -> None:
     def modules() -> set[str]:
         graph, _files, _meta = SqliteStore(default_db_path(tmp_path)).load()
-        return {n["name"] for _, n in graph.nodes(data=True) if n["kind"] == "module"}
+        return {n["name"] for _, n in graph.nodes(data=True) if n["kind"] is NodeKind.MODULE}
 
     make(tmp_path / "top.sv", "module top; endmodule\n")
     make(tmp_path / DB_DIRNAME / "stray.sv", "module stray; endmodule\n")
