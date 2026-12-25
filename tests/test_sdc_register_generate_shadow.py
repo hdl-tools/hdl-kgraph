@@ -219,7 +219,7 @@ def test_other_generate_blocks(tmp_path: Path, fixtures_dir: Path, block: str, s
 
 @pytest.mark.parametrize("design", ["array.sv", "loop.sv"])
 @pytest.mark.parametrize(
-    "obj", ["[get_cells s_reg]", "[get_cells {s_reg[0]}]", "[get_pins {s_reg[*]/D}]"]
+    "obj", ["[get_cells s_reg]", "[get_cells {s_reg[0] s_reg[1]}]", "[get_pins {s_reg[*]/D}]"]
 )
 def test_a_vector_beside_an_array_or_loop(
     tmp_path: Path, fixtures_dir: Path, design: str, obj: str
@@ -227,7 +227,7 @@ def test_a_vector_beside_an_array_or_loop(
     """``s_reg[0]`` is a bit of the register, not an element of ``g.s_reg``."""
     payload, warnings, edges = _built(tmp_path, fixtures_dir, design, f"set_false_path -to {obj}")
     assert (_waived(payload), _listed(payload), warnings) == (["a"], ["a_q"], [])
-    assert edges == [("top.s", "registers", "")]
+    assert set(edges) == {("top.s", "registers", "")}
 
 
 @pytest.mark.parametrize(

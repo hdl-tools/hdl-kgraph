@@ -20,6 +20,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from hdl_kgraph.graph.selects import SOME_BIT
 from hdl_kgraph.parser.base import FileIR, UnresolvedRef
 from hdl_kgraph.parser.positional import Copy, bind_positional, read_branches
 from hdl_kgraph.parser.primitives import (
@@ -381,7 +382,7 @@ class _Maker:
         for a in self.ins:
             others = {n for b, names in reads if b is not a for n in names}
             for select, value, names in a.drops:
-                if left := sorted(set(names) - others):
+                if (left := sorted(set(names) - others)) or value == SOME_BIT:
                     drops.append([select, value, left])
         if drops:
             self.process.attrs["select_drops"] = drops
