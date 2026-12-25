@@ -831,6 +831,9 @@ _FIXTURE_SETS = [
     ["sdc_waive_launchers/reset.sv", "sdc_waive_launchers/reset.sdc"],
     ["sdc_waive_launchers/depths.sv", "sdc_waive_launchers/depths.sdc"],
     ["sdc_waive_launchers/many.sv", "sdc_waive_launchers/many.sdc"],
+    # #722: the registers behind the bits of one vector.
+    ["sdc_waived_bits/assigns.sv", "sdc_waived_bits/assigns.sdc"],
+    ["sdc_waived_bits/ports.sv", "sdc_waived_bits/ports.sdc"],
     # #516: two instances analysed once, one named by a false path: by net, by
     # instance, by pin, by register, on a reset, by a black-box pin, in two tops.
     ["sdc_merged_instances/base.sv", "sdc_merged_instances/net.sdc"],

@@ -444,7 +444,11 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   every register is waived, by one command or several, the crossing is. The
   registers are those that the crossing report itself follows: not one that
   reaches the net only past a reset, a tied net or a process of another
-  clock, nor one that the assignments rule out. Before #517 the named
+  clock, nor one that the assignments rule out, nor one that writes only bits
+  of the net that the reader does not take: with `assign w[0] = a0; assign
+  w[1] = a1;`, a false path from `a1_reg` waives the crossing into a reader of
+  `w[1]` (#722). An assignment of the whole vector (`assign w = {a1, a0};`) is
+  not split into its bits: there `a0` stays listed. Before #517 the named
   register decided for all of them. `rdc_crossings` has always kept the
   launchers apart.
   When the graph cannot tell whether a crossing matches (its capturing

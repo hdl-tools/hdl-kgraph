@@ -2952,7 +2952,7 @@ def _cdc_suspects(
     )
     undecided = clocks.UnsettledPaths()
     cones = synchronizers.launch_cones(index, facts, clocks.base_id)
-    raw, waived = clocks.timed_launchers(index, raw, safe, resets, cones, undecided)
+    raw, waived = clocks.timed_launchers(index, raw, safe, resets, cones, undecided, found.bits)
     # Attrs are needed only for the suspect signal (name/file/line) and the
     # domain roots (names) — a bounded set.
     base = clocks.base_id
@@ -3126,7 +3126,7 @@ def _cdc_suspects(
     generated_miss = _sql_generated_misses(conn, view, names, inactive, sources)
     readings = clocks.flat_ambiguous_readings([*constraints, *_clock_flat_rows(conn)])
     by_ports = (
-        clocks.waived_by_ports(index, all_waived, sub_safe, resets, cones, async_groups)
+        clocks.waived_by_ports(index, all_waived, sub_safe, resets, cones, async_groups, found.bits)
         if mixed
         else []
     )
