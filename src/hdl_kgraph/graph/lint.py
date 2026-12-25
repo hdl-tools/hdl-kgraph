@@ -28,6 +28,7 @@ library callers always see the raw list.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
 from fnmatch import fnmatch, fnmatchcase
@@ -36,8 +37,8 @@ import networkx as nx
 
 from hdl_kgraph.config import LintWaiver
 from hdl_kgraph.graph.analysis import find_top_modules
-from hdl_kgraph.graph.clocks import literal_indexes
 from hdl_kgraph.ids import is_named
+from hdl_kgraph.names import EXTENDED_ID
 from hdl_kgraph.schema import (
     CONFIDENCE_HEURISTIC,
     CONFIDENCE_RESOLVED,
@@ -340,12 +341,22 @@ class WaiverResult:
     unknown: list[int]  # waiver indices naming a check that does not exist
 
 
+#: An index in a waiver pattern, wherever it stands: ``[0]``, ``[10]``, ``[*]``
+#: or ``[3:0]``. ``keep`` is a VHDL extended identifier, whose brackets are its
+#: own. An SDC name keeps ``u[12]_rx`` a character class; a waiver does not, as
+#: one that hides too much is not seen, and one that matches nothing is.
+_WAIVER_INDEX_RE = re.compile(
+    rf"(?P<keep>{EXTENDED_ID})|(?<=[^\[!^])\[\s*(?:\d+(?:\s*:\s*\d+)?|\*)\s*\]"
+)
+
+
 def _glob_matches(name: str, pattern: str) -> bool:
     """Whether *name* matches the glob *pattern* of a waiver. An index in it
-    (``u1[0]``) is no character class, so it does not waive ``u10`` (#527): it
+    (``u1[10]``) is no character class, so it does not waive ``u10`` (#527): it
     matches only a name that holds it (``\\u1[0]``), and no finding names a
     single element of an array."""
-    return fnmatchcase(name, literal_indexes(pattern))
+    literal = _WAIVER_INDEX_RE.sub(lambda m: m["keep"] or f"[[]{m[0][1:]}", pattern)
+    return fnmatchcase(name, literal)
 
 
 def _name_matches(pattern: str, qualified: str) -> bool:
