@@ -16191,3 +16191,32 @@ def test_incremental_matches_full_generate_stages(tmp_path: Path, back: bool) ->
     run_build(tmp_path)
     assert updated == _tables(tmp_path)
     assert listed == [("w", "multi_bit_n_flop" if back else "logic_in_chain")]
+
+
+@pytest.mark.parametrize("step", [1, 0])
+def test_incremental_matches_full_generate_index(tmp_path: Path, step: int) -> None:
+    """A stage in a generate loop follows a parameter that another file sets (#773)."""
+    (tmp_path / "leaf.sv").write_text(
+        "module leaf #(parameter K = 1) (input logic ca, cb, input logic [3:0] d,\n"
+        "                                output logic [3:0] o);\n"
+        "  logic [3:0] w, m;\n"
+        "  always_ff @(posedge ca) w <= d;\n"
+        "  for (genvar g = 0; g < 4; g++) begin : l\n"
+        "    always_ff @(posedge cb) begin m[g] <= w[3-K*g]; o[g] <= m[g]; end\n"
+        "  end\n"
+        "endmodule\n"
+    )
+    path = tmp_path / "top.sv"
+    text = (
+        "module top(input logic ca, cb, input logic [3:0] d, output logic [3:0] o);\n"
+        "  leaf #(.K({})) u(.ca, .cb, .d, .o);\n"
+        "endmodule\n"
+    )
+    path.write_text(text.format(1 - step))
+    run_build(tmp_path)
+    path.write_text(text.format(step))
+    _update(tmp_path)
+    updated, listed = _tables(tmp_path), _package_crossings(tmp_path)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+    assert listed == [("w", "multi_bit_n_flop" if step else "logic_in_chain")]

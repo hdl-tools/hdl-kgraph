@@ -12684,6 +12684,10 @@ class CdcIndex:
     #: What the classifiers of the crossings read of each process, plain and
     #: with inverters as copies, once for all of them.
     shapes: tuple[dict[str, Any], dict[str, Any]] = field(default_factory=lambda: ({}, {}))
+    #: The variables of the generate loops around a process that select other bits in
+    #: each iteration (``BitReach.fixed_genvars``, #773). For every classifier of the
+    #: index, as they share :attr:`shapes`.
+    fixed_genvars: Callable[[str], frozenset[str]] = lambda _proc: frozenset()
     #: Fills :attr:`capped` and :attr:`static`, when put off (#656).
     count_hidden: Callable[[], None] = lambda: None
 

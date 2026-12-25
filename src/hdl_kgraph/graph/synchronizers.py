@@ -369,6 +369,10 @@ class ProcFacts:
     #: the generate loops around it (``attrs["loops"]``, #661).
     parts: Mapping[str, Any] = field(default_factory=dict, hash=False)
     loops: Mapping[str, Any] = field(default_factory=dict, hash=False)
+    #: The parts of the ``nets`` that the assignments of a process in generate ``loops``
+    #: read or write, where the variable of a loop is still in an index of ``assigns``
+    #: (``attrs["loop_parts"]``, #773).
+    loop_parts: Mapping[str, Any] = field(default_factory=dict, hash=False)
     #: It stands for a constant value in a declaration (``logic [1:0] v = 0;``).
     initial: bool = False
     #: ``(net, source, inverted)``: the nets it only copies or inverts another net
@@ -405,7 +409,7 @@ class NetFacts:
 
 
 #: What a process with ``attrs["cut"]`` (#664) says of one compile only.
-_OF_ONE_COMPILE = ("parts", "net_aliases", "moves", "part_copies")
+_OF_ONE_COMPILE = ("parts", "loop_parts", "net_aliases", "moves", "part_copies")
 
 
 def proc_facts_from(language: str | None, attrs: Mapping[str, Any]) -> ProcFacts:
@@ -437,6 +441,7 @@ def proc_facts_from(language: str | None, attrs: Mapping[str, Any]) -> ProcFacts
         holds=frozenset((str(reg), str(src)) for reg, src in attrs.get("holds") or ()),
         parts=attrs.get("parts") or {},
         loops=attrs.get("loops") or {},
+        loop_parts=attrs.get("loop_parts") or {},
         initial=bool(attrs.get("decl_init"))
         and not any(data or index for _lhs, _op, data, index in attrs.get("assigns") or ()),
         moves=()
@@ -761,12 +766,13 @@ class _Classifier:
         gray_lhs: set[str] = set()
         logic_lhs: set[str] = unsure.intersection(drive_conf)
         transfers: list[tuple[str, str, frozenset[str], frozenset[str]]] = []
+        fixed = self._ix.fixed_genvars(proc) if facts.loop_parts else frozenset()
         for lhs, op, data, index in facts.assigns:
             lroot = drive_root.get(lhs)
             if lroot is None:
                 continue
             srcs = {r for r in map(root_of, data) if r is not None}
-            idx = {r for r in map(root_of, index) if r is not None}
+            idx = {r for r in map(root_of, set(index) - fixed) if r is not None}
             transfers.append((lroot, op, frozenset(srcs), frozenset(idx)))
             moves = op == "copy" or (
                 self._inverting

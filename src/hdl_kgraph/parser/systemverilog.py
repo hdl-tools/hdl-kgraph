@@ -571,6 +571,10 @@ _PART_RE = re.compile(r"([A-Za-z_][\w$]*)((?:\[[^\[\]]+\])+)")
 #: A select that names another part for each value of a genvar in it (#749):
 #: ``[g]``, ``[g][0].a``; not ``[g/2]``, and no range, which may overlap.
 _STEP_SELECT_RE = re.compile(r"(?:\[\w+\]|\.\w+)+")
+#: A member in a select.
+_SELECTED_MEMBER_RE = re.compile(r"\.\w+")
+#: What may declare a parameter that hides one of the design unit.
+_HIDING_TYPES = _UNIT_DECL_TYPES | _SUBROUTINE_TYPES | {"generate_block", "seq_block", "par_block"}
 
 #: The types that hold each value of a genvar, and a name in a cast to one of them.
 _INDEX_TYPES = r"(?:int|integer|longint)"
@@ -1057,6 +1061,9 @@ class _Walker(_WalkerBase[_Scope]):
         #: mean several has each; None for one that is not inlined (#575).
         self._inlines: dict[int, list[_Inline | None]] = {}
         self._inline_frame: _Inline | None = None
+        #: The parts of nets that the assignments of the process in hand read or write
+        #: in a generate loop (#773), ``None`` when they are not all known.
+        self._loop_parts: _Parts | None = None
         #: The :meth:`_loop_variables` of the process in hand.
         self._own_loops: frozenset[str] = frozenset()
         #: Name -> the extents that a process declares it in, where the name alone does
@@ -4086,6 +4093,81 @@ class _Walker(_WalkerBase[_Scope]):
                 return frozenset()
         return genvars
 
+    def _note_loop_parts(
+        self,
+        site: TSNode,
+        lvalue: TSNode | None,
+        expr: TSNode,
+        data: Container[str],
+        stands: Mapping[str, str],
+        locals_: Container[str],
+    ) -> None:
+        """Add to :attr:`_loop_parts` the parts of nets that the assignment of *expr* at
+        *site* reads and writes. Arguments as in :meth:`_fixed_genvars`; *locals_* hide
+        other names."""
+        genvars = self._loop_genvars(site)
+        if self._loop_parts is None or not genvars:
+            return
+        if self._inline_frame is not None or not genvars.isdisjoint(self._block_nets):
+            self._loop_parts = None
+            return
+        roots: list[TSNode] = []
+        idents: list[TSNode] = []
+        if lvalue is not None:
+            self._lvalue_roots(lvalue, roots)
+        self._collect_signal_idents(expr, idents)
+        nets = [(self._root_name(node), node) for node in roots]
+        nets += [(name, node) for node in idents if (name := self._hier_root(node)) in data]
+        for name, node in nets:
+            text = self._part_of(node)
+            hidden = set(_WORD_RE.findall(text)) - stands.keys()
+            if any(word in locals_ or word in self._homonyms for word in hidden):
+                self._loop_parts = None
+                return
+            self._loop_parts.setdefault(name, set()).add(_with_values(text, stands))
+
+    def _loop_index_facts(self, proc: Node, site: TSNode) -> None:
+        """Record in ``attrs["loop_parts"]`` what pass 2 needs to tell whether the
+        variables of the generate loops around *site*, which :meth:`_fixed_genvars` left
+        in an index of *proc*, select other bits in each iteration (#773): the parts of
+        the ``nets`` it reads or writes, and the ``loops`` (:meth:`_loop_facts`)."""
+        genvars = self._loop_genvars(site)
+        held = self._loop_parts
+        if not held or genvars.isdisjoint(n for fact in proc.attrs["assigns"] for n in fact[3]):
+            return
+        loops = self._loop_facts(site, " ".join([*genvars, *held]))
+        if loops is None or not all(map(any, zip(loops["ranges"], loops["exprs"], strict=True))):
+            return
+        constants = genvars | self._plain_constants(site)
+        texts = [_SELECTED_MEMBER_RE.sub("", text) for parts in held.values() for text in parts]
+        texts += [spec[at] for spec in loops["exprs"] if spec for at in (0, 2)]
+        if not constants.issuperset(_WORD_RE.findall(" ".join(texts))):
+            return
+        loops["conds"] = [
+            cond for cond in loops.get("conds", ()) if constants.issuperset(_WORD_RE.findall(cond))
+        ]
+        nets = {name: sorted(parts) for name, parts in sorted(held.items())}
+        proc.attrs["loop_parts"] = {"nets": nets, "loops": loops}
+
+    def _plain_constants(self, site: TSNode) -> frozenset[str]:
+        """The parameters of the unit around *site* that no generate block, process or
+        subroutine of it declares again."""
+        unit = site.parent
+        while unit is not None and unit.type not in _UNIT_DECL_TYPES:
+            unit = unit.parent
+        if unit is None:
+            return frozenset()
+        found: list[TSNode] = []
+        self._find_all(unit, frozenset({"param_assignment"}), found)
+        plain: set[str] = set()
+        hidden: set[str] = set()
+        for node in found:
+            at = node.parent
+            while at is not None and at.id != unit.id and at.type not in _HIDING_TYPES:
+                at = at.parent
+            (plain if at is not None and at.id == unit.id else hidden).add(self._identifier(node))
+        return frozenset(plain - hidden)
+
     def _in_iteration(self, site: TSNode, name: str) -> bool:
         """Whether *name* at *site* is a net that the innermost generate loop around
         it declares, so that each iteration has its own."""
@@ -5123,6 +5205,7 @@ class _Walker(_WalkerBase[_Scope]):
             if kind is EdgeKind.READS:
                 self._read_in.setdefault(name, set()).add(where)
         reads = set(self._read_in)
+        self._loop_parts = {}
         made: dict[str, _Source] = {}
         facts: set[tuple[str, str, tuple[str, ...], tuple[str, ...]]] = set()
         # #272: a clocked process walks a task it calls as if written in place.
@@ -5155,6 +5238,8 @@ class _Walker(_WalkerBase[_Scope]):
         else:
             if not clocked:  # there, a condition does not make all that it guards logic
                 made = self._made_of(body, assignments, calls, locals_, variable)
+                if made:
+                    self._loop_parts = None
             for assignment in assignments:
                 facts.update(self._facts_through(assignment, locals_, made))
         # A call's outputs (and the callee's writes) depend on its inputs and
@@ -5185,6 +5270,7 @@ class _Walker(_WalkerBase[_Scope]):
         proc.attrs["assigns"] = [
             [lhs, op, list(data), list(index)] for lhs, op, data, index in sorted(facts)
         ]
+        self._loop_index_facts(proc, body)
         if clocked and (held := self._local_reads(assignments, calls, inlines, locals_)):
             proc.attrs["local_reads"] = sorted(held)
         self._note_copies(proc, assignments, clocked, spelled, inlines)
@@ -5806,6 +5892,7 @@ class _Walker(_WalkerBase[_Scope]):
                 stands = self._stands_for(assignment, names)
             index |= fixed or set()
         index -= locals_
+        self._note_loop_parts(assignment, lvalue, expr, data_t, stands, locals_)
         index -= self._fixed_genvars(assignment, lvalue, expr, data_t, stands)
         index.discard("")
         return [(lhs, op, tuple(sorted(data)), tuple(sorted(index))) for lhs in lhs_names]
@@ -6319,6 +6406,9 @@ class _Walker(_WalkerBase[_Scope]):
         op, data, index = self._rhs_facts(expr)
         fixed = self._fixed_genvars(decl, None, expr, data)
         proc.attrs["assigns"] = [[name, op, list(data), [n for n in index if n not in fixed]]]
+        self._loop_parts = {name: {""}}
+        self._note_loop_parts(decl, None, expr, data, {}, ())
+        self._loop_index_facts(proc, decl)
         self._copies.process(proc, False, ()).copies.append((name, self._text(expr)))
         proc.attrs["cond_reads"] = []
         picks: dict[tuple[str, str], list[TSNode]] = {}

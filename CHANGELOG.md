@@ -11,6 +11,12 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **A synchronizer in a generate loop may have any index that is another bit in each iteration
+  (#773).** `m[g] <= w[3-g]; o[g] <= m[g];` read as `logic_in_chain`, as did `w[N-1-g]`, `w[g+1]`,
+  `w[2*g]` and `w[2-2*g+:2]`, and `assign t[g] = w[3-g];` in front of the flops as
+  `logic_before_sync`. These are `multi_bit_n_flop` now. An index that two iterations share
+  (`w[g/2]`), one out of the range, and one whose value is not the same in all instances stay
+  as they were. No schema or IR version change; needs a rebuild, which `update` does.
 - **A crossing behind a variable of a combinational process is no longer hidden (#767).** With
   `automatic logic t; t = v[1]; y = t; z = v[2];` in an `always_comb`, the crossing on `y` was missing
   without a warning, as `z` names the same net: nothing said what `t` is made of. Each output now
