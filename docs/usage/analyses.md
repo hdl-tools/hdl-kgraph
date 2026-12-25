@@ -2166,6 +2166,10 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     whole net, as do more than 64 combinations of values and a sum with a sized value (`w[K + 1]`
     with `K = 2'd3`). Named overrides in `` `ifdef `` branches count with [the values of all
     branches](build-inputs.md#ifdef-parameters) (#760), those by position as not known.
+  - <a id="process-variables"></a>**A variable of a process stands for what it is made of (#767).**
+    With `t = v[1]; y = t; z = v[2];` in an `always_comb` that declares `t`, `y` is of `v[1]` and `z`
+    of `v[2]`. All that the process assigns to `t` anywhere counts, in whatever order. A net that the
+    variable hides keeps its own sources outside of that block.
   - **A bit without a writer in the graph keeps its rows.** Something may write it in a way
     that the graph does not record: a black box. A constant
     (`assign v[1] = 1'b0;`) looks the same and keeps them, too. A value in the

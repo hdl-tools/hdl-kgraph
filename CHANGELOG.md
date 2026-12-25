@@ -11,6 +11,13 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **A crossing behind a variable of a combinational process is no longer hidden (#767).** With
+  `automatic logic t; t = v[1]; y = t; z = v[2];` in an `always_comb`, the crossing on `y` was missing
+  without a warning, as `z` names the same net: nothing said what `t` is made of. Each output now
+  gets the nets behind the variables that it uses, also in an index, a condition or the argument of
+  a function or task. An output that does not use the variable no longer gets its nets. Variables of
+  the same name in two blocks are kept apart, and a net that a variable hides in one block is read
+  outside of it. No schema or IR version change; needs a rebuild, which `update` does.
 - **A crossing that only the compile of a skipped `` `ifdef `` branch has is listed again where the
   branches override a parameter with different values (#760, since #539).** With `` `ifdef X .I(0) `else
   .I(1) `endif `` and `q <= d[I]`, only `d[1]` counted as read, so a crossing on `d[0]` was missing

@@ -617,6 +617,10 @@ _LOOP_HEAD_RE = re.compile(
 
 #: Net name -> the selects it is named with, ``""`` for all of the net (#632).
 _Parts = dict[str, set[str]]
+#: What a variable of a process holds: the ``op`` that moves it there, the parts of the
+#: nets that it is made of, and which of them are in an index (#767).
+_Source = tuple[str, _Parts, frozenset[str]]
+_NOTHING: _Source = ("copy", {}, frozenset())
 
 
 def _known_parts(parts: _Parts) -> dict[str, list[str]]:
@@ -1041,6 +1045,9 @@ class _Walker(_WalkerBase[_Scope]):
         self._inline_frame: _Inline | None = None
         #: The :meth:`_loop_variables` of the process in hand.
         self._own_loops: frozenset[str] = frozenset()
+        #: Name -> the extents that a process declares it in, where the name alone does
+        #: not tell what is meant in the process (:meth:`_find_homonyms`).
+        self._homonyms: dict[str, list[tuple[int, int]]] = {}
         self._inline_blocking: set[str] = set()
         #: Package subroutines of other files (``pkg.name`` -> its declarations)
         #: a process may call (#284, #576), parsed on first use.
@@ -3477,7 +3484,7 @@ class _Walker(_WalkerBase[_Scope]):
         it (#573)."""
         scope = node.prev_sibling
         if scope is None or scope.type not in _SCOPE_TYPES:
-            return name
+            return self._local_name(node, name) if name in self._homonyms else name
         package = "".join(self._text(scope).split()).removesuffix("::")
         return f"{package}::{name}" if package not in ("local", "") else name
 
@@ -4889,6 +4896,45 @@ class _Walker(_WalkerBase[_Scope]):
             or (node.parent is not None and node.parent.type in ("blocking_assignment", "for_step"))
         ]
 
+    def _find_homonyms(self, body: TSNode) -> dict[str, list[tuple[int, int]]]:
+        """The variables of the process *body* that share their name with another one of
+        it, or with what the name means in the rest of *body* (#767): name -> the extents
+        that see each. Those of loops alone count as one."""
+        extents: dict[str, set[tuple[int, int]]] = {}
+        shared: set[str] = set()
+        decls: list[TSNode] = []
+        self._find_all(
+            body, frozenset({"variable_decl_assignment", "for_variable_declaration"}), decls
+        )
+        for decl in decls:
+            around = decl.parent
+            while around is not None and around.type not in _NAME_SCOPES and around.id != body.id:
+                around = around.parent
+            if around is None:
+                continue
+            extent = around.start_byte, around.end_byte
+            for ident in self._children(decl, *_IDENTIFIER_TYPES):
+                held = extents.setdefault(name := self._text(ident), set())
+                if held - {extent} and decl.type == "variable_decl_assignment":
+                    shared.add(name)
+                held.add(extent)
+        if extents:
+            mentions: list[TSNode] = []
+            self._find_all(body, frozenset({"hierarchical_identifier"}), mentions)
+            for node in mentions:
+                name = self._text(node.children[0]) if node.children else ""
+                if name in extents and not any(
+                    lo <= node.start_byte < hi for lo, hi in extents[name]
+                ):
+                    shared.add(name)
+        return {name: sorted(extents[name]) for name in shared}
+
+    def _local_name(self, node: TSNode, name: str) -> str:
+        """What stands for *name*, one of :attr:`_homonyms`, at *node*: a name of its own
+        for each variable of the process, *name* for what they hide."""
+        around = [lo for lo, hi in self._homonyms[name] if lo <= node.start_byte < hi]
+        return f"{name}#{max(around)}" if around else name
+
     def _local_decl_names(self, body: TSNode) -> set[str]:
         """Names declared inside a procedural body (for-loop variables,
         automatic locals) — excluded from the unit-scoped dataflow refs."""
@@ -4912,7 +4958,11 @@ class _Walker(_WalkerBase[_Scope]):
         facts resolve blocking assignments in statement order (#261), and
         whose package task calls are followed when they inline (#284)."""
         self._wanted = set()
-        return self._process_dataflow(proc, body, clocked)
+        self._homonyms = self._find_homonyms(body)
+        try:
+            return self._process_dataflow(proc, body, clocked)
+        finally:
+            self._homonyms = {}
 
     def _process_dataflow(self, proc: Node, body: TSNode, clocked: bool) -> set[str]:
         assignments = self._assignments(body)
@@ -4933,8 +4983,11 @@ class _Walker(_WalkerBase[_Scope]):
         if self._wanted:
             proc.attrs["task_calls"] = sorted(self._wanted)
         sites = self._sites(body, calls)
-        locals_ = self._local_decl_names(body)
-        self._own_loops = self._loop_variables(body, calls, locals_)
+        # As the text says them, and as the names of the nodes.
+        spelled = self._local_decl_names(body)
+        self._own_loops = self._loop_variables(body, calls, spelled)
+        locals_ = spelled - self._homonyms.keys()
+        locals_.update(f"{name}#{lo}" for name, held in self._homonyms.items() for lo, _hi in held)
 
         emitted: set[tuple[EdgeKind, str, tuple[int, ...] | None]] = set()
 
@@ -4984,9 +5037,10 @@ class _Walker(_WalkerBase[_Scope]):
                     emit(EdgeKind.READS, name, call, "loop", callee=True, where=where)
         # From here on they are like the variables that the loops declare (#750).
         locals_ |= self._own_loops
+        spelled |= self._own_loops
         # The parts of each net that it takes (#632), with those of the skipped
         # declarations: they may be the ones that are compiled.
-        variable = self._not_constant(proc, body, locals_)
+        variable = self._not_constant(proc, body, spelled)
         written: _Parts = {}
         read: _Parts = {}
         for node in [*sites.drives, *sites.skipped_drives]:
@@ -5003,6 +5057,7 @@ class _Walker(_WalkerBase[_Scope]):
             if kind is EdgeKind.READS:
                 self._read_in.setdefault(name, set()).add(where)
         reads = set(self._read_in)
+        made: dict[str, _Source] = {}
         facts: set[tuple[str, str, tuple[str, ...], tuple[str, ...]]] = set()
         # #272: a clocked process walks a task it calls as if written in place.
         # Of several it may mean, each is a branch of the walk (#575).
@@ -5011,7 +5066,7 @@ class _Walker(_WalkerBase[_Scope]):
         if clocked:
             for call, callee, _flow in calls:
                 each = walked.setdefault(call.id, [] if not callee.skipped else [None])
-                each.append(self._inline_call(call, callee, locals_))
+                each.append(self._inline_call(call, callee, spelled))
                 if each[-1] is not None:
                     placed.add((call.id, id(callee.sub)))
         walked = {at: each for at, each in walked.items() if any(each)}
@@ -5032,8 +5087,9 @@ class _Walker(_WalkerBase[_Scope]):
             if blocking:
                 proc.attrs["blocking"] = sorted(blocking)
         else:
+            made = self._made_of(body, assignments, calls, locals_, variable)
             for assignment in assignments:
-                facts.update(self._assign_facts(assignment, locals_))
+                facts.update(self._facts_through(assignment, locals_, made))
         # A call's outputs (and the callee's writes) depend on its inputs and
         # on what the callee reads (#239): ``logic``, conservatively all of them.
         for inline in inlines:
@@ -5052,8 +5108,8 @@ class _Walker(_WalkerBase[_Scope]):
             if not lhs:
                 continue
             placed.add((call.id, id(callee.sub)))
-            src = tuple(sorted((flow.data - locals_) | flow.effects.reads))
-            idx = tuple(sorted(flow.selects - locals_))
+            src = tuple(sorted(_through(flow.data, made).keys() - locals_ | flow.effects.reads))
+            idx = tuple(sorted(_through(flow.selects, made).keys() - locals_))
             facts.update((name, "logic", src, idx) for name in lhs)
         # Register-transfer facts for synchronizer recognition (#190): one
         # ``[lhs, op, data roots, index roots]`` per assigned root, ``op`` being
@@ -5062,7 +5118,7 @@ class _Walker(_WalkerBase[_Scope]):
         proc.attrs["assigns"] = [
             [lhs, op, list(data), list(index)] for lhs, op, data, index in sorted(facts)
         ]
-        self._note_copies(proc, assignments, clocked, locals_, inlines)
+        self._note_copies(proc, assignments, clocked, spelled, inlines)
         if shifts := {part for a in assignments if (part := self._shifted(a))}:
             proc.attrs["shifts"] = sorted(shifts)
         # Names read outside every assignment: conditions, case selectors.
@@ -5077,7 +5133,10 @@ class _Walker(_WalkerBase[_Scope]):
             in_assign.update(n.id for n in inner)
         idents: list[TSNode] = []
         self._collect_signal_idents(body, idents, skip=frozenset({"event_control"}))
-        cond = {self._hier_root(n) for n in idents if n.id not in in_assign} - locals_
+        if not clocked:  # in `made`
+            in_assign.update(n.id for value in self._first_values(body) for n in self._names(value))
+        cond = {self._hier_root(n) for n in idents if n.id not in in_assign}
+        cond = _through(cond, made).keys() - locals_
         cond |= self._loop_sources(assignments) - locals_
         for inline in inlines:
             cond |= self._inline_cond_reads(inline) - locals_
@@ -5087,15 +5146,18 @@ class _Walker(_WalkerBase[_Scope]):
                 cond |= flow.effects.reads
         proc.attrs["cond_reads"] = sorted(cond - {""})
         if not (clocked or calls or proc.attrs["cond_reads"]):
-            self._record_moves(proc, body, assignments, locals_)
+            self._record_moves(proc, body, assignments, spelled)
         parts: dict[str, Any] = {"r": _known_parts(read), "w": _known_parts(written)}
         if not clocked and any(parts.values()) and len(facts) > 1:
-            entries = [e for a in assignments for e in self._part_entries(a, locals_, variable)]
+            entries = [
+                e for a in assignments for e in self._part_entries(a, locals_, variable, made)
+            ]
             for _call, _callee, flow in calls:
                 outs = {self._root_name(n) for n in flow.driven} | flow.effects.writes
+                taken = _through(flow.data | flow.selects, made)
                 sources = {
-                    n: [""]
-                    for n in sorted((flow.data | flow.selects) - locals_ | flow.effects.reads)
+                    n: sorted(taken.get(n) or {""})
+                    for n in sorted(taken.keys() - locals_ | flow.effects.reads)
                 }
                 entries += [[name, [""], sources] for name in sorted(outs - locals_ - {""})]
             parts["a"] = entries
@@ -5105,9 +5167,124 @@ class _Walker(_WalkerBase[_Scope]):
         self._pick_points(body, picks)
         called = {name for *_, flow in calls for name in flow.effects.reads}
         only_other = {self._hier_root(n) for n in sites.skipped_reads}
-        self._record_select_drops(proc, picks, sites.reads, set(), locals_ | called | only_other)
-        self._record_elements(proc, body, reads - called, locals_)
+        self._record_select_drops(proc, picks, sites.reads, set(), spelled | called | only_other)
+        self._record_elements(proc, body, reads - called, spelled)
         return reads
+
+    # -- what the variables of a combinational process are made of (#767) ----
+
+    def _names(self, region: TSNode) -> list[TSNode]:
+        out: list[TSNode] = []
+        self._collect_signal_idents(region, out)
+        return out
+
+    def _first_values(self, body: TSNode) -> list[TSNode]:
+        """The declarations with a value in *body* (``automatic logic t = a;``)."""
+        found: list[TSNode] = []
+        self._find_all(body, frozenset({"variable_decl_assignment"}), found)
+        return [node for node in found if self._child(node, "expression") is not None]
+
+    def _made_of(
+        self,
+        body: TSNode,
+        assignments: list[TSNode],
+        calls: Sequence[tuple[TSNode, _Callee, _CallFlow]],
+        locals_: set[str],
+        variable: Container[str],
+    ) -> dict[str, _Source]:
+        """What each variable of the process *body* may hold a value of, through the
+        others, too. All that *body* assigns to it anywhere counts, whatever the order."""
+        direct: dict[str, _Source] = {}
+        values: dict[str, set[str]] = {}  # what each takes other than as an index
+
+        def add(names: Iterable[str], source: _Source, data: Iterable[str]) -> None:
+            for name in names:
+                direct[name] = _either(direct.get(name, _NOTHING), source)
+                values.setdefault(name, set()).update(data)
+
+        own = locals_ - self._own_loops
+        if not own:
+            return {}
+        for node in [*assignments, *self._first_values(body)]:
+            roots = self._only_written([node])[0]
+            if node.type == "variable_decl_assignment":
+                names = {self._local_or_plain(n) for n in self._children(node, *_IDENTIFIER_TYPES)}
+            else:
+                names = set(map(self._root_name, roots))
+            if not (names := names & own):
+                continue
+            parts: _Parts = {name: {""} for name in self._call_reads(node)}
+            written = {n.id for n in roots}
+            for ident in self._names(node):
+                if ident.id not in written:
+                    self._add_part(parts, self._hier_root(ident), ident, variable)
+            if node.type == "variable_decl_assignment":
+                expr = self._child(node, "expression")
+                facts = [("", *self._rhs_facts(expr))] if expr is not None else []
+            else:
+                facts = self._assign_facts(node, set())
+            # The same for each target.
+            _lhs, op, data, index = facts[0] if facts else ("", "logic", tuple(parts), ())
+            add(names, (op, parts, frozenset(index)), data)
+        for _call, _callee, flow in calls:
+            taken = flow.data | flow.selects | flow.effects.reads
+            add(
+                {self._root_name(n) for n in flow.driven} & own,
+                ("logic", {name: {""} for name in taken}, frozenset()),
+                taken,
+            )
+        moved: dict[str, str] = {}
+
+        def by(name: str) -> str:
+            if name not in moved:
+                moved[name] = "logic"  # one that is made of itself
+                taken = sorted(values.get(name, ()))
+                op = direct.get(name, _NOTHING)[0]
+                moved[name] = _chained(op, (by(n) if n in own else "copy" for n in taken))
+            return moved[name]
+
+        out: dict[str, _Source] = {}
+        for name in direct:
+            seen, todo = {name}, [name]
+            held: _Parts = {}
+            picks: set[str] = set()
+            while todo:
+                _op, each, selects = direct.get(todo.pop(), _NOTHING)
+                picks |= selects
+                held = _merged(held, {n: p for n, p in each.items() if n not in locals_})
+                more = (each.keys() & locals_) - seen
+                seen |= more
+                todo += sorted(more)
+            out[name] = by(name), held, frozenset(picks)
+        # An index that is a variable itself is what that is made of.
+        return {
+            name: (op, held, frozenset(_through(picks, out).keys() - locals_))
+            for name, (op, held, picks) in out.items()
+        }
+
+    def _local_or_plain(self, ident: TSNode) -> str:
+        name = self._text(ident)
+        return self._local_name(ident, name) if name in self._homonyms else name
+
+    def _facts_through(
+        self, assignment: TSNode, locals_: set[str], made: Mapping[str, _Source]
+    ) -> list[tuple[str, str, tuple[str, ...], tuple[str, ...]]]:
+        """:meth:`_assign_facts` of a combinational process, with what the variables of
+        the process are *made* of in their place."""
+        used = {self._hier_root(n) for n in self._names(assignment)}
+        if made.keys().isdisjoint(used):
+            return self._assign_facts(assignment, locals_)
+        out = []
+        for lhs, op, data, index in self._assign_facts(assignment, set()):
+            if lhs in locals_ - self._own_loops:
+                continue
+            sources = _through(data, made)
+            picks = _through(index, made).keys() - locals_
+            picks |= {n for each in data if each in made for n in made[each][2]}
+            op = _chained(op, (made.get(n, _NOTHING)[0] for n in data))
+            data = tuple(sorted(sources.keys() - locals_))
+            out.append((lhs, op, data, tuple(sorted(picks))))
+        return out
 
     def _loop_sources(self, assignments: Iterable[TSNode]) -> set[str]:
         """What *assignments* give to the :meth:`_loop_variables` of a process: all
@@ -5175,7 +5352,11 @@ class _Walker(_WalkerBase[_Scope]):
         parts.setdefault(name, set()).add(part)
 
     def _part_entries(
-        self, assignment: TSNode, locals_: set[str], variable: Container[str]
+        self,
+        assignment: TSNode,
+        locals_: set[str],
+        variable: Container[str],
+        made: Mapping[str, _Source],
     ) -> list[list[Any]]:
         """``[name, [selects], {name: [selects]}]`` of each net that *assignment*
         writes: the parts it writes, and those of the nets it reads."""
@@ -5193,13 +5374,15 @@ class _Walker(_WalkerBase[_Scope]):
         for node in inner:
             if node.id not in {n.id for n in roots}:
                 self._add_part(sources, self._hier_root(node), node, variable)
+        for name in sources.keys() & made.keys():
+            sources = _merged(sources, made[name][1])
         return [
             [
                 name,
                 sorted(to.get(name, {""})),
                 {n: sorted(sources.get(n, {""})) for n in sorted({*data, *index})},
             ]
-            for name, _op, data, index in self._assign_facts(assignment, locals_)
+            for name, _op, data, index in self._facts_through(assignment, locals_, made)
         ]
 
     def _edge_parts(self, proc: Node, site: TSNode, entries: Iterable[dict[str, object]]) -> None:
@@ -7427,6 +7610,42 @@ def _merge_blocking(states: list[_BlockingState]) -> _BlockingState:
                 old = old or entry[1]
         out[name] = (defs, old)
     return out
+
+
+def _either(one: _Source, other: _Source) -> _Source:
+    """What is given the value of *one* or of *other*, or a part of each."""
+    parts, index = _merged(one[1], other[1]), one[2] | other[2]
+    if one[0] in _MOVES and other[0] in _MOVES:
+        return max(one[0], other[0], key=_MOVES.index), parts, index
+    for each, rest in ((one, other), (other, one)):
+        if rest[0] == "copy" and not rest[1]:  # constants
+            return each[0], parts, index
+    return "logic", parts, index
+
+
+def _chained(op: str, by: Iterable[str]) -> str:
+    """The ``op`` of a value that *op* makes of what each of *by* has moved."""
+    inner = list(by)
+    if op not in _MOVES:
+        return op  # ``b ^ (b >> 1)`` is a gray code, whatever ``b`` is
+    if all(each in _MOVES for each in inner):
+        return max([op, *inner], key=_MOVES.index)
+    return "gray" if op == "copy" and inner == ["gray"] else "logic"
+
+
+def _merged(one: _Parts, other: Mapping[str, set[str]]) -> _Parts:
+    out = {name: set(parts) for name, parts in one.items()}
+    for name, parts in other.items():
+        out.setdefault(name, set()).update(parts)
+    return out
+
+
+def _through(names: Iterable[str], made: Mapping[str, _Source]) -> _Parts:
+    """*names*, with what the variables of the process among them are *made* of."""
+    parts: _Parts = {}
+    for name in names:
+        parts = _merged(parts, made[name][1] if name in made else {name: {""}})
+    return parts
 
 
 def _resolve_blocking(
