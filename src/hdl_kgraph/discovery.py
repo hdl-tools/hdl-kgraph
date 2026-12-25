@@ -18,7 +18,7 @@ from __future__ import annotations
 import fnmatch
 import hashlib
 import os
-from collections.abc import Iterable, Iterator
+from collections.abc import Container, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -52,6 +52,9 @@ _COCOTB_MARKER_BYTES = COCOTB_MARKER.encode()
 
 DEFAULT_MAX_FILE_SIZE_KB = 1024
 _PRAGMA_PROTECT_PROBE_BYTES = 4096
+#: Directories that hold no design: the tool's own (``pipeline.DB_DIRNAME``) and those of
+#: version control. A walk leaves them out, unless a glob names them (#758).
+SKIPPED_DIRS = frozenset({".hdl-kgraph", ".git", ".hg", ".svn"})
 
 
 @dataclass
@@ -129,8 +132,9 @@ def check_file(
     return found
 
 
-def _walk_files(root: Path) -> Iterator[Path]:
-    """Yield every file under *root*, following directory symlinks.
+def _walk_files(root: Path, named: Container[str] = ()) -> Iterator[Path]:
+    """Yield every file under *root*, following directory symlinks, but none in a
+    directory of :data:`SKIPPED_DIRS` that is not *named*.
 
     ``Path.rglob``/``Path.glob`` do not descend into symlinked directories
     (until the Python 3.13 ``recurse_symlinks`` flag), so vendor/IP trees
@@ -141,11 +145,13 @@ def _walk_files(root: Path) -> Iterator[Path]:
     for dirpath, dirnames, filenames in os.walk(root, followlinks=True):
         kept = []
         for name in sorted(dirnames):
+            if name in SKIPPED_DIRS and name not in named:
+                continue
             real = (Path(dirpath) / name).resolve()
             if real not in visited:
                 visited.add(real)
                 kept.append(name)
-        dirnames[:] = kept  # prune already-visited (loop) dirs in place
+        dirnames[:] = kept  # prune these and already-visited (loop) dirs in place
         for name in filenames:
             path = Path(dirpath) / name
             if path.is_file():
@@ -176,11 +182,14 @@ def glob_sources(base: Path, pattern: str) -> list[Path]:
 
     Replacement for ``base.glob(pattern)`` that follows directory symlinks
     (with loop protection): the config ``sources`` globs are matched against
-    the symlink-following walk instead of pathlib's traversal.
+    the symlink-following walk instead of pathlib's traversal. A directory of
+    :data:`SKIPPED_DIRS` counts only if *pattern* names it.
     """
     pat_parts = tuple(part for part in pattern.split("/") if part)
     matches = (
-        path for path in _walk_files(base) if _match_glob(path.relative_to(base).parts, pat_parts)
+        path
+        for path in _walk_files(base, pat_parts)
+        if _match_glob(path.relative_to(base).parts, pat_parts)
     )
     return sorted(matches)
 
@@ -192,7 +201,8 @@ def discover(
 ) -> list[DiscoveredFile]:
     """Find SV/Verilog sources under *root* (or just *root* if it is a file).
 
-    Directory symlinks are followed; a file reachable through more than one
+    The directories :data:`SKIPPED_DIRS` below *root* are left out. Directory symlinks are
+    followed; a file reachable through more than one
     path (symlink alias or loop) is reported once, under its first path in
     sorted order.
     """

@@ -641,6 +641,10 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A build no longer reads design files from its own `.hdl-kgraph/` directory (#758).** Nor from
+  `.git/`, `.hg/` and `.svn/`. A module in an HDL file there became part of the design, with no
+  warning, and `status` listed hook scripts. A filelist or a `sources` glob that names such a
+  directory still reads it. No schema or IR version change.
 - **A lint waiver with an index no longer waives another instance (#527). Findings that were hidden
   come back.** `name = "top.u1[0]*"` was read as a character class, so it waived `top.u10`, and
   `module = "leaf[0]"` waived `leaf0`. Brackets that hold only a number, a range or `*` (`[0]`, `[10]`,
