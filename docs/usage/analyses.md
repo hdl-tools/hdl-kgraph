@@ -91,7 +91,7 @@ matched, take their place in this order too (#322):
 | `sdc_generated_clock` | A generated clock whose master is not known, while some `get_clocks -include_generated_clocks` object is read; for `reason: "source"`, an optional `object` (the first `-source` object that names no net and that a hint says how to write), then `flattened` / `indexed` / `in_block` for it, as for `sdc_clock` (#413, #476) | `file`, `line`, `reason` (`source`, `master_clock`, `chain`) |
 | `sdc_other_top` | A path that names something at the top level of one unit and fits only further down in another unit that nothing instantiates, with no `[build].top` to say which the file is for (#647): `named_in`, the units it names something in (at most five, plus `named_in_count` past that), and `below`, the paths that name the others (at most three, plus `below_count` past that). It does take effect on what it names. `role: "source"` for a `-source` object of a generated clock | `file`, `line`, `command` or `clock`, `named_in`, `below` |
 | `sdc_port_direction` | A `get_ports` object of a false path with several options that matches a port of the wrong direction: a `-from` output port (no path startpoint) or a `-to` input port (no path endpoint); that match waives nothing (#342). Since #347 also the `-from` object of a single-option false path that matches a top-level output port, and since #348 a `-through` object that matches an output port (no flop-to-flop path passes through it): with other options any output port, alone a top-level one. Since #365 also a lone `-to` input port of a configured top that is also instantiated by another unit (`applied: true`, `declared_in`): the net reading is kept and warned rather than silent | `file`, `line`, `role` (`from` / `through` / `to`), plus `applied` and `declared_in` when kept as its net (#365) |
-| `sdc_pin_direction` | A `-to` object of a false path that matches an output pin of a hierarchical instance (`get_pins u/q`, a module port), or a `-from` object an input pin (`get_pins u/d`): no path endpoint or startpoint, so it is read as a point on the path, alone and with other options: it waives the crossings on its net that pass it (#515) and none into or out of the flop behind it (#391). A `-to` input or inout pin and a `-from` output pin are not noted: they follow the path past the pin, as `-through` does (#429, #522) | `file`, `line`, `role` (`from` / `to`), `direction` (`output` / `input`), plus `flop` (the object naming the flop behind the pin: `u/q_reg/D`, `u/q_reg` for a flop it captures only through its reset, `u/a_q_reg` for a `-from`) when one captures (`-to`) or launches (`-from`) a crossing |
+| `sdc_pin_direction` | A `-to` object of a false path that matches an output pin of a hierarchical instance (`get_pins u/q`, a module port), or a `-from` object an input pin (`get_pins u/d`): no path endpoint or startpoint, so it is read as a point on the path, alone and with other options: it waives the crossings on its net that pass it (#515) and none into or out of the flop behind it (#391). A `-to` input or inout pin and a `-from` output pin are not noted: they follow the path past the pin, as `-through` does (#429, #522) | `file`, `line`, `role` (`from` / `to`), `direction` (`output` / `input`), plus `flop` (the object naming the flop behind the pin: `u/q_reg/D`, `u/q_reg` for a flop it captures only through its reset, `u/a_q_reg` for a `-from`) when one captures (`-to`) or launches (`-from`) a crossing; plus `pins` (at most three, with `pin_count` past that), the pins the entry is about, when a glob matches something else as well (#431) |
 
 A bare name that matches nets only outside the top-level units also
 carries `declared_in`. See [names that match no net](#unmatched-names) and
@@ -316,7 +316,13 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   the flop that reads `u/d`). A `-to [get_nets u/q]` names a net, not a
   pin, and keeps the net readings above: alone the crossings on `q`'s net,
   with other options the net its capturing register drives (it waives the
-  crossing into `q_reg`). Inout pins and pins of no known direction have
+  crossing into `q_reg`). A glob reads each of its matches by itself (#431):
+  where `s` is a net in `u`, `-from [get_clocks a] -to [get_pins {u/[qs]}]`
+  waives what the list `{u/s u/q}` does, the crossing into the flop `s`. Until
+  #431 every match was read as a pin, so it waived nothing, and a glob in
+  `-to` waived the crossings on a net it matched, which the list keeps. The entry of such a
+  mixed glob has `pins`, last: the pins it is about (`["u/q"]`; at most three,
+  plus `pin_count` when there are more). Inout pins and pins of no known direction have
   no `sdc_pin_direction` entry.
   A `-from` output port is no path startpoint either (#342): a timing
   tool warns and ignores it, so `-from [get_ports qb] -to [get_clocks a]`
@@ -479,7 +485,14 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   - a Design Compiler bit after `change_names -rules verilog`
     (`a_q_reg_3_`, `mem_reg_1__2_`), naming the whole register as
     `a_q_reg[3]` does, but only when `a_q` is a vector (a packed or VHDL
-    range, or an integer type): a one-bit `b_q` has no `b_q_reg_0_`. The
+    range, or an integer type) or, since #589, has unpacked dimensions
+    (`logic a_q [4]`) or a named type (`word_t a_q`, whose width is not
+    looked up): a one-bit `b_q` has no `b_q_reg_0_`. `get_nets a_q_3_` and
+    `get_nets mem_1__2_` name such a net's bit in a false path (#589), as
+    `get_nets {a_q[3]}` does, when no net has the name as written. A
+    `set_case_analysis` reads neither the array, the named type nor the
+    `get_nets` form: a select is taken as one bit wide, so one tied bit would
+    tie all of `if (a_q)`. The
     two bit forms never read one name two ways (`x_reg_3__reg` is the
     register of a signal `x_reg_3_`);
   - a glob stem (`get_cells a_*_reg`, `*_reg`, `?_q_reg`, `[ab]_q_reg`,

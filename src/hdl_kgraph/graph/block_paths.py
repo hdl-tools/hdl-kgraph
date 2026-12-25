@@ -93,6 +93,8 @@ class _Object(NamedTuple):
     #: The rest of the object, after the net's name: a bit, a register's suffix
     #: and pin.
     rest: str
+    #: Its :func:`register_role`.
+    role: str | None = None
 
 
 class BlockPaths:
@@ -166,7 +168,7 @@ class BlockPaths:
             ):
                 pin = f"/{''.join(steps[-1])}" if query == "pins" else ""
                 rest = cell[len(match["stem"]) :] + pin
-                out.append(_Object(steps[:at], match["stem"], match, rest))
+                out.append(_Object(steps[:at], match["stem"], match, rest, role))
         if query != "cells":
             kinds = _CONSTRAINS_QUERY_KINDS[query]
             if "." not in last or not (linker._defined(kinds, last) or self._escaped(last)):
@@ -187,7 +189,7 @@ class BlockPaths:
             net.id
             for net in block.nets
             if sdc_step_matches(net.name, leaf, block.vhdl)
-            and (obj.cell is None or not obj.cell["dc"] or _is_vector(net.attrs))
+            and (obj.cell is None or not obj.cell["dc"] or _is_vector(net.attrs, obj.role))
         ]
 
     def _pairs(self, obj: _Object, steps: _Steps, leaf: str | None = None) -> list[_Bound]:
