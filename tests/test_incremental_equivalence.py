@@ -14338,6 +14338,44 @@ def test_incremental_matches_full_branch_ends(
     assert updated == _tables(tmp_path)
 
 
+# -- #723: registers of one instance on the nets of another --------------------
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
+@pytest.mark.parametrize(
+    ("name", "old", "new"),
+    [
+        ("extra.sv", ".i1(b), .ra(a)", ".i1(a), .ra(a)"),
+        ("extra.sv", ".i0(i0), .i1(o)", ".i0(o), .i1(i0)"),
+        ("names.sv", "  m2 u2 (.c(cb), .d(d));\n", ""),
+        ("names.sv", "s <= u1.rb", "s <= u0.rb"),
+    ],
+    ids=["port", "swapped", "instance", "name"],
+)
+def test_incremental_matches_full_joined_drivers(
+    tmp_path: Path, fixtures_dir: Path, name: str, old: str, new: str, back: bool
+) -> None:
+    text = (fixtures_dir / "joined_instance_drivers" / name).read_text()
+    assert text.count(old) == 1
+    # A file per module, of which one changes.
+    versions = [
+        {f"{part.split()[1]}.sv": part for part in re.split(r"^(?=module )", v, flags=re.M)[1:]}
+        for v in (text, text.replace(old, new))
+    ]
+    if back:
+        versions.reverse()
+    for file, part in versions[0].items():
+        (tmp_path / file).write_text(part)
+    run_build(tmp_path)
+    for file, part in versions[1].items():
+        if part != versions[0][file]:
+            (tmp_path / file).write_text(part)
+    _update(tmp_path)
+    updated = _tables(tmp_path)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
 # -- #579: positional connections of `ifdef branches ---------------------------
 
 
