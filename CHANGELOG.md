@@ -24,8 +24,15 @@ the major version, and schema changes ship with a migration.
 - **A crossing between two `` `ifdef `` branches that no compile has together is no longer listed
   (#737).** With one flop in the `` `ifdef X `` branch and the other in the `` `else ``, each pair of
   flops had false rows at 0.6, also where the branches hold whole processes. The same goes for reset
-  crossings (`query rdc`). The row stays if another
-  register launches it, if a source defines or undefines `X`, or if a header is not found.
+  crossings (`query rdc`). The row stays if another register launches it, if a source defines or
+  undefines `X`, or if a header is not found.
+
+- **A type parameter has its position among the parameters (#586). Fewer false alarms.** With
+  `#(parameter type T = logic, parameter int K = 0)`, `el #(logic, 3)` set `K` to `logic` and `3` to
+  nothing. `T` is a PARAMETER node now, with `is_type`, and `K` is 3. The same goes for parameters
+  without the keyword: `#(int K = 0)` and the `int K` of `#(parameter int A = 0, int K = 1)` were left
+  out. A bit that a parameter selects (`d[K]`) counts as one bit also when an instance gives `K`
+  by position. `lint` has no finding for a type. No schema or IR version change.
 
 - **A header that a skipped `` `ifdef `` branch includes keeps the confidence 1.0 where the
   build without defines reads it, too (#537).** With the `` `include `` in a branch of a file
@@ -529,6 +536,13 @@ the major version, and schema changes ship with a migration.
   see [benchmarks](docs/scale/benchmarks.md)).
 
 ### Fixed
+
+- **A lint waiver with an index no longer waives another instance (#527). Findings that were hidden
+  come back.** `name = "top.u1[0]*"` was read as a character class, so it waived `top.u10`, and
+  `module = "leaf[0]"` waived `leaf0`. As in an SDC name, `[0]`, `[*]` and `[3:0]` are now an index.
+  No finding carries one, so such a waiver matches nothing and is reported stale: name the array
+  (`top.u2`). Write a class of digits at the end of a name as `[0-1]`; `[01]` is element 1 there.
+  `file` patterns are unchanged. No schema or IR version change.
 
 - **A name of a modport continues no direction of a skipped `` `ifdef `` branch (#541).** In `modport
   master (output tlast,` then `` `ifdef S `` with `input dbg,`, then `tvalid, tdata, ...)` the names behind the
@@ -1341,7 +1355,6 @@ the major version, and schema changes ship with a migration.
   older database without such an edge parses the file again, once (`module of an
   undeclared net not recorded`). No schema or IR change; the SoC's graph is
   identical.
-
 
 
 - **An SDC path that fits instances of two different modules names nothing

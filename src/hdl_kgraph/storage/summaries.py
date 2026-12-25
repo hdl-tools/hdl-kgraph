@@ -3386,6 +3386,15 @@ class _SqlDesign:
             if row is not None:
                 yield row
 
+    def parameters(self, unit: str) -> Iterator[tuple[str, dict[str, Any]]]:
+        rows = self._conn.execute(
+            "SELECT name, qualified_name, attrs FROM nodes WHERE kind = ?",
+            (NodeKind.PARAMETER.value,),
+        )
+        for name, held, attrs in rows.fetchall():
+            if decl_scope(held, name) == unit:
+                yield name, json.loads(attrs)
+
     def nets(self, scope: str) -> list[str]:
         rows = self._conn.execute(
             "SELECT id, qualified_name, name FROM nodes WHERE kind IN (?, ?)",

@@ -1812,34 +1812,60 @@ class _Walker(_WalkerBase[_Scope]):
                 node.attrs[key] = value
         self._mark_other_type(node, every)
 
+    def _on_parameter_port_list(self, node: TSNode) -> None:
+        """``#(parameter int A = 1, int K = 0, type T = logic)``. A declaration without
+        ``parameter`` or ``localparam`` is of the kind of the one before it, the first a
+        parameter (IEEE 1800 §6.20.1, #586)."""
+        is_localparam = False
+        for child in node.children:
+            held = child.named_children if child.type == "parameter_port_declaration" else [child]
+            first = held[0] if held else child
+            if first.type in ("parameter_declaration", "local_parameter_declaration"):
+                is_localparam = first.type == "local_parameter_declaration"
+                self.visit(first)
+            elif first.type == "type_parameter_declaration":
+                self._count_subtree_errors(child)
+                self._on_type_parameters(first, is_localparam)
+            elif held[-1:] and held[-1].type == "list_of_param_assignments":
+                self._count_subtree_errors(child)
+                self._on_parameters(held[-1], is_localparam)
+            else:
+                self.visit(child)
+
     def _on_parameter_declaration(self, node: TSNode) -> None:
         self._count_subtree_errors(node)
         types = self._child(node, "type_parameter_declaration")
-        if types is not None:
-            self._on_type_parameters(types)
         is_localparam = node.type == "local_parameter_declaration"
+        if types is not None:
+            self._on_type_parameters(types, is_localparam)
         assignments = self._child(node, "list_of_param_assignments", "list_of_type_assignments")
-        if assignments is None:
-            return
+        if assignments is not None:
+            self._on_parameters(assignments, is_localparam)
+
+    def _on_parameters(self, assignments: TSNode, is_localparam: bool) -> None:
         for assignment in self._children(assignments, "param_assignment", "type_assignment"):
-            name = self._identifier(assignment)
-            if not name:
-                continue
-            default = self._child(assignment, "constant_param_expression")
-            index = None
-            here = self._own_branches(assignment, self.scope.branches)
-            if not is_localparam:
-                index = self.scope.param_index
-                self.scope.param_index += 1
-            self._new_node(
-                NodeKind.PARAMETER,
-                name,
-                assignment,
-                is_localparam=is_localparam,
-                default=self._text(default) if default is not None else None,
-                index=index,
-                branches=[[here, index]] if index is not None and here else None,
-            )
+            if name := self._identifier(assignment):
+                self._parameter(assignment, name, is_localparam)
+
+    def _parameter(
+        self, assignment: TSNode, name: str, is_localparam: bool, is_type: bool = False
+    ) -> None:
+        default = self._child(assignment, "data_type" if is_type else "constant_param_expression")
+        index = None
+        here = self._own_branches(assignment, self.scope.branches)
+        if not is_localparam:
+            index = self.scope.param_index
+            self.scope.param_index += 1
+        self._new_node(
+            NodeKind.PARAMETER,
+            name,
+            assignment,
+            is_localparam=is_localparam,
+            is_type=is_type or None,
+            default=self._text(default) if default is not None else None,
+            index=index,
+            branches=[[here, index]] if index is not None and here else None,
+        )
 
     # -- typedefs ------------------------------------------------------------------
 
@@ -1893,12 +1919,16 @@ class _Walker(_WalkerBase[_Scope]):
             finally:
                 self.scopes.pop()
 
-    def _on_type_parameters(self, node: TSNode) -> None:
-        """``parameter type b_t = logic``: the names are noted on the unit, as
-        what a variable of that type is, no typedef says (#548)."""
+    def _on_type_parameters(self, node: TSNode, is_localparam: bool = False) -> None:
+        """``parameter type b_t = logic``: parameters like others, at a place among
+        them (#586). The names are noted on the unit, too, as what a variable of that
+        type is, no typedef says (#548)."""
         found: list[TSNode] = []
         self._find_all(node, frozenset({"type_assignment"}), found)
         names = {name for name in map(self._identifier, found) if name}
+        for assignment in found:
+            if name := self._identifier(assignment):
+                self._parameter(assignment, name, is_localparam, is_type=True)
         for unit in self._scope_nodes():
             unit.attrs["type_parameters"] = sorted(
                 names.union(unit.attrs.get("type_parameters", ()))
@@ -6942,6 +6972,7 @@ class _Walker(_WalkerBase[_Scope]):
         "ansi_port_declaration": _on_ansi_port,
         "port": _on_nonansi_port,
         "port_declaration": _on_port_declaration,
+        "parameter_port_list": _on_parameter_port_list,
         "parameter_declaration": _on_parameter_declaration,
         "local_parameter_declaration": _on_parameter_declaration,
         "type_parameter_declaration": _on_type_parameters,

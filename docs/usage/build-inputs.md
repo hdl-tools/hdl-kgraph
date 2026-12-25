@@ -642,7 +642,10 @@ and clocks in the skipped branch, for each conditional, but no constants: `` cro
 of the skipped branches are not listed: ca (`ifdef X at top.sv:7) ``. Pass the define (`-D`)
 for these crossings.
 
-Without a warning, the analysis does not follow a clock that branches change through the `` `define `` of its
+Without a warning, a branch on a macro that a source defines is not read either, also where
+that `` `define `` depends on another macro: with `` `ifndef X `define Y `endif `` in front, the
+`` `else `` of an `` `ifdef Y `` is in the compile with X only, and is not in the graph. Build with
+`-D X` for its crossings. Nor does the analysis follow a clock that branches change through the `` `define `` of its
 name or through two declarations of one module. Nothing says what a cell without contents
 does with its clocks (a stub with ports only, or a cell that is not declared). Between it and
 the other branches there is a choice only if none of their clocks goes into it. If another

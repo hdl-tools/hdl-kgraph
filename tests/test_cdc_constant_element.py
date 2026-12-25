@@ -114,22 +114,22 @@ def test_through_several_levels(tmp_path: Path, fixtures_dir: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "override",
+    ("override", "kind"),
     [
-        "#(.K(2))",
-        # By position it counts as unknown: a false alarm, as it is 1.
-        "#(1)",
-        "#(.K(d))",
+        ("#(.K(2))", _MANY),
+        ("#(2)", _MANY),
+        ("#(1)", _ONE),  # what the other one reads, by position (#586)
+        ("#(.K(d))", _MANY),
     ],
 )
 def test_two_readers_that_pick_by_parameter(
-    tmp_path: Path, fixtures_dir: Path, override: str
+    tmp_path: Path, fixtures_dir: Path, override: str, kind: str
 ) -> None:
     _copy(fixtures_dir, "hier", tmp_path)
     mid = tmp_path / "mid.sv"
     mid.write_text(mid.read_text().replace("pick u_b", f"pick {override} u_b"))
     run_build(tmp_path)
-    assert set.union(*_kinds(tmp_path).values()) == {_MANY}
+    assert set.union(*_kinds(tmp_path).values()) == {kind}
 
 
 def test_a_vhdl_register_read_in_systemverilog(tmp_path: Path, fixtures_dir: Path) -> None:

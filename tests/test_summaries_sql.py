@@ -320,6 +320,7 @@ _FIXTURE_SETS = [
     ["cdc_shared_synchronizer/blocks.sv"],
     ["cdc_bit_synchronizers/cells.sv", "cdc_bit_synchronizers/top.sv"],
     ["cdc_bit_synchronizers/cells.sv", "cdc_bit_synchronizers/fifo.sv"],
+    ["type_parameter/el.sv", "type_parameter/top.sv"],  # #586
     # #587
     [f"cdc_shared_constants/{name}.sv" for name in ("again", "pk", "top")],
     ["cdc_comments/top.sv"],  # #588
