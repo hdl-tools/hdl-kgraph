@@ -46,6 +46,9 @@ Implementation notes:
     (``[[lhs, rhs, inverted], ...]``, #428), present only when non-empty and not
     in an ``if``/``case`` generate construct. With ``net_aliases`` it says through
     which nets a ``set_case_analysis`` value is carried.
+  - A combinational ``always`` without conditions that copies parts of nets
+    (``always_comb v = {b, a};``) has ``attrs["copies"]`` (``[[lhs, rhs], ...]``,
+    #664): the text of every assignment to the nets that it only copies to.
   - A gate or switch primitive (``and u(x, a, b);``, ``not``/``buf``,
     ``bufif*``/``notif*``, MOS, ``cmos`` and pass switches; not pull gates)
     is a PROCESS of its own per instance, ``<type>@<line>`` with
@@ -5302,6 +5305,7 @@ class _Walker(_WalkerBase[_Scope]):
         proc.attrs["cond_reads"] = sorted(cond - {""})
         if not (clocked or calls or proc.attrs["cond_reads"]):
             self._record_moves(proc, body, assignments, spelled)
+            self._record_copies(proc, assignments, variable)
         parts: dict[str, Any] = {"r": _known_parts(read), "w": _known_parts(written)}
         if not clocked and any(parts.values()) and len(facts) > 1:
             entries = [
@@ -6995,6 +6999,30 @@ class _Walker(_WalkerBase[_Scope]):
             if self._text(kids[0]).strip() not in ("~", "!"):
                 return None
             inverted, expr = not inverted, kids[1]
+
+    def _record_copies(
+        self, proc: Node, assignments: list[TSNode], variable: Container[str]
+    ) -> None:
+        """Record in ``attrs["copies"]`` (``[[lhs, rhs], ...]``) what a combinational
+        process without conditions copies (#664), when a part of a net is among it
+        (``v = {b, a};``): all assignments to the nets that it only copies to. Nothing
+        when a name of them is *variable*, such as a local or the variable of a loop."""
+        facts = [(fact[0], fact[1] in ("copy", "invert")) for fact in proc.attrs["assigns"]]
+        copied = {name for name, plain in facts if plain} - {n for n, plain in facts if not plain}
+        out: list[list[str]] = []
+        for assignment in assignments:
+            lvalue = self._child(assignment, "variable_lvalue", "net_lvalue")
+            expr = self._child(assignment, "expression")
+            if lvalue is None or expr is None:
+                return
+            left = "".join(without_comments(self._text(lvalue)).split())
+            right = " ".join(without_comments(self._text(expr)).split())
+            if any(word in variable for word in _WORD_RE.findall(f"{left} {right}")):
+                return
+            if copied.intersection(fact[0] for fact in self._assign_facts(assignment, set())):
+                out.append([left, right])
+        if any(is_part_copy(left, right) for left, right in out):
+            proc.attrs["copies"] = out
 
     def _move_facts(self, proc: Node, site: TSNode, moves: Iterable[list[Any] | None]) -> None:
         """Record ``attrs["moves"]`` (#428): *moves*, less the whole-net copies
