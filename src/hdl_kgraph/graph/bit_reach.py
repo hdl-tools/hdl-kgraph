@@ -610,11 +610,34 @@ class BitReach(Shapes):
                             found.add(Launched(net, writer, want, element))
                     elif writer not in self._index.ambiguous:
                         by = writer if writer in self._index.links else ""
-                        before = {(*each, by) for each in self._before(writer, net, want)} - seen
+                        behind = self._copied(writer, net, want) or self._before(writer, net, want)
+                        before = {(*each, by) for each in behind} - seen
                         seen |= before
                         todo += sorted(before)
             self._launched[key] = frozenset(found)
         return self._launched[key]
+
+    def _copied(self, proc: str, root: str, want: Part) -> set[Demand]:
+        """The bits that *proc* copies to the bits *want* of the net *root*, when it only
+        copies (or inverts) all of another net of the same size to it (``assign w = q;``)."""
+        facts, sizes = self._facts.proc(clocks.base_id(proc)), self._sizes(want[0])
+        place = self._offsets(*want) if want[1] else None
+        onto = {sig for held, _conf, sig in self._index.drives.get(proc, ()) if held == root}
+        if facts is None or not sizes or not place or len(place) != len(sizes):
+            return set()
+        if onto != {want[0]} and not self._is_even(root):
+            return set()
+        names = {self._net_name(sig) for sig in onto}
+        sources = {source for net, source, _inverted in facts.moves if net in names}
+        out: set[Demand] = set()
+        for held, _conf, sig in self._index.reads.get(proc, ()):
+            if self._net_name(sig) in sources:
+                dims = self._sizes(sig) or []
+                if [abs(a - b) for a, b in dims] != [abs(a - b) for a, b in sizes]:
+                    return set()
+                steps = [self._indexes(dim, *at)[0] for dim, at in zip(dims, place, strict=True)]
+                out.add((held, (sig, tuple(steps))))
+        return out if len(sources) == 1 else set()
 
     def link_element(self, link: str) -> tuple[str, ...] | None:
         """The indexes of the one element that the select link *link* takes of its net, or
