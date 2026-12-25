@@ -267,7 +267,7 @@ that of one reading. `parser/cut_statements.py` sets the attribute `cut` of each
 instance and declaration in such a statement (#664): of all that lost a branch, and else only
 where the branch changes a concatenation, an index or a range, the header of a loop, the
 connection of a port or the value of a parameter. The analyses then take all bits. For a macro
-with another text in a skipped branch (`MacroTable.varied`) the value is `"macro"`: the graph
+with another text in some compile (`parser/macro_texts.py`, #771) the value is `"macro"`: the graph
 holds what a compile without defines reads, and the kind of a synchronizer goes by that.
 
 The grammar also rejects some valid lists with a struct member in the parentheses of an

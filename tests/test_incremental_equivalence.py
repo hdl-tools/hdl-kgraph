@@ -30,7 +30,7 @@ from hdl_kgraph.graph import bounded_link, builder, power
 from hdl_kgraph.graph.summary import power_summary
 from hdl_kgraph.incremental import ChangeSet
 from hdl_kgraph.parser import systemverilog, tcl
-from hdl_kgraph.parser.preprocessor import MacroDef, PreprocessedFile, Preprocessor
+from hdl_kgraph.parser.preprocessor import MacroEvent, PreprocessedFile, Preprocessor
 from hdl_kgraph.parser.systemverilog import SystemVerilogParser
 from hdl_kgraph.pipeline import (
     HEADER_SCOPE_META,
@@ -12144,17 +12144,17 @@ def test_update_of_a_database_without_the_branch_of_a_macro_matches_full(
 ) -> None:
     """#493: a database built before misses the crossings and its stored events
     do not say which branch a macro is from: it is rebuilt, once."""
-    note = Preprocessor._note_change
+    change_now = Preprocessor._change
 
-    def old_note(self: Preprocessor, name: str, macro: MacroDef | None) -> tuple[bool, None]:
-        note(self, name, macro)
+    def old_change(self: Preprocessor, op: Any, name: str, macro: Any = None) -> MacroEvent:
+        change_now(self, op, name, macro)
         for frame in self._cond:
             frame.macros.clear()
             frame.names.clear()
-        return False, None
+        return MacroEvent(op=op, name=name, macro=macro)
 
     _sd_project(tmp_path, fixtures_dir, _SD_SKIPPED)
-    monkeypatch.setattr(Preprocessor, "_note_change", old_note)
+    monkeypatch.setattr(Preprocessor, "_change", old_change)
     db = run_build(tmp_path).db_path
     monkeypatch.undo()
     assert _sd_view(tmp_path) == []  # missed

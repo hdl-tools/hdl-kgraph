@@ -70,6 +70,8 @@ def macro_events_to_json(events: list[MacroEvent]) -> str:
                 **({"skipped": True} if ev.skipped else {}),  # #493
                 **({"under": ev.under} if ev.under is not None else {}),  # #755
                 **({"names": ev.names} if ev.names else {}),
+                **({"where": ev.where} if ev.where is not None else {}),  # #771
+                **({"again": True} if ev.again else {}),
             }
             for ev in events
         ]
@@ -83,11 +85,17 @@ def macro_events_from_json(text: str) -> list[MacroEvent]:
             name=item["name"],
             macro=None if item["macro"] is None else _decode_macro(item["macro"]),
             skipped=item.get("skipped", False),
-            under=tuple((c, h) for c, h in item["under"]) if "under" in item else None,
+            under=_decode_tests(item.get("under")),
             names=tuple(item.get("names", ())),
+            where=_decode_tests(item.get("where")),
+            again=item.get("again", False),
         )
         for item in json.loads(text)
     ]
+
+
+def _decode_tests(data: list[list[Any]] | None) -> tuple[tuple[str, bool], ...] | None:
+    return None if data is None else tuple((test, holds) for test, holds in data)
 
 
 def _encode_node(node: Node) -> dict[str, Any]:

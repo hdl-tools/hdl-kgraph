@@ -2214,7 +2214,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     8 choices in one statement, and a branch around the name or the parameters of an instance. A
     synchronizer beside such a read is `multi_bit_n_flop`, as another bit may cross, too.
   - **A macro with another text per branch (#664)**, as `` `define IDX 0 `` in an `` `ifdef `` and
-    `` `define IDX 1 `` in its `` `else ``, counts in the same way: behind `` x[`IDX] ``, a
+    `` `define IDX 1 `` in its `` `else ``, or in a branch that overrides the first (#771), counts in the same way: behind `` x[`IDX] ``, a
     parameter `` K = `IDX `` or `` #(.I(`IDX)) `` all bits are listed. The kind of a synchronizer
     goes by the text that a compile without defines has. A macro that names another net per branch
     still stands for [the one net](build-inputs.md) of that compile.

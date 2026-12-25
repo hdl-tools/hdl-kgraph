@@ -321,7 +321,11 @@ always_ff @(posedge `CAP_CLK) ... // clk_b
   with `-D FPGA`. No warning points at it.
 - An index, range, width or parameter override that is written with such a macro
   (`` w[`IDX] ``, `` #(.I(`IDX)) ``) counts as unknown when clock crossings are told apart
-  [bit by bit](analyses.md#vector-bits), so all bits are listed (#664). A macro that names a
+  [bit by bit](analyses.md#vector-bits), so all bits are listed (#664). It does so wherever two
+  compiles can have two texts of the macro, also if it is the branch read here that overrides an
+  earlier text (`` `define IDX 0 ``, then `` `define IDX 1 `` under `` `ifndef FPGA ``, #771). Where
+  all have the same, the macro is certain: in the branch that sets it, in a later branch of the
+  same condition, and behind a `` `define `` that every compile reads. A macro that names a
   whole net (`` q <= `SRC; ``) keeps the text of a compile without defines.
 
 A conditional may [share a line with

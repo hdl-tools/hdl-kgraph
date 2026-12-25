@@ -27,6 +27,14 @@ the major version, and schema changes ship with a migration.
   such an instance directly in a `case` generate item or a loop without `begin`, a `bind` and a gate.
   No schema version change; needs a rebuild, which `update` does.
 
+- **A macro whose earlier text a branch overrides counts as one with two texts (#771). Crossings that
+  were hidden come back.** With `` `define IDX 0 ``, then `` `define IDX 1 `` under `` `ifndef S ``, a
+  compile with `S` reads `v[0]` in `` q <= v[`IDX]; ``, but the build without defines looked at `v[1]`
+  only, without a warning. All bits count now, as for a text in a skipped branch (#664). In return, a
+  macro counts as one text where every compile has it: in the branch that sets it, in a later branch
+  of the same condition, and behind a definition that every compile reads, also in the next files.
+  That takes false alarms away. A macro that names a whole net keeps the text of the compile without
+  defines (#511). No schema or IR version change; needs a rebuild, which `update` does.
 - **A macro that a source defines only without another one no longer counts as always defined (#755).
   Crossings that were hidden come back.** With `` `ifndef SYNTHESIS `define USE_MODEL `endif ``, the
   build without defines dropped the `` `else `` of each `` `ifdef USE_MODEL ``, which a compile with

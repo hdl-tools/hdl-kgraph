@@ -1985,6 +1985,18 @@ an unnamed `begin` / `end` that holds only an `if` or `case`, or in an `if` or `
 again ([#526](#the-tool-that-wrote-the-database-needs-no-bump-526)). `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put.
 
+### The texts of a macro need no bump (#771)
+
+#771 keeps for each macro that a conditional sets the texts that it may have, with the tests of
+the branches that set them (`parser/macro_texts.py`). The stored `macro_events` have two new optional
+keys: `where`, the tests around a directive (`[["S", false]]`; `["?", true]` for one whose macro has
+changed since, `["", true]` for code that no compile reads), and `again` behind another change of the
+macro in the same branch. In `macro_deps`, `varied` now has these texts: a list of
+`[tests, signature]` per macro. An include guard's macros are recorded there as well, as it is one
+only if no source has defined them before. A database of another version of the tool is rebuilt by
+`update` ([#526](#the-tool-that-wrote-the-database-needs-no-bump-526)). `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put.
+
 ### The bits of a copied vector need no bump (#664)
 
 #664 reads the attrs `net_aliases`, `part_copies`, `moves` and `assigns` that a PROCESS node
