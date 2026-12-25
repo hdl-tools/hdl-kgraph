@@ -23,6 +23,7 @@ from hdl_kgraph.graph.clocks import (
     FED_INOUT,
     FED_RESET,
     GENERATED_REASONS,
+    UNDECIDED_REASONS,
     block_hint,
     clock_group_miss,
     clock_object_hint,
@@ -373,7 +374,16 @@ def _cdc_unmatched_note(payload: dict) -> str:
         if halves
         else ""
     )
-    undecided = [r for r in every if r["source"] == "sdc_undecided_false_path"]
+    unsettled = [r for r in every if r["source"] == "sdc_undecided_false_path"]
+    undecided = [r for r in unsettled if r.get("reason") not in UNDECIDED_REASONS]
+    reason_notes = [  # #590
+        f"note: set_false_path the graph cannot match to a crossing ({why}), so the "
+        "crossings it may waive stay listed: "
+        + ", ".join(f"{r['name']} ({r.get('file')}:{r.get('line')})" for r in rows)
+        + "."
+        for reason, why in UNDECIDED_REASONS.items()
+        if (rows := [r for r in unsettled if r.get("reason") == reason])
+    ]
     undecided_note = (
         "note: set_false_path the graph cannot match to a crossing (several -from/-through/-to "
         "options, a -through net on only some of its paths, or an instance object), so the "
@@ -500,6 +510,7 @@ def _cdc_unmatched_note(payload: dict) -> str:
             waiver_note,
             half_note,
             undecided_note,
+            *reason_notes,
             partial_note,
             fed_note,
             past_note,

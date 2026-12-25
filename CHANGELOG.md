@@ -11,6 +11,12 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **The note on a false path that the graph cannot match gives the right reason in two more cases
+  (#590).** When a module has too many instances to be analysed one by one (more than 4096), or when
+  the bits a crossing takes are not known, the warning and the note of `query cdc` listed three other
+  reasons. Each now has a text of its own, and the `sdc_undecided_false_path` entry has a `reason`
+  (`instances` or `bits`), last. The other texts are unchanged. No schema or IR version change.
+
 - **A `set_false_path` on some bits of a vector waives those bits only (#692). Crossings that were
   hidden come back.** `-through [get_nets {w[0]}]`, `-from [get_cells {w_reg[0]}]` and the
   synthesis names `w_reg_0_` and `w_0_` waived the crossings of every bit of `w`, with no note.
