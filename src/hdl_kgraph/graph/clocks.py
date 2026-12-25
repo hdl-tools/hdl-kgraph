@@ -1656,6 +1656,9 @@ class AliasView:
     #: The formal ports that have several `` `ifdef `` branches at once in this
     #: analysis (:attr:`Compile.joined`, #640), per instance copy.
     choices: frozenset[str] = frozenset()
+    #: Alias-root -> the formal ports on it that the instances of a module connect
+    #: to different nets, or some of them to none (:class:`JoiningFormals`, #428).
+    joining: JoiningFormals | None = None
     #: Whether the compile analysed has a connection, ``(instance, port, net,
     #: expression)`` (:meth:`Compile.has`, #639).
     has: Callable[[str, str, str, str], bool] = lambda *_connection: True
@@ -2046,6 +2049,60 @@ def still_merged(
     pairs = [(formal, actual) for _inst, formal, actual, _conf in bindings]
     sites = alias_collapses(pairs, uf, {uf.find(formal) for formal in wanted})
     return frozenset(s.formal_id for found in sites.values() for s in found) & wanted
+
+
+class JoiningFormals:
+    """Alias-root -> the formal ports on it that have several actuals in the
+    analysis: what is known of one actual, an input port may not hand on to the
+    others (#428). A part of a net, an expression (*links*) and an instance that
+    leaves the port open count as an actual of their own."""
+
+    def __init__(
+        self,
+        bindings: list[Binding],
+        links: Iterable[SelectBinding],
+        hierarchy: Callable[[], Hierarchy],
+        uf: _UnionFind,
+        contexts: InstanceContexts | None,
+    ) -> None:
+        self._uf, self._contexts = uf, contexts
+        self._every = lambda: with_links(bindings, links)
+        self._hierarchy = hierarchy
+        self._actuals: dict[str, dict[str, set[str]]] | None = None  # by root, formal
+        self._unbound: Callable[[list[str]], list[Binding]] = lambda _formals: []
+
+    def __call__(self, root: str) -> list[str]:
+        if self._actuals is None:
+            every = self._every()
+            self._unbound = unbound_formals(every, self._hierarchy)
+            self._actuals = defaultdict(lambda: defaultdict(set))
+            self._add(every)
+        here = self._actuals.get(root, {})
+        if single := sorted({own_id(f) for f, nets in here.items() if len(nets) == 1}):
+            self._add(self._unbound(single))
+        return sorted(formal for formal, nets in here.items() if len(nets) > 1)
+
+    def connected(self, net: str, apart: Container[str]) -> set[str]:
+        """The nets that are one with *net* over other ports than *apart*."""
+        near: dict[str, set[str]] = defaultdict(set)
+        for formal, nets in (self._actuals or {}).get(self._uf.find(net), {}).items():
+            if formal not in apart:
+                whole = {actual for actual in nets if not actual.startswith(_LINK_MARK)}
+                near[formal] |= whole
+                for actual in whole:
+                    near[actual].add(formal)
+        found, todo = {net}, [net]
+        while todo:
+            fresh = near.get(todo.pop(), set()) - found
+            found |= fresh
+            todo.extend(fresh)
+        return found
+
+    def _add(self, bindings: Iterable[Binding]) -> None:
+        assert self._actuals is not None
+        ctx = self._contexts
+        for _inst, formal, actual, _conf in bindings if ctx is None else ctx.bindings(bindings):
+            self._actuals[self._uf.find(formal)][formal].add(actual)
 
 
 def reset_data_formals(
@@ -2646,6 +2703,7 @@ def _resolve_aliases(
             merged=still_merged(merging, every, uf),
             bits=bits,
             reset_data=frozenset(mixed),
+            joining=JoiningFormals(bindings, links, hierarchy_once, uf, None),
         )
     harmful = {site.formal_id for sites in collapses.values() for site in sites}
     pairs = ctx.pairs(bindings)
@@ -2672,6 +2730,7 @@ def _resolve_aliases(
         reset_data=still_reset_data(set(mixed), ctx, [*every, *opened], taken, resets)
         if mixed
         else frozenset(),
+        joining=JoiningFormals(bindings, links, hierarchy_once, uf, ctx),
     )
 
 
@@ -11877,6 +11936,10 @@ class CdcIndex:
     #: ``""`` unknown), real ids (#236); a :class:`~hdl_kgraph.graph.ties.Ties`
     #: for those of a design (#657).
     static_values: Mapping[str, str] = field(default_factory=dict)
+    #: The nets that have a value because plain copies and inversions hand on that of
+    #: a tied net (#428, :func:`~hdl_kgraph.graph.tie_copies.carry_ties`), as
+    #: :attr:`static_nets`.
+    static_derived: list[str] = field(default_factory=list)
     #: process -> the net roots it no longer reads under the ties: those only
     #: a tied select's unpicked operands read (:func:`tied_drops`, #236).
     static_drops: dict[str, set[str]] = field(default_factory=dict)
@@ -12084,6 +12147,7 @@ def cdc_analysis(
     that may drop the analysis (:func:`~hdl_kgraph.graph.shared_cells.settle`).
     """
     from hdl_kgraph.graph import ties
+    from hdl_kgraph.graph.tie_copies import carry_ties
 
     find = view.find
     # Process -> its unique domain (root, confidence); ambiguous ones skipped.
@@ -12160,9 +12224,10 @@ def cdc_analysis(
             drivers[find(sig)].add(x.id)
     expressions = {x.id: x.facts for x in view.expressions}
     # What the tied selects no longer pick (#236): only the tied runs drop it.
-    drops = tied_drops(
-        read_facts, readers, tied.roots, facts, expressions, tied.reads, clocked_procs
+    values, behind, derived = carry_ties(
+        view, tied, static_values, read_facts, drive_facts, readers, drivers, facts
     )
+    drops = tied_drops(read_facts, readers, values, facts, expressions, behind, clocked_procs)
     tied_reads = {
         **reads_of_proc,
         **{
@@ -12211,6 +12276,7 @@ def cdc_analysis(
         links=links,
         expressions=expressions,
         static_values=static_values,
+        static_derived=derived,
         static_drops=drops,
         held_nets=set(static_roots),
         reset_nets=reset_nets,

@@ -926,6 +926,8 @@ _FIXTURE_SETS = [
     ["sdc_pin_globs/base.sv", "sdc_pin_globs/globs.sdc"],
     # #589: Design Compiler's bits of arrays, of named types and of nets.
     ["sdc_net_bits/top.sv", "sdc_net_bits/bits.sdc"],
+    # #428: selects that are copies and inversions of a tied net.
+    ["tie_copies/top.sv", "tie_copies/ties.sdc"],
     # #531: a clock name in braces, in quotes, with an index and escaped; a
     # set_clock_groups object that names no clock, or is a glob.
     ["sdc_braced_clock_name/base.sv", "sdc_braced_clock_name/groups.sdc"],
