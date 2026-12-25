@@ -85,9 +85,9 @@ _CASES = {
         {"top.u": _LEAF},
         _note(
             "localparam.sv",
-            "2 error(s): localparam.sv:12: syntax error near `u`",
-            "`ifdef RING at localparam.sv:9",
-            "dropped with the skipped branches: instance u at localparam.sv:10; ",
+            "2 error(s): localparam.sv:14: syntax error near `u`",
+            "`ifdef RING at localparam.sv:11",
+            "dropped with the skipped branches: instance u at localparam.sv:12; ",
         ),
     ),
     # The second one has no design-unit keyword, only the error behind it.
@@ -134,9 +134,9 @@ _CASES = {
         },
         _note(
             "spliced.sv",
-            "2 error(s): spliced.svh:10: syntax error near `r`",
-            "`ifdef RING at spliced.svh:7",
-            "dropped with the skipped branches: instance r at spliced.svh:8; ",
+            "2 error(s): spliced.svh:12: syntax error near `r`",
+            "`ifdef RING at spliced.svh:9",
+            "dropped with the skipped branches: instance r at spliced.svh:10; ",
         ),
     ),
     "macro_text.sv": (
