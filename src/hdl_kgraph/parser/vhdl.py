@@ -30,7 +30,8 @@ Implementation notes:
   default binding (a like-named entity, then a case-insensitive
   cross-language match). Their subtrees are skipped so a component's ports
   never masquerade as the architecture's; the unit around one has their names
-  in order (``attrs["components"]``, #696), for connections by position.
+  in order (``attrs["components"]``, #696), for connections by position,
+  and its generics with their defaults (#697).
 * Component bindings (#686): each component configuration of a
   configuration declaration, at any depth of ``for g`` blocks, and each
   configuration specification in an architecture, block or generate

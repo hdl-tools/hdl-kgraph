@@ -1659,8 +1659,12 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   instance of a SystemVerilog module without a source: the build counts it, its unit and ports,
   under `unresolved`, and `hdl-kgraph query unresolved` lists it. A connection by position goes
   by the order of the component's ports, then by name or by the `port map` of the binding
-  (#696); by the order of the entity's if the build does not hold the component. A `generic map`
-  in a binding is not read.
+  (#696); by the order of the entity's if the build does not hold the component.
+  <a id="vhdl-component-generics"></a>A generic has the value of the binding's `generic map`,
+  else that of the instance, else the default of the component, else that of the entity (#697).
+  This decides how long a generate loop is, so which iterations a waiver leaves. A value that is
+  not known (no declaration of the component in the build, a constant of a package) makes the
+  length unknown: a waiver of one iteration then waives no other one.
 - <a id="vhdl-object-aliases"></a>**VHDL object aliases (#691).** With `alias x : std_logic is
   q;`, `x` is read as `q`: a crossing, a clock and an SDC path have the name `q`, and no net `x`
   is listed. An alias of a part is that part, in its own numbering: with `alias x :

@@ -11,6 +11,19 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **The generics of the unit behind a VHDL component are read (#697). More crossings are listed
+  where SDC names one iteration of a generate loop.** A value comes from the `generic map` of the
+  binding, the instance, the default of the component and that of the entity, in this order; only
+  the instance and the entity were read. With `component ge is generic (n : integer := 4)` and an
+  entity whose own default is 1, `g : for i in 0 to n - 1 generate` had one iteration, and
+  `set_false_path -to u/g[0].f/qr_reg` waived all four without a warning. The names and the order
+  of the generics are those of the component; a component configuration that only adds a
+  `generic map` or a `port map` counts, too; so does a SystemVerilog module behind the component,
+  whose parameters compare in any case. Where the value is not known (the build has no
+  declaration of the component, a constant of a package, two configurations that differ), a
+  waiver of one iteration waives no other one, and the summary says so
+  (`sdc_undecided_false_path`). No schema or IR version change.
+
 - **A VHDL instance that connects by position goes by the ports of its component (#696). More
   crossings are listed.** With `component ea is port (d, ck : ...)` and `u : ea port map (a, cb,
   q)`, the order of the entity counted: where that is `(ck, d, q)`, `cb` ended at `d` and the

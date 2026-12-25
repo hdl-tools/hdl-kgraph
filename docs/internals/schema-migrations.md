@@ -1505,6 +1505,17 @@ SDC names get CONSTRAINS edges, with `via`, through the instances that a configu
 as through other instances. No attr, table, column or IR encoding changes; `update` rebuilds a
 database another version of the tool wrote (#526).
 
+### VHDL component generics need no bump (#697)
+
+#697 adds `"generics": [[name, default], ...]` to the entries of `components` (#696) that have
+generics, and `generic_map`, `[[formal, expression], ...]`, to the BINDS edge of a binding. A
+component configuration without an entity is a BINDS ref with `aspect: "incremental"` and gives
+no edge. The `param_overrides` of a stored VHDL INSTANCE are now those of the unit it is bound
+to: named after its generics or parameters, in terms of the architecture around the instance. A
+value that is not known is `component.generic`, which nothing evaluates. The IR keeps what the
+file says. No table, column or IR encoding changes; `update` rebuilds a database another version
+of the tool wrote (#526).
+
 ### VHDL component ports need no bump (#696)
 
 #696 records the ports of each component declaration, in order, in the optional attr

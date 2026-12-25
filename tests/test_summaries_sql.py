@@ -922,6 +922,11 @@ _FIXTURE_SETS = [
         f"vhdl_component_port_order/{n}"
         for n in ("leaf.vhd", "leaf.sv", "pk.vhd", "top.vhd", "clocks.sdc")
     ],
+    # #697: generics from the component's default and the generic map of a binding.
+    [
+        f"vhdl_component_generics/{n}"
+        for n in ("leaf.vhd", "leaf.sv", "pk.vhd", "top.vhd", "clocks.sdc")
+    ],
     # #481: names of set_case_analysis in braces, quotes and lists.
     ["sdc_case_spellings/top.sv", "sdc_case_spellings/ties.sdc"],
     # #431: get_pins globs that match pins of an instance and nets in it.

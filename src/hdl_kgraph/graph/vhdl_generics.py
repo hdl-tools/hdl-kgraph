@@ -81,6 +81,8 @@ def generic_values(
     not hold it; *given*: the generic map of the instance; *generic_map*: that of the
     binding, ``None`` without one; *rebound*: that of a configuration which adds to the
     binding; *generics*: those of the entity in order."""
+    if defaults is None and len(generics) > 1:  # nor is the order of its generics
+        given = [(formal, expr if formal is not None else None) for formal, expr in given]
     local = {**(defaults or {}), **_associated(given, list(defaults or generics))}
 
     def value(name: str) -> str:

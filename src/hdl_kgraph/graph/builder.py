@@ -4761,13 +4761,15 @@ class _Linker:
             return [ref]
         maps = (binding.generic_map, binding.rebound) if binding is not None else (None, ())
         value = str(ref.attrs.get("value_text") or "")
+        given = handed_on(vhdl_name(name), value, *maps, list(kids))
+        attrs = {**ref.attrs, "position": None}
+        # One that no generic gets its value from is an override of the unit itself.
+        found = [(kids[to], text) for to, text in given.items()] or [(name, value)]
         return [
-            replace(
-                ref,
-                attrs={**ref.attrs, "position": None, "param_name": kids[to], "value_text": text},
-            )
-            for to, text in handed_on(vhdl_name(name), value, *maps, list(kids)).items()
-        ] or [ref]
+            replace(ref, attrs={**attrs, "param_name": to, "value_text": text})
+            for to, text in found
+            if given or name not in kids
+        ]
 
     def _by_component(self, ref: UnresolvedRef) -> UnresolvedRef:
         """The connection *ref* of a VHDL component by position as one by the name of the
