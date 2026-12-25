@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from hdl_kgraph.graph import clocks
 from hdl_kgraph.graph.bits import BitFacts, PortRow, split_bit_id
-from hdl_kgraph.graph.elements import Decl
+from hdl_kgraph.graph.elements import Decl, is_cut
 from hdl_kgraph.graph.selects import (
     NetExpr,
     moved_parts,
@@ -255,7 +255,7 @@ class BitReach(Shapes):
         """Whether an instance that lost an `ifdef branch (#664) hands on the net *root*:
         in another compile it may be one of another unit, or connect other bits."""
         formals = {clocks.base_id(net) for net in self._names_of(root)}
-        return any(self._inst(row.inst).get("cut") for net in formals for row in self._formals(net))
+        return any(is_cut(self._inst(row.inst)) for net in formals for row in self._formals(net))
 
     def _inst(self, inst: str) -> dict[str, Any]:
         """The attrs of an instance."""
@@ -619,6 +619,9 @@ class BitReach(Shapes):
                 continue
             sigs = nets.get(part[1], set())
             sig = next(iter(sigs), "")
+            decl = self._declared(clocks.base_id(sig)) if sig else None
+            if decl is not None and decl.attrs.get("cut"):  # another width in some compile
+                return None
             steps = self._steps(sig, part[2], env) if sig else ()
             if len(sigs) != 1 or len(steps) != len(split_select(part[2]) or ()):
                 return None

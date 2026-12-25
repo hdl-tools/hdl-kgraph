@@ -113,7 +113,7 @@ def _build(root: Path, text: str) -> set[tuple[str, str]]:
 
 
 def _compile(text: str, names: set[str]) -> str:
-    """*text* as a compile with *names* defined reads it, line by line."""
+    """*text* as a compile with *names* defined reads it, line by line; the macros stay."""
     out, taken = [], [True]
     for line in text.split("\n"):
         word, _, name = line.partition(" ")
@@ -123,7 +123,10 @@ def _compile(text: str, names: set[str]) -> str:
             taken[-1] = not taken[-1]
         elif word == "`endif":
             taken.pop()
-        out.append(line if all(taken) and line[:1] != "`" else "")
+        elif all(taken):
+            out.append(line)
+            continue
+        out.append("")
     return "\n".join(out)
 
 
@@ -195,3 +198,102 @@ endmodule
     assert _build(tmp_path, text) == set()
     graph, _files, _meta = SqliteStore(default_db_path(tmp_path)).load()
     assert not [n for n, data in graph.nodes(data=True) if data["attrs"].get("cut")]
+
+
+_IDX = _if("`define IDX 0", "`define IDX 1") + "\n"
+#: Definitions with another text per branch, and code of ``top`` that uses them.
+_MACROS = {
+    "index of a copy": (_IDX, _VECTORS + "assign w = {x[`IDX], x[1-`IDX]};" + _READS),
+    "index of a parameter": (
+        _IDX,
+        f"localparam K = `IDX;\n{_VECTORS}assign w = {{x[K], x[1-K]}};{_READS}",
+    ),
+    "loop": (
+        _if("`define N 0", "`define N 1") + "\n",
+        _VECTORS
+        + "for (genvar g = `N; g < `N+1; g++) assign w[g-`N] = x[g];\nassign w[1] = b;"
+        + _READS,
+    ),
+    "text of a macro in a macro": (
+        _IDX + "`define J (`IDX)\n",
+        _VECTORS + "assign w = {x[`J], x[1-`J]};" + _READS,
+    ),
+    "copy as a whole": (
+        _if("`define SWAP(v) {v[0], v[1]}", "`define SWAP(v) v") + "\n",
+        _VECTORS + "assign w = `SWAP(x);" + _READS,
+    ),
+    "another text in a branch only": (
+        "`define IDX 1\n`ifdef X\n`undef IDX\n`define IDX 0\n`else\n`endif\n",
+        _VECTORS + "assign w = {x[`IDX], x[1-`IDX]};" + _READS,
+    ),
+}
+
+
+@pytest.mark.parametrize("form", _MACROS)
+def test_a_macro_with_another_text_per_branch(tmp_path: Path, form: str) -> None:
+    macros, code = _MACROS[form]
+    text = f"{macros}{_UNITS}{code}endmodule\n"
+    found = _build(tmp_path / "all", text)
+    compiled = [
+        _build(tmp_path / str(n), _compile(text, set(held))) for n, held in enumerate(["", "X"])
+    ]
+    assert set().union(*compiled) <= found
+    assert len(found) > min(map(len, compiled))
+
+
+def test_a_macro_with_one_text_is_certain(tmp_path: Path) -> None:
+    text = _if("`define IDX 1", "`define IDX 1") + "\n" + _UNITS + _VECTORS
+    text += "assign w = {x[`IDX], x[1-`IDX]};" + _READS + "endmodule\n"
+    assert {(clock, line[-1]) for clock, line in _build(tmp_path, text)} == {
+        ("ca", "r"),
+        ("cc", "q"),
+    }
+
+
+@pytest.mark.parametrize("index", ["`IDX", "K"])
+def test_the_kind_goes_by_the_compile_without_defines(tmp_path: Path, index: str) -> None:
+    """Whichever bit the synchronizer takes, it takes one."""
+    text = f"""{_IDX}`ifdef X
+`define W 4
+`else
+`define W 2
+`endif
+module top (input logic ca, cb, d, output logic q);
+  localparam K = `IDX;
+  logic [`W-1:0] v; logic s;
+  always_ff @(posedge ca) v <= {{d, d}};
+  always_ff @(posedge cb) begin s <= v[{index}]; q <= s; end
+endmodule
+"""
+    _build(tmp_path, text)
+    assert [r["synchronizer"]["kind"] for r in _payload(tmp_path)["cdc_suspects"]] == ["n_flop"]
+
+
+def test_update_sees_another_text_in_an_earlier_file(tmp_path: Path) -> None:
+    """The file that uses the macro is the same, and so is the text that it reads."""
+    plain = "`define IDX 1\n"
+    other = _if("`define IDX 0") + "\n" + plain
+    text = f"{_UNITS}{_VECTORS}assign w = {{x[`IDX], x[1-`IDX]}};{_READS}endmodule\n"
+    (tmp_path / "defs.sv").write_text(plain)
+    one = _build(tmp_path, text)
+    counts = [len(one)]
+    for before in (other, plain, other):
+        (tmp_path / "defs.sv").write_text(before)
+        run_update(tmp_path)
+        rows = _rows(tmp_path, text)
+        run_build(tmp_path)
+        assert _rows(tmp_path, text) == rows
+        counts.append(len(rows))
+    assert counts == [2, 4, 2, 4]
+
+
+def test_a_macro_of_a_dropped_branch(tmp_path: Path) -> None:
+    """Two headers of one module do not parse together, so one branch is left (#440), without
+    the ``IDX`` of the other."""
+    units, _, body = _UNITS.partition("module top (")
+    ports, _, body = body.partition(");\n")
+    header = f"module top ({ports}"
+    both = _if(f"`define IDX 0\n{header}, input logic e);", f"`define IDX 1\n{header});")
+    text = f"{units}{both}\n{body}{_VECTORS}assign w = {{x[`IDX], x[1-`IDX]}};{_READS}endmodule\n"
+    found = {(clock, line[-1]) for clock, line in _build(tmp_path, text)}
+    assert found == {(clock, reader) for clock in ("ca", "cc") for reader in "qr"}

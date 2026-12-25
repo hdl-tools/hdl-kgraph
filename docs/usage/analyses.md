@@ -2186,6 +2186,11 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     an index in a generate loop without `begin` (`` x[`ifdef X g `else 1-g `endif] ``), more than
     8 choices in one statement, and a branch around the name or the parameters of an instance. A
     synchronizer beside such a read is `multi_bit_n_flop`, as another bit may cross, too.
+  - **A macro with another text per branch (#664)**, as `` `define IDX 0 `` in an `` `ifdef `` and
+    `` `define IDX 1 `` in its `` `else ``, counts in the same way: behind `` x[`IDX] ``, a
+    parameter `` K = `IDX `` or `` #(.I(`IDX)) `` all bits are listed. The kind of a synchronizer
+    goes by the text that a compile without defines has. A macro that names another net per branch
+    still stands for [the one net](build-inputs.md) of that compile.
   - The verdict on a synchronizer follows the same bits. With `assign w = v;`, a flop that
     reads `w[1]` is no second stage of a synchronizer that ends in `v[0]`: the crossing is
     `no_synchronizer`, not `n_flop`. An enable `w[1]` is no `handshake` through that

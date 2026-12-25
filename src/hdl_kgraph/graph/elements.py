@@ -201,6 +201,12 @@ def decl_from(
     return Decl(node_id, NodeKind(kind), name, scope, file, Language(language), attrs, unit)
 
 
+def is_cut(attrs: Mapping[str, Any]) -> bool:
+    """Whether the graph lacks a part of the declaration, process or instance with *attrs*
+    that a compile without defines may read (#664). It does not for ``"macro"``."""
+    return attrs.get("cut") not in (None, "macro")
+
+
 def overrides_of(held: Iterable[Any] | None, cut: Any) -> list[Any]:
     """The ``param_overrides`` *held* of an instance. One that lost an `ifdef branch
     (*cut*, #664) has a value more that is not known, as that of no parameter's place."""
@@ -212,7 +218,9 @@ def port_read_from(
 ) -> PortRead:
     """The :class:`PortRead` of one edge's columns."""
     text = str(expr or "").strip()
-    return PortRead(inst, formal, net, net_name, text, select == "static", bool(array), bool(cut))
+    return PortRead(
+        inst, formal, net, net_name, text, select == "static", bool(array), is_cut({"cut": cut})
+    )
 
 
 def odd_connection(
@@ -393,7 +401,7 @@ class Declarations:
         return decl.scope, dims
 
     def _dimensions(self, attrs: dict[str, Any], user: Decl, depth: int) -> list[str] | None:
-        if attrs.get("cut"):  # an `ifdef branch of it is not read (#664)
+        if is_cut(attrs):
             return None
         found = bit_dimensions(
             str(attrs.get("type_text") or ""), str(attrs.get("unpacked_dims") or "")
@@ -442,14 +450,14 @@ class Declarations:
         """The ``typedef struct`` that is the type of the net *net*, by its id; ``None``
         for any other type, an array of structs included."""
         decls = [d for d in self.lookup(self._name_of(net)) if d.id == net]
-        if len(decls) != 1 or decls[0].attrs.get("other_type") or decls[0].attrs.get("cut"):
+        if len(decls) != 1 or decls[0].attrs.get("other_type") or is_cut(decls[0].attrs):
             return None
         attrs = decls[0].attrs
         dims, named = bit_dimensions(
             str(attrs.get("type_text") or ""), str(attrs.get("unpacked_dims") or "")
         ) or ([], "")
         found = self._typedef(named, decls[0], NodeKind.STRUCT) if named and not dims else None
-        if found is None or found.attrs.get("cut") or found.attrs.get("fields") != "struct":
+        if found is None or is_cut(found.attrs) or found.attrs.get("fields") != "struct":
             return None
         return found.id
 
@@ -715,7 +723,9 @@ class Declarations:
     ) -> frozenset[int] | None:
         """The values of the default of *decl*, the constant *key* reads."""
         default = decl.attrs.get("default")
-        if default is None or decl.kind not in _CONSTANTS or decl.attrs.get("cut"):
+        if default is None or decl.kind not in _CONSTANTS:
+            return None
+        if is_cut(decl.attrs) or (decl.attrs.get("cut") and not selected):
             return None
         scope = self._home(decl)
         found = self.values(scope, str(default), depth + 1, selected)

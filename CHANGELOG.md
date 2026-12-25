@@ -44,7 +44,9 @@ the major version, and schema changes ship with a migration.
   `byte`, `shortint` and `longint` have their own widths; they counted as 32 bits. Where an
   `` `ifdef `` changes a part of the expression, the range or the parameter that says which bits
   (`` {a, `ifdef X b, `endif c} ``), every source stays, too. So it does for an instance whose unit
-  or parameters are in such a branch. Not yet: concatenations on a port, VHDL and
+  or parameters are in such a branch, and where a macro with another text per branch is in there
+  (`` x[`IDX] ``). Such a macro in an index or an override hid the crossing of the other branch
+  before, too; it is listed now. Not yet: concatenations on a port, VHDL and
   `always_comb v = {b, a};`.
   See [analyses](docs/usage/analyses.md#vector-bits). No schema or IR version change.
 

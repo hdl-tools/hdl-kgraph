@@ -1984,8 +1984,10 @@ again ([#526](#the-tool-that-wrote-the-database-needs-no-bump-526)). `SCHEMA_VER
 has already, and the `typedef struct` of a port. Fewer rows in the `clock_domains` payload,
 and other `waived_launchers`. A PROCESS, INSTANCE, PORT, SIGNAL, PARAMETER, TYPEDEF, STRUCT, ENUM or
 ENUM_MEMBER node has the new attr `cut: true` when a compile may read another part of its
-statement than the graph holds (an `` `ifdef `` in it that is not read once per branch). A
-database without the attr is one of another version of the tool, which `update` rebuilds
+statement than the graph holds (an `` `ifdef `` in it that is not read once per branch), or
+`cut: "macro"` when a macro in it has another text in some compile. The `macro_deps` of a unit
+have the new key `varied` for that: what the unit found of the macros that it sets or that have
+several texts, and uses. A database without the attr is one of another version of the tool, which `update` rebuilds
 ([#526](#the-tool-that-wrote-the-database-needs-no-bump-526)). No table, column, metadata key,
 payload key or IR encoding changes.
 

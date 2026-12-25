@@ -16,6 +16,10 @@ says that another compile takes other bits.
 :func:`mark` sets ``attrs["cut"]`` of every process, instance and declaration in such a
 statement, so that the analyses count all bits there. A statement that
 :mod:`.branch_statements` writes once per branch is none.
+
+A macro with another text per branch does the same (``x[`IDX]``). There the value is
+``"macro"``: what the graph holds is right for a compile without defines, by which the kind of
+a synchronizer goes.
 """
 
 from __future__ import annotations
@@ -74,6 +78,9 @@ class _Statement:
     values: bool = False
     #: Some compile does not read all of an expression whose bits count.
     partial: bool = False
+    #: It has a macro that is another one in some compile, and is a loop.
+    varied: bool = False
+    loops: bool = False
     #: It has a value, or anything else in brackets than dimensions.
     more: bool = False
 
@@ -86,7 +93,7 @@ def _open(token: Token) -> tuple[BranchTest, ...]:
     return tuple(test for test in token.branches if test.condition)
 
 
-def _statements(tokens: Iterable[Token]) -> list[_Statement]:
+def _statements(tokens: Iterable[Token], line_map: Sequence[LineOrigin]) -> list[_Statement]:
     out: list[_Statement] = []
     blocks: list[tuple[tuple[str, ...], _Statement]] = []
     before: list[_Statement | None] = [None]  # the last statement at each level
@@ -110,6 +117,8 @@ def _statements(tokens: Iterable[Token]) -> list[_Statement]:
                 here.after = before[-1]
             out.append(here)
         here.last = max(here.last, row)
+        here.varied |= line_map[row].varied
+        here.loops |= word == "for"
         words += 1
         if around and around[-1][0]:
             here.partial |= branches != around[-1][1]
@@ -168,11 +177,12 @@ def _statements(tokens: Iterable[Token]) -> list[_Statement]:
 
 
 def _cut_rows(
-    text: str, tokens: Iterable[Token], spans: Iterable[tuple[int, int]]
-) -> list[tuple[int, int]]:
-    """The rows of the statements that some compile reads otherwise."""
+    text: str, line_map: Sequence[LineOrigin], spans: Iterable[tuple[int, int]]
+) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
+    """The rows of the statements that some compile reads otherwise, and of those that have
+    another macro there."""
     lines = text.split("\n")
-    statements = _statements(tokens)
+    statements = _statements(read_tokens(text, line_map), line_map)
     cut = {id(statement) for statement in statements if statement.partial}
     for first, last in spans:
         # A directive has a row for itself, but for one in the middle of a line.
@@ -185,9 +195,14 @@ def _cut_rows(
             or (inline and statement.first <= last and statement.last >= first)
         )
     for statement in statements:  # what it comes after stands before it
-        if statement.after is not None and id(statement.after) in cut:
-            cut.add(id(statement))
-    return [(s.first, max(s.last, s.end)) for s in statements if id(s) in cut]
+        if statement.after is not None:
+            statement.varied |= statement.after.varied
+            if id(statement.after) in cut:
+                cut.add(id(statement))
+    return (
+        [(s.first, max(s.last, s.end)) for s in statements if id(s) in cut],
+        [(s.first, max(s.last, s.end if s.loops else 0)) for s in statements if s.varied],
+    )
 
 
 def mark(
@@ -199,15 +214,19 @@ def mark(
     """Mark those of *nodes*, the parse of *text*, that are of a statement of which some
     compile reads another part. *spans* are the rows of each `` `ifdef `` and its
     `` `endif `` between which *text* has one branch only."""
-    if not spans and not any(origin.branches for origin in line_map):
+    if not spans and not any(origin.branches or origin.varied for origin in line_map):
         return
-    lines: dict[str, set[int]] = defaultdict(set)
-    for first, last in _cut_rows(text, read_tokens(text, line_map), spans):
-        for origin in line_map[first : last + 1]:
-            lines[origin.file].add(origin.line)
+    lines: dict[str, dict[int, bool | str]] = defaultdict(dict)
+    cut, varied = _cut_rows(text, line_map, spans)
+    values: list[tuple[list[tuple[int, int]], bool | str]] = [(varied, "macro"), (cut, True)]
+    for rows, value in values:
+        for first, last in rows:
+            for origin in line_map[first : last + 1]:
+                lines[origin.file][origin.line] = value
     for node in nodes:
         held = lines.get(node.file)
         if held and node.kind in _MARKED:
             first, last = node.line_span
-            if any(first <= line <= last for line in held):
-                node.attrs["cut"] = True
+            found = {held[line] for line in range(first, last + 1) if line in held}
+            if found:
+                node.attrs["cut"] = True if True in found else "macro"
