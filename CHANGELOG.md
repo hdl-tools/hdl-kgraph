@@ -11,6 +11,13 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **A waived register is no longer replaced by one that drives another bit (#722). Fewer false
+  crossings are listed.** With `assign w[0] = a0; assign w[1] = a1;` and both flops on one clock,
+  `set_false_path -from [get_cells a1_reg]` ended the crossing into a reader of `w[1]`, but it
+  came back with the driver `a0`. The same went for the output ports of two instances. Now
+  only the registers behind the bits that are read count, for the crossing, for
+  `waived_launchers` and for the `sdc_port_waiver` note. Without a waiver nothing changes. No
+  schema or IR version change.
 - **A glob behind or in the `_reg` of a register name, or in its bits, names the flops that it
   fits (#705). More crossings can be waived.** `get_cells ab_reg*`, `{v_reg[?]}`, `v_reg_*_` and
   `u/a*` matched no net and said so. A pattern now counts as the list of the flop names that it

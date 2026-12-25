@@ -4169,6 +4169,12 @@ Per task, median of 4 repetitions:
   Small random designs that use the names of instances and interface ports again (as members,
   arguments, locals, genvars, parameters) list the same crossings as without that.
 
+  **Waived registers of other bits (#722).** Base 5ccec14, on the whole repository of the design: the clock
+  summary is the same with and without `SYNTHESIS`. A build takes 50.4 and 47.0 s of CPU time (50.2 and
+  44.7 s before). Of 450 small random designs, whose false paths waive some of the flops behind a vector,
+  102 list fewer crossings, all of them false; none loses one that its own bits give, and without
+  the false paths all are as before.
+
   **Interface ports (#572).** Base: the change for the external names of VHDL (#571). The clock summary and
   the RDC entries are the same in the four runs, and there is no new warning. The design has no
   interface, so it shows only that other designs are as before. The build takes 29.9 to 40.6 s of

@@ -7288,6 +7288,27 @@ def test_incremental_matches_full_waived_launchers(tmp_path: Path, fixtures_dir:
         assert [e["waived_launchers"] for e in listed] == ([[waived]] if waived else [])
 
 
+def test_incremental_matches_full_waived_bits(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#722: update == build as another flop reaches the bit whose own is waived."""
+    src = fixtures_dir / "sdc_waived_bits"
+    shutil.copy(src / "assigns.sv", tmp_path / "t.sv")
+    shutil.copy(src / "assigns.sdc", tmp_path / "c.sdc")
+    run_build(tmp_path)
+    own, both = "assign w[1] = a1;", "assign w[1] = a1 ^ a0;"
+    for file, old, new, count in (
+        ("t.sv", own, both, 2),
+        ("t.sv", both, own, 1),
+        ("c.sdc", "a1_reg", "a0_reg", 2),
+        ("c.sdc", "a0_reg", "a1_reg", 1),
+    ):
+        _replace(tmp_path, file, old, new)
+        _update(tmp_path)
+        incremental = _clock_summary(tmp_path)
+        run_build(tmp_path)
+        assert incremental == _clock_summary(tmp_path)
+        assert json.loads(incremental or "{}")["cdc_suspect_count"] == count
+
+
 # -- #516: instances a shared module merges --------------------------------
 
 
