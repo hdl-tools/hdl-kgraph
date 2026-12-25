@@ -13755,6 +13755,16 @@ _HIDDEN_CASES = {
         "always_ff @(posedge cb) a_q <= d;", "assign a_q = r | e;",
         {"n_flop", "logic_before_sync"}, {"n_flop", "logic_before_sync"},
     ),
+    # #685: logic behind the first flop of a cell on one bit of a vector.
+    "synchronizer_bits": (
+        "cdc_synchronizer_bits/top.sv", None, "z <= ov[0] & pe;", "z <= ov[0];",
+        {"n_flop", "logic_in_chain", "no_synchronizer"},
+        {"n_flop", "logic_in_chain", "no_synchronizer"},
+    ),
+    "synchronizer_bits_enable": (
+        "cdc_synchronizer_bits/top.sv", None, "if (en[1])", "if (en[0])",
+        {"n_flop", "logic_in_chain", "no_synchronizer"}, {"n_flop", "logic_in_chain", "handshake"},
+    ),
     # #658: a buffer on a clock and on data, which has no plain net on a port.
     "shared_clock_buffer": (
         "cdc_shared_clock_buffer/top.sv", None, ".i(a_q & e)", ".i(d & e)",
@@ -14491,3 +14501,296 @@ def test_the_writer_of_a_bit_edited(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     SqliteStore(default_db_path(tmp_path)).set_meta(TOOL_META, "other sources")
     assert "the tool" in (_update_report(tmp_path).full_rebuild_reason or "")
     assert _listed_pairs(tmp_path) == []
+
+
+def test_a_vhdl_component_binding_edited(tmp_path: Path) -> None:
+    """#686: the specification or the configuration alone decides which entity an
+    instance is of, also when the entity's file comes later."""
+    head = "library ieee; use ieee.std_logic_1164.all;\n"
+    ports = "port (cb, d : in std_logic; q : out std_logic)"
+
+    def leaf(name: str) -> str:
+        return (
+            f"{head}entity {name} is {ports}; end;\narchitecture rtl of {name} is begin\n"
+            "  process (cb) begin if rising_edge(cb) then q <= d; end if; end process;\nend;\n"
+        )
+
+    def top(spec: str = "") -> str:
+        return (
+            f"{head}entity top is port (ca, cb, d : in std_logic; q : out std_logic); end;\n"
+            f"architecture str of top is\n  component c is {ports}; end component;\n"
+            f"  signal a : std_logic;\n  {spec}\nbegin\n"
+            "  process (ca) begin if rising_edge(ca) then a <= d; end if; end process;\n"
+            "  g : for i in 0 to 1 generate\n"
+            "    u : c port map (cb => cb, d => a, q => open);\n  end generate;\nend;\n"
+        )
+
+    def cfg(bound: str) -> str:
+        return f"configuration cfg of top is for str\n  {bound}\nend for; end;\n"
+
+    (tmp_path / "top.vhd").write_text(top())
+    (tmp_path / "cfg.vhd").write_text("")
+    run_build(tmp_path)
+    assert _listed_pairs(tmp_path) == []
+    spec, one = "for all : c use entity work.e1;", "for g(0) for u : c use entity work.%s; end for;"
+    for file, text, listed in (
+        ("top.vhd", top(spec), []),
+        ("e1.vhd", leaf("e1"), ["ca -> cb"]),
+        ("top.vhd", top(), []),
+        ("cfg.vhd", cfg(f"{one % 'e2'} end for;"), []),
+        ("e2.vhd", leaf("e2"), ["ca -> cb"]),
+        (
+            "cfg.vhd",
+            cfg(f"{one % 'e2'} end for; {one.replace('0', '1') % 'e1'} end for;"),
+            ["ca -> cb"] * 2,
+        ),
+        ("cfg.vhd", cfg("for g for u : c use open; end for; end for;"), []),
+        ("top.vhd", top(spec), []),
+        ("cfg.vhd", "", ["ca -> cb"]),
+    ):
+        (tmp_path / file).write_text(text)
+        _assert_incremental_matches_full(tmp_path, text)
+        assert _listed_pairs(tmp_path) == listed
+
+
+def test_a_vhdl_object_alias_edited(tmp_path: Path) -> None:
+    """#691: an alias that comes, goes or names another object, in the file that uses it
+    and in that of the entity or of a package alone."""
+    head = "library ieee; use ieee.std_logic_1164.all;\n"
+
+    def ent(alias: str = "") -> str:
+        return (
+            f"{head}use work.pk.all;\nentity top is port (cks : in std_logic_vector(1 downto 0);\n"
+            f"  d, n : in std_logic; o : out std_logic); {alias} end;\n"
+        )
+
+    def pkg(alias: str = "") -> str:
+        return f"{head}package pk is signal ps, pt : std_logic; {alias} end;\n"
+
+    def arch(alias: str = "", read: str = "q") -> str:
+        return (
+            f"{head}architecture rtl of top is\n  signal q, r : std_logic; {alias}\nbegin\n"
+            "  process (cks) begin if rising_edge(cks(0)) then q <= d; ps <= d; end if;"
+            " end process;\n"
+            f"  process (cks) begin if rising_edge(cks(1)) then o <= {read}; end if;"
+            " end process;\nend;\n"
+        )
+
+    files = {"a_top.vhd": arch(read="x"), "ent.vhd": ent(), "pk.vhd": pkg()}
+    for name, text in files.items():
+        (tmp_path / name).write_text(text)
+    run_build(tmp_path)
+    assert _listed_pairs(tmp_path) == []
+    crossing = ["cks[0] -> cks[1]"]
+    for file, text, listed in (
+        ("a_top.vhd", arch("alias x is q;", "x"), crossing),
+        ("a_top.vhd", arch("alias x is r;", "x"), []),
+        ("a_top.vhd", arch(read="x"), []),
+        ("pk.vhd", pkg("alias x is ps;"), crossing),
+        ("pk.vhd", pkg("alias x is pt;"), []),
+        ("ent.vhd", ent("alias x is ps;"), crossing),
+        ("ent.vhd", ent("alias x is n;"), []),
+        ("ent.vhd", ent("alias y : std_logic_vector(0 to 1) is cks;"), []),
+        ("a_top.vhd", arch(read="q").replace("cks(1)", "y(0)"), crossing),
+        ("ent.vhd", ent("alias y : std_logic_vector(1 downto 0) is cks;"), []),
+    ):
+        (tmp_path / file).write_text(text)
+        _assert_incremental_matches_full(tmp_path, f"{file}: {text}")
+        assert _listed_pairs(tmp_path) == listed, text
+
+
+def test_a_vhdl_component_port_order_edited(tmp_path: Path) -> None:
+    """#696: only the declaration of the component changes, in the architecture or in
+    a package of another file."""
+    head = "library ieee; use ieee.std_logic_1164.all;\n"
+
+    def component(ports: str) -> str:
+        return f"component ea is port ({ports} : in std_logic; q : out std_logic); end component;"
+
+    def top(decl: str = "") -> str:
+        return (
+            f"{head}use work.pk.all;\n"
+            "entity top is port (ca, cb, d : in std_logic; q : out std_logic); end;\n"
+            f"architecture rtl of top is signal a : std_logic; {decl}\nbegin\n"
+            "  process (ca) begin if rising_edge(ca) then a <= d; end if; end process;\n"
+            "  u : ea port map (a, cb, q);\nend;\n"
+        )
+
+    (tmp_path / "ea.vhd").write_text(
+        f"{head}entity ea is port (ck, d : in std_logic; q : out std_logic); end;\n"
+        "architecture rtl of ea is begin\n"
+        "  process (ck) begin if rising_edge(ck) then q <= d; end if; end process;\nend;\n"
+    )
+    (tmp_path / "pk.vhd").write_text("")
+    (tmp_path / "top.vhd").write_text(top())
+    run_build(tmp_path)
+    assert _listed_pairs(tmp_path) == []
+    for file, text, listed in (
+        ("pk.vhd", f"package pk is {component('d, ck')} end;\n", ["ca -> ck"]),
+        ("pk.vhd", f"package pk is {component('ck, d')} end;\n", []),
+        ("top.vhd", top(component("d, ck")), ["ca -> ck"]),
+        ("top.vhd", top(component("ck, d")), []),
+        ("pk.vhd", f"package pk is {component('d, ck')} end;\n", []),
+        ("top.vhd", top(), ["ca -> ck"]),
+        ("pk.vhd", "", []),
+    ):
+        (tmp_path / file).write_text(text)
+        _assert_incremental_matches_full(tmp_path, f"{file}: {text}")
+        assert _listed_pairs(tmp_path) == listed, text
+
+
+# -- #573: variables of a package and of $unit --------------------------------
+
+_PACKAGE_FILES = {
+    "pk.sv": "package pk;\n  logic v;\n  logic [7:0] w;\n  localparam K = 2;\nendpackage\n",
+    "outer.sv": "package outer;\n  import pk::*;\n  export pk::*;\nendpackage\n",
+    "unit.svh": "logic u;\n",
+    "wr.sv": (
+        "module wr(input logic c, d);\n"
+        "  always_ff @(posedge c) begin pk::v <= d; pk::w <= {8{d}}; end\nendmodule\n"
+    ),
+    "rd.sv": (
+        '`include "unit.svh"\n'
+        "module rd(input logic c, e, d, output logic q, s, output logic [7:0] r);\n"
+        "  import outer::*;\n  logic m;\n  logic [7:0] n;\n"
+        "  always_ff @(posedge e) u <= d;\n"
+        "  always_ff @(posedge c) begin m <= v; q <= m; n <= w; r <= n; s <= u; end\nendmodule\n"
+    ),
+    "sink.sv": (
+        "module sink(input logic c, d, output logic q);\n"
+        "  always_ff @(posedge c) q <= d;\nendmodule\n"
+    ),
+    "top.sv": (
+        "module top(input logic ca, cb, d, output logic q, p, s, output logic [7:0] r);\n"
+        "  wr u_w(.c(ca), .d);\n  rd u_r(.c(cb), .e(ca), .d, .q, .s, .r);\n"
+        "  sink u_f(.c(cb), .d(pk::v), .q(p));\nendmodule\n"
+    ),
+}
+
+
+def _write_package_files(root: Path) -> None:
+    for name, text in _PACKAGE_FILES.items():
+        (root / name).write_text(text)
+
+
+def _package_crossings(root: Path) -> list[tuple[str, str]]:
+    payload = json.loads(_clock_summary(root) or "{}")
+    return sorted(
+        (e["signal_name"], e["synchronizer"]["kind"] if e["synchronizer"] else e["why"])
+        for e in payload["cdc_suspects"]
+    )
+
+
+_ALL = [
+    ("u", "no_synchronizer"),
+    ("v", "n_flop"),
+    ("v", "no_synchronizer"),
+    ("w", "multi_bit_n_flop"),
+]
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["there", "back"])
+@pytest.mark.parametrize(
+    ("file", "old", "new", "without"),
+    [
+        ("pk.sv", "logic v;", "logic [3:0] v;", [("v", "n_flop")]),  # wider
+        ("pk.sv", "logic v;", "logic z;", [("v", "n_flop"), ("v", "no_synchronizer")]),
+        ("pk.sv", "logic v;", "localparam v = 1;", [("v", "n_flop"), ("v", "no_synchronizer")]),
+        ("pk.sv", "logic v;", "const logic v = 1;", [("v", "n_flop"), ("v", "no_synchronizer")]),
+        ("pk.sv", "logic v;", "// moved\n\n  logic v;", []),
+        ("pk.sv", "package pk;", "package pq;", _ALL[1:]),
+        ("pk.sv", None, None, _ALL[1:]),
+        ("outer.sv", "  export pk::*;\n", "", [("v", "n_flop"), _ALL[3]]),
+        ("outer.sv", None, None, [("v", "n_flop"), _ALL[3]]),
+        ("outer.sv", "export pk::*;", "export pk::v;", [_ALL[3]]),
+        ("wr.sv", "pk::v <= d;", "", [("v", "n_flop"), ("v", "no_synchronizer")]),
+        ("wr.sv", None, None, _ALL[1:]),
+        ("rd.sv", "m <= v;", "m <= pk::v;", []),
+        ("rd.sv", "  import outer::*;\n", "", [("v", "n_flop"), _ALL[3]]),
+        ("rd.sv", "logic m;", "logic m, v;", [("v", "n_flop")]),
+        ("top.sv", ".d(pk::v)", ".d(pk::w[pk::K])", [("v", "no_synchronizer")]),
+        ("unit.svh", "logic u;", "logic u2;", []),
+        ("sink.sv", "endmodule", "endmodule // same", []),
+    ],
+)
+def test_incremental_matches_full_package_variables(
+    tmp_path: Path, file: str, old: str | None, new: str | None, without: list, back: bool
+) -> None:
+    """The units that use a package mean other nets once its file is edited, comes or
+    goes, and none of them is parsed again."""
+    _write_package_files(tmp_path)
+    path, text = tmp_path / file, _PACKAGE_FILES[file]
+
+    def edit() -> None:
+        if old is None:
+            path.unlink()
+        else:
+            assert text.count(old) == 1
+            path.write_text(text.replace(old, new or ""))
+
+    if back:
+        edit()
+        run_build(tmp_path)
+        path.write_text(text)
+    else:
+        run_build(tmp_path)
+        edit()
+    _update(tmp_path)
+    updated, listed = _tables(tmp_path), _package_crossings(tmp_path)
+    if back:
+        assert listed == _ALL
+    else:
+        assert not set(without) & set(listed)
+        assert without or listed == _ALL
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
+def test_only_an_edit_of_the_package_links_the_design_as_a_whole(tmp_path: Path) -> None:
+    _write_package_files(tmp_path)
+    run_build(tmp_path)
+    options = BuildOptions(bounded_link=_BOUNDED_LINK)
+    for file, whole in [("rd.sv", False), ("top.sv", False), ("pk.sv", True), ("wr.sv", False)]:
+        path = tmp_path / file
+        path.write_text(path.read_text() + "// edited\n")
+        report = run_update(tmp_path, options=options)
+        assert report.build is not None
+        assert report.build.incremental_link is not whole, file
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_random_edits_of_package_variables(tmp_path: Path, seed: int) -> None:
+    """Each update of a random sequence of edits is as a fresh build."""
+    rng = random.Random(573 + seed)
+    _write_package_files(tmp_path)
+    run_build(tmp_path)
+    names = ["pk::v", "v", "pk::w", "w", "u", "$unit::u", "outer::v", "pk::K", "gone::v", "m"]
+    kinds = ["logic {};", "logic [3:0] {};", "localparam {} = 1;", "const logic {} = 0;", ""]
+    for step in range(5):
+        file = rng.choice(sorted(_PACKAGE_FILES))
+        path = tmp_path / file
+        if path.exists() and rng.random() < 0.2:
+            path.unlink()
+        elif file == "pk.sv":
+            rows = [rng.choice(kinds).format(n) for n in ("v", "w")]
+            path.write_text(f"package pk; {' '.join(rows)} localparam K = 2; endpackage\n")
+        elif file in ("rd.sv", "wr.sv", "top.sv"):
+            text = _PACKAGE_FILES[file]
+            for name in ("pk::v", "m <= v", "n <= w", "u <="):
+                if name in text and rng.random() < 0.5:
+                    head = name.rpartition("<= ")[0]
+                    other = rng.choice(names)
+                    text = text.replace(
+                        name, "u <=" if name == "u <=" else head + "<= " * bool(head) + other
+                    )
+            if rng.random() < 0.3:
+                text = text.replace(
+                    "import outer::*;", rng.choice(["import pk::*;", "import pk::v;"])
+                )
+            path.write_text(text)
+        else:
+            path.write_text(_PACKAGE_FILES[file] + f"// {step}\n")
+        _update(tmp_path)
+        updated = _tables(tmp_path)
+        run_build(tmp_path)
+        assert updated == _tables(tmp_path), (seed, step, file)

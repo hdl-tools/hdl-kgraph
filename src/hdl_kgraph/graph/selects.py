@@ -58,7 +58,7 @@ def split_select(select: str) -> list[str] | None:
                 return None
             end = at + word.end()
         elif select[at] == "[":
-            end = _closing(select, at)
+            end = closing(select, at)
             if end < 0:
                 return None
         else:
@@ -68,7 +68,7 @@ def split_select(select: str) -> list[str] | None:
     return out
 
 
-def _closing(text: str, at: int) -> int:
+def closing(text: str, at: int) -> int:
     """The index behind the bracket that closes the one at *at*, or -1."""
     if text[at] not in "[({":
         return -1
@@ -89,7 +89,7 @@ def vhdl_select(text: str) -> str:
     out = ""
     text = text.strip()
     while text.startswith("("):
-        end = _closing(text, 0)
+        end = closing(text, 0)
         if end < 0:
             return out + text
         inner, depth, at = text[1 : end - 1], 0, 0
@@ -156,7 +156,7 @@ class _Reader:
         while self.at < len(self.text) and self.peek()[1] not in ("", ",", "}", ")"):
             _kind, token = self.take()
             if token in ("(", "{", "["):
-                end = _closing(self.text, self.at - 1)
+                end = closing(self.text, self.at - 1)
                 self.at = end if end > 0 else len(self.text)
 
     def term(self, depth: int) -> NetExpr:
@@ -187,7 +187,7 @@ class _Reader:
             rest = self.text[self.at :]
             blanks = len(rest) - len(rest.lstrip())
             if rest.lstrip().startswith("["):
-                end = _closing(self.text, self.at + blanks)
+                end = closing(self.text, self.at + blanks)
                 if end < 0:
                     self.at = len(self.text)
                     return UNKNOWN
@@ -204,7 +204,7 @@ class _Reader:
         """What stands behind a ``{``, to its ``}``."""
         opened = self.at
         while opened < len(self.text) and self.text[opened] not in "{},":
-            opened = max(_closing(self.text, opened), opened + 1)
+            opened = max(closing(self.text, opened), opened + 1)
         if self.text[opened : opened + 1] == "{" and (count := self.text[self.at : opened].strip()):
             self.at = opened + 1  # ``{N{...}}``
             inner = self.pieces(depth + 1)
@@ -305,7 +305,7 @@ class _VhdlReader:
         start = self.at
         while selected := re.match(r"\s*(?:(\()|\.\s*[A-Za-z]\w*)", self.text[self.at :]):
             opened = self.at + selected.end() - 1
-            self.at = _closing(self.text, opened) if selected[1] else self.at + selected.end()
+            self.at = closing(self.text, opened) if selected[1] else self.at + selected.end()
             if self.at <= 0:
                 return None
         return found["name"].lower() + vhdl_select(self.text[start : self.at])
