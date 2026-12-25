@@ -187,6 +187,7 @@ from hdl_kgraph.graph.elements import (
     odd_connection,
     port_read_from,
 )
+from hdl_kgraph.graph.pin_flops import PinNote, pin_direction_notes, pin_hint
 from hdl_kgraph.graph.port_expressions import (
     EXPR_SEP,
     ExpressionLink,
@@ -4704,6 +4705,8 @@ class PinPath(NamedTuple):
     single: bool
     port: str
     direction: str = "input"
+    #: The processes of the instance's own unit (#430), some of them maybe.
+    own: frozenset[str] = frozenset()
 
 
 def _ends_with(chain: InstancePath, steps: tuple[str, ...]) -> bool:
@@ -5233,6 +5236,13 @@ class SdcObjects(_SdcChains):
             )
             insts = [(s[-1], s[:-1], False) for s in starts]
             under, maybe = self.processes(insts)
+            found = h.targets(sorted({step_id(inst) for inst, _up, _part in insts}))
+            own = {
+                pid
+                for each in sorted({u for units in found.values() for u in units})
+                for proc in self._unit_contents(each)[0]
+                for pid in self._view.process_copies(proc)
+            }
             links, unsure = self._links_inside([(inst, up) for inst, up, _part in insts])
             out.append(
                 PinPath(
@@ -5246,6 +5256,7 @@ class SdcObjects(_SdcChains):
                     self._single(starts),
                     copy,
                     direction,
+                    frozenset(own & (under | maybe)),
                 )
             )
         return out
@@ -7178,7 +7189,7 @@ def hier_pin(role: str, query: str, pattern: str, kind: NodeKind, direction: obj
     input or inout pin and a ``-from`` output pin also those past it
     (:data:`PATH_PIN_DIRECTIONS`, #429); a ``-to`` output pin and a ``-from``
     input pin are noted (:data:`NOTED_PIN_DIRECTIONS`,
-    :func:`pin_direction_notes`). Shared by both builders."""
+    :func:`~hdl_kgraph.graph.pin_flops.pin_direction_notes`). Shared by both builders."""
     if role not in FALSE_PATH_ROLES or query != "pins" or kind is not NodeKind.PORT:
         return ""
     if len(split_sdc_path(pattern)) < 2:
@@ -8144,7 +8155,16 @@ class FalsePaths:
     a joint one, and a lone ``-through`` one, by the crossings it matches: it
     stays timed when one of them is not waived (:attr:`open_halves`)."""
 
-    def __init__(self, every_clock: Iterable[str] = ()) -> None:
+    def __init__(
+        self,
+        every_clock: Iterable[str] = (),
+        clock_names: Mapping[str, Iterable[str]] = MappingProxyType({}),
+    ) -> None:
+        #: Root -> the SDC clocks on it, of *clock_names* (clock -> its roots).
+        self.clock_names: dict[str, set[str]] = defaultdict(set)
+        for name, roots in clock_names.items():
+            for root in roots:
+                self.clock_names[root].add(name)
         #: The roots of every active SDC clock: the missing side of a
         #: one-sided clock false path (:func:`add_false_path_pairs`, #315).
         self.every_clock = frozenset(every_clock)
@@ -8208,11 +8228,15 @@ class FalsePaths:
         #: each ``-to`` object matching an output pin, or ``-from`` object an
         #: input pin, of a hierarchical instance (:func:`hier_pin`,
         #: :data:`NOTED_PIN_DIRECTIONS`, #391): noted as a
-        #: ``sdc_pin_direction`` entry (:func:`pin_direction_notes`).
+        #: ``sdc_pin_direction`` entry (:func:`~hdl_kgraph.graph.pin_flops.pin_direction_notes`).
         self.hier_pins: dict[tuple[str, str, str], set[tuple[str, str]]] = defaultdict(set)
         #: Those of its keys whose pattern (``u/*``) matches a net or a pin that is
         #: not noted, too: the note then names the pins it is about (#431).
         self.mixed_pins: set[tuple[str, str, str]] = set()
+        #: The pins of each ``-from`` / ``-to`` object that names some, and the
+        #: objects that name a net or a clock, too (#430).
+        self.pin_points: dict[tuple[str, str, str], list[PinPath]] = defaultdict(list)
+        self.net_objects: set[tuple[str, str, str]] = set()
         #: The crossings :meth:`waives` did not waive, by :func:`feed_key` ->
         #: the pins their paths only pass (:data:`FedPin`, #518).
         self.fed: dict[FeedKey, set[FedPin]] = defaultdict(set)
@@ -8295,7 +8319,12 @@ class FalsePaths:
                     self.hier_pins[(tc_id, role, pat)].add((direction, port))
                 elif role in NOTED_PIN_DIRECTIONS:
                     self.mixed_pins.add((tc_id, role, pat))
-        self.mixed_pins.update((tc_id, role, pat) for role, pat, roots, _clock in objs if roots)
+        named = {(tc_id, role, pat) for role, pat, roots, _clock in objs if roots}
+        self.mixed_pins |= named
+        self.net_objects |= named
+        for role, pat, point in passed:
+            if role in NOTED_PIN_DIRECTIONS:
+                self.pin_points[(tc_id, role, pat)].append(point)
         inst_objs = sorted((instances or {}).items())
         clock_objects = [(role, pat, set(roots)) for role, pat, roots, clock in objs if clock]
         nets = [(role, pat, roots) for role, pat, roots, clock in objs if not clock]
@@ -8580,7 +8609,7 @@ def _declared_safe_crossings(
     all_clock_roots: set[str] = set().union(*clock_roots.values()) if clock_roots else set()
 
     async_pairs: set[frozenset[str]] = set()
-    paths = FalsePaths(all_clock_roots)
+    paths = FalsePaths(all_clock_roots, name_roots)
     # The black-box pin objects of each false path (#282), read with its others.
     box_objects: dict[str, list[tuple[str, BlackBoxNet]]] = defaultdict(list)
     for tc_id, pattern, box in graph_black_box_constraint_objects(g, black_box):
@@ -9857,25 +9886,10 @@ def port_direction_applied_notes(
     )
 
 
-#: One ``sdc_pin_direction`` note (:func:`pin_direction_notes`, #391):
-#: ``(pattern, file, line, role, direction, flop)``, *flop* the object that
-#: names the flop behind the pin (``u/q_reg/D``, ``u/a_q_reg``), or ``""``;
-#: then the pins, when *pattern* matches something else as well (#431).
-PinNote = tuple[str, str, int, str, str, str, tuple[str, ...]]
-
-
 def _brace(obj: str) -> str:
     """*obj* as a Tcl word: braced unless it is a plain path (``u/q_reg/D``;
     ``{u[1]/q_reg/D}``, ``{u:1:q_reg/D}``)."""
     return obj if re.fullmatch(r"[\w/.]+", obj) else f"{{{obj}}}"
-
-
-def pin_flop_option(role: str, flop: str) -> str:
-    """The option naming the flop *flop* of a ``sdc_pin_direction`` note
-    (#391): ``-to [get_pins u/q_reg/D]`` for a pin, ``-from [get_cells
-    u/a_q_reg]`` for a cell."""
-    cell = register_cell(split_sdc_path(flop)[-1]) is not None
-    return f"-{role} [{'get_cells' if cell else 'get_pins'} {_brace(flop)}]"
 
 
 def noted_pins(row: Mapping[str, Any]) -> str:
@@ -9884,77 +9898,6 @@ def noted_pins(row: Mapping[str, Any]) -> str:
     pins = list(row.get("pins") or ())
     more = int(row.get("pin_count", len(pins))) - len(pins)
     return f" ({', '.join(pins)}{f', +{more} more' if more else ''})" if pins else ""
-
-
-def pin_direction_notes(
-    constraints: Iterable[ConstraintRow],
-    hier_pins: Mapping[tuple[str, str, str], Iterable[tuple[str, str]]],
-    index: CdcIndex,
-    name_of: Callable[[str], str],
-    crossings: Iterable[Crossing] = (),
-    view: AliasView | None = None,
-    resets: Container[tuple[str, str]] = (),
-    mixed: Container[tuple[str, str, str]] = (),
-) -> list[PinNote]:
-    """The ``set_false_path`` ``-from`` / ``-to`` objects matching an input
-    or output pin of a hierarchical instance (:attr:`FalsePaths.hier_pins`,
-    #391), each a :data:`PinNote`. Its flop is a clocked process of
-    *index* inside the instance on the pin's port that captures (``-to``)
-    or launches (``-from``) one of *crossings*: the one that drives an
-    output pin (``q_reg`` for ``u/q``), or one that reads an input pin,
-    named by the net it drives (``a_q_reg``); the first by name when there
-    are several. A ``-to`` names it by its data pin (``q_reg/D``), unless
-    each crossing it captures enters through its reset (in *resets*, the
-    ``(process, net root)`` pairs of :func:`reset_reads`, roots from
-    *view*), where it and a ``-from`` name its cell. The note of an object
-    in *mixed* (:attr:`FalsePaths.mixed_pins`, #431) names the pins. Shared
-    by both builders."""
-    if not hier_pins:
-        return []
-    rows = {tc_id: (file, line) for tc_id, _attrs, file, line in constraints}
-    launchers: set[str] = set()
-    data: dict[str, bool] = {}  # capturer -> captures through its data
-    for sig, driver, _r, proc, _rr, _c in crossings:
-        launchers.add(driver)
-        root = view.find(sig) if view is not None else sig
-        data[proc] = data.get(proc, False) or (proc, root) not in resets
-    clocked = sorted({*index.proc_domain, *index.ambiguous})
-    out: set[PinNote] = set()
-    for (tc_id, role, pattern), found in sorted(hier_pins.items()):
-        if tc_id not in rows:
-            continue
-        parts = split_sdc_path(pattern)
-        inst = pattern[: -(len(parts[-1]) + 1)]
-        for direction in sorted({d for d, _p in found}):
-            ports = {p for d, p in found if d == direction}
-            names: dict[str, bool] = {}  # flop net name -> named by its data pin
-            for proc in clocked:
-                if proc not in (data if role == "to" else launchers):
-                    continue
-                if direction == "output":
-                    nets = {
-                        name_of(base_id(n))
-                        for _r, _c, n in index.drives.get(proc, ())
-                        if base_id(n) in ports
-                    }
-                elif any(base_id(n) in ports for _r, _c, n in index.reads.get(proc, ())):
-                    nets = {name_of(base_id(n)) for _r, _c, n in index.drives.get(proc, ())}
-                else:
-                    continue
-                for net in nets:
-                    names[net] = names.get(net, False) or (role == "to" and data[proc])
-            flop = ""
-            if names:
-                first = sorted(names)[0]
-                # The pattern itself when its leaf is the net's name, so the
-                # hint keeps the user's own spelling (``{u:1:q}``, #373).
-                cell = pattern if parts[-1] == first else f"{inst}/{first}"
-                flop = f"{cell}_reg" + ("/D" if names[first] else "")
-            pins = (
-                {f"{inst}/{name_of(p)}" for p in ports} if (tc_id, role, pattern) in mixed else ()
-            )
-            out.add((pattern, *rows[tc_id], role, direction, flop, tuple(sorted(pins))))
-    return sorted(out)
 
 
 def half_false_path_notes(
@@ -10322,13 +10265,10 @@ def unmatched_names(
     ``set_false_path`` ``-from`` object matching an output port, or ``-to``
     object matching an input port) is a ``sdc_port_direction`` entry with
     ``file`` / ``line`` and ``role`` (``from`` / ``to``). Each
-    *pin_directions* entry (:func:`pin_direction_notes`, #391: a ``-from``
-    / ``-to`` object matching an input or output pin of a hierarchical
-    instance) is a ``sdc_pin_direction`` entry with ``file`` / ``line``,
-    ``role``, ``direction`` (``input`` / ``output``) and, when one is found,
-    ``flop`` (the object naming the flop behind the pin); then ``pins`` (at
-    most :data:`MAX_FLAT_LISTED`, plus ``pin_count`` past that), the pins it is
-    about, when it matches something else as well (#431). Shared by both
+    *pin_directions* entry (:func:`~hdl_kgraph.graph.pin_flops.pin_direction_notes`,
+    #391: a ``-from`` / ``-to`` object matching an input or output pin of a hierarchical
+    instance) is a ``sdc_pin_direction`` entry with ``file`` / ``line`` and
+    :meth:`~hdl_kgraph.graph.pin_flops.PinNote.entry`. Shared by both
     builders."""
     rows: dict[tuple[Any, ...], dict[str, Any]] = {}
 
@@ -10444,15 +10384,8 @@ def unmatched_names(
         add("sdc_port_direction", name, file=file, line=line, role=role)
     for name, file, line, role, units in port_directions_applied:
         add("sdc_port_direction", name, units, file=file, line=line, role=role, applied=True)
-    for name, file, line, role, direction, flop, pins in pin_directions:
-        said: dict[str, Any] = {"role": role, "direction": direction}
-        if flop:
-            said["flop"] = flop
-        row = add("sdc_pin_direction", name, file=file, line=line, **said)
-        if pins:  # #431
-            row["pins"] = list(pins[:MAX_FLAT_LISTED])
-            if len(pins) > MAX_FLAT_LISTED:
-                row["pin_count"] = len(pins)
+    for note in pin_directions:
+        add("sdc_pin_direction", note.pattern, file=note.file, line=note.line, **note.entry())
     for name, file, line, matched_clocks in group_misses:  # #531
         row = add("set_clock_groups", name, file=file, line=line)
         if matched_clocks:
@@ -11562,14 +11495,15 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
             role = str(row.get("role"))
             direction = str(row.get("direction"))
             end = "endpoint" if role == "to" else "startpoint"
-            flop = str(row.get("flop") or "")
             way = "into" if role == "to" else "out of"
-            hint = (
-                f", not those {way} the flop behind it; name that flop "
-                f"({pin_flop_option(role, flop)})"
-                if flop
-                else "; to waive a flop's crossings, name the flop"
-            )
+            instead = pin_hint(row)
+            hint = "; to waive a flop's crossings, name the flop"
+            if row.get("clocks"):  # a clock pin (#430)
+                hint = f", not those {way} the flops it clocks; name {instead}"
+            elif row.get("flops"):
+                hint = f", not those {way} the flops behind it; name those flops ({instead})"
+            elif instead:
+                hint = f", not those {way} the flop behind it; name that flop ({instead})"
             lines.append(
                 f"SDC set_false_path -{role} object {name!r} ({where}) matches an {direction} "
                 f"pin of a hierarchical instance{noted_pins(row)}, which is no path {end}: "
@@ -14281,13 +14215,14 @@ def cdc_report(
         readings,
         pin_direction_notes(
             constraints,
-            safe.paths.hier_pins,
+            safe.paths,
             index,
             name_of,
             crossings,
             view,
             resets,
-            safe.paths.mixed_pins,
+            facts,
+            in_blocks,
         ),
         graph_clock_group_misses(sdc, inactive),
         clock_notes,
