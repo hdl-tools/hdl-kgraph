@@ -654,8 +654,6 @@ class BitReach(Shapes):
         proc = proc if proc in expressions else clocks.base_id(proc)
         if proc not in self._moved:
             facts = expressions[proc] if proc in expressions else self._facts.proc(proc)
-            if proc in expressions and self._inst(clocks.base_id(proc)).get("cut"):
-                facts = None  # an `ifdef branch of it is not read (#664)
             out: list[tuple[NetExpr, NetExpr]] = []
             # The names each target is made of; ``!v`` is one bit made of all of ``v``.
             made: dict[str, set[str]] = defaultdict(set)
