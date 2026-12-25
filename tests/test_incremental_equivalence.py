@@ -1213,7 +1213,8 @@ def _edit_gate_two_clocks(p: Path) -> None:
 
 
 def _edit_icg_body_mux(p: Path) -> None:
-    # The ICG module's gate becomes a mux: gclk_a / gclk_b are their own domains.
+    # The ICG module's gate becomes a mux: gclk_a / gclk_b are their own domains, and
+    # g_ifdef is with GT_USE_CELL (#689).
     _replace(p, "gated.sv", "assign gclk = clk & en_latch;", "assign gclk = en_latch ? clk : 1'b0;")
 
 
@@ -1226,7 +1227,7 @@ def _edit_alt_agree(p: Path) -> None:
     ("edit", "suspects"),
     [
         (_edit_gate_two_clocks, 9),
-        (_edit_icg_body_mux, 8),
+        (_edit_icg_body_mux, 9),
         (_edit_alt_agree, 6),
         (_edit_unrelated, 7),
     ],

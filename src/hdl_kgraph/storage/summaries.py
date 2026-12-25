@@ -581,7 +581,7 @@ def sdc_backed_clocks_sql(
         _alias_bindings(conn),
         clocked,
         lambda: _SqlHierarchy(conn),
-        _assign_copies(conn),
+        _assign_copies(conn)[0],
         *clocks.clock_object_split(sorted(objects), _Names(conn).name, elements),
         black_box=black_box,
     )
@@ -730,18 +730,20 @@ def _alias_uf(conn: sqlite3.Connection) -> clocks._UnionFind:
     return uf
 
 
-def _assign_copies(conn: sqlite3.Connection, skipped: bool = False) -> list[clocks.Copy]:
+def _assign_copies(conn: sqlite3.Connection) -> tuple[list[clocks.Copy], list[clocks.Copy]]:
     """SQL twin of ``clocks.assign_copies``: whole-net continuous assigns (#198),
-    or those in *skipped* `` `ifdef `` branches (#689).
+    and those in skipped `` `ifdef `` branches (#689), in one read.
 
     Bounded: only PROCESS rows carrying ``net_aliases`` and their own
     DRIVES / READS edges are read.
     """
     procs, refs = _fact_processes(conn, "net_aliases")
     out: list[clocks.Copy] = []
+    skipped: list[clocks.Copy] = []
     for pid, attrs in procs.items():
-        out.extend(clocks.copies_of(pid, attrs, refs.get(pid, []), skipped))
-    return sorted(out)
+        out.extend(clocks.copies_of(pid, attrs, refs.get(pid, [])))
+        skipped.extend(clocks.copies_of(pid, attrs, refs.get(pid, []), True))
+    return sorted(out), sorted(skipped)
 
 
 def _assign_gates(conn: sqlite3.Connection) -> list[clocks.Gate]:
@@ -1514,11 +1516,15 @@ class SharedViews:
 
     @functools.cached_property
     def copies(self) -> list[clocks.Copy]:
+        return self._copies[0]
+
+    @functools.cached_property
+    def _copies(self) -> tuple[list[clocks.Copy], list[clocks.Copy]]:
         return _assign_copies(self._conn)
 
     @functools.cached_property
     def skipped_copies(self) -> list[clocks.Copy]:
-        return _assign_copies(self._conn, skipped=True)
+        return self._copies[1]
 
     @functools.cached_property
     def gates(self) -> list[clocks.Gate]:
