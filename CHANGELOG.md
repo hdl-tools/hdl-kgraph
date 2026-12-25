@@ -379,7 +379,9 @@ the major version, and schema changes ship with a migration.
   `g2.u/sel` and `g3.u/sel` tied, `static_nets` said `["top.u.sel"]` and `static_net_count` 1; now
   it says `["top.g2.u.sel", "top.g3.u.sel"]` and 2. The same goes for `static_derived`, the
   `domains` of `same_clock`, `driver_domain` / `reader_domain` and the domains of reset-domain
-  crossings: a clock `div` of the copy `g1.u` reads `g1.u.div`, not `u.div`. Three instances with
+  crossings: a clock `div` of the copy `g1.u` reads `g1.u.div`, not `u.div`. Crossings from two such
+  clocks, which one entry held where their names were alike, are two entries (`cdc_group_count`); the
+  number of occurrences is the same. Three instances with
   one name on one source line (`` `ifdef `` alternatives) no longer share a label. What is tied,
   merged or waived is unchanged. No schema or IR version change.
 

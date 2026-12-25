@@ -435,7 +435,8 @@ def test_a_clock_on_a_scoped_copy(
     [
         ("g2.u", ["x@top.g1.u"], 1),
         ("g2_u", ["x@top.g1.u"], 1),
-        ("u", ["x@top.g1.u@top.g2.u"], None),
+        # Two clocks, g1.u.ck and g2.u.ck, so two entries (#420).
+        ("u", ["x@top.g1.u", "x@top.g2.u"], None),
     ],
 )
 def test_a_same_clock_pair_on_a_scoped_copy(

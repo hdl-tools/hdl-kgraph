@@ -3115,7 +3115,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     `instances` and the `query cdc` / `query rdc` text, and since #420 in the
     names of nets and domains: `static_nets` and `static_derived`
     (`top.g2.u.sel`), `driver_domain` / `reader_domain`, the `domains` of
-    `same_clock` and those of the reset-domain crossings (`g1.u.div`). The
+    `same_clock` and those of the reset-domain crossings (`g1.u.div`); crossings
+    from `g1.u.div` and `g2.u.div` that no module's own names describe are two
+    entries, as those from `u0.div` and `u1.div` are. The
     counts beside these lists count nets and domains, not their
     names. `domains` and `instance_contexts`
     pick their (full) paths the same way; their `instance_count` is the
