@@ -3923,16 +3923,26 @@ class _Walker(_WalkerBase[_Scope]):
         """The net the reference *node* names: the first name of a (possibly
         dotted) hierarchical_identifier where the unit declares it (``s`` of
         ``s.a``), else all of the hierarchical name (``p.q``, #571), or ``pk::v``
-        (#573)."""
+        (#573). In an index the grammar takes ``.q[0]`` of ``p.q[0]`` for a select."""
         if node.type == "method_call":
             return self._package_item(node) or self._called_path(node)
         ident = self._child(node, *_IDENTIFIER_TYPES)
         if ident is None:
             return ""
         root = self._in_package(node, self._text(ident))
-        if root != self._text(ident) or self._child(node, ".") is None:
+        if root != self._text(ident):
             return root
-        return self._path(node) or root
+        behind, whole = node.next_sibling, node.parent
+        if node.type == "constant_primary":  # ``assign w[p.q] = d;``, ``m[p.q].x``
+            behind, whole = self._child(node, "constant_select"), node
+        if (
+            whole is not None
+            and behind is not None
+            and behind.type in ("select", "constant_select")
+            and self._child(behind, ".") is not None
+        ):
+            return self._path(whole) or root
+        return root if self._child(node, ".") is None else self._path(node) or root
 
     def _path(self, node: TSNode) -> str:
         """The hierarchical name that *node* writes, as pass 1 stores it, without
@@ -3962,7 +3972,8 @@ class _Walker(_WalkerBase[_Scope]):
         first = self._child(node, "primary", "class_type")
         if is_hier_name(path) or not path or first is None:
             return path if is_hier_name(path) else ""
-        return path if path != self._text(first).strip() else ""  # ``top.a_q`` in ``top``
+        steps = hier_steps(without_comments(self._text(first)).strip().removeprefix("$root."))
+        return path if steps and steps[0].name == self._unit_name else ""  # ``top.a_q`` in ``top``
 
     def _seen(self, node: TSNode, name: str) -> tuple[_Extent, bool] | None:
         """The innermost declaration of *name* that *node* sees in its design unit or
@@ -4107,6 +4118,8 @@ class _Walker(_WalkerBase[_Scope]):
                 node = node.children[-1]  # the arguments of ``pk::s.f(x)``
             elif self._called_path(node):
                 out.append(node)
+                for child in self._children(node, "primary"):  # ``b`` of ``top.m[b].x``
+                    self._collect_method_index(child, out)
                 return
             on_object = self._child(node, ".") is not None  # else ``pkg::``
             for child in node.children:
@@ -4115,6 +4128,15 @@ class _Walker(_WalkerBase[_Scope]):
             return
         for child in node.children:
             self._collect_signal_idents(child, out, skip)
+
+    def _collect_method_index(self, whole: TSNode, out: list[TSNode]) -> None:
+        """The names in the indices of *whole*, what a method is called on."""
+        for child in whole.children:
+            if child.type == "select":
+                self._collect_signal_idents(child, out)
+            elif child.type == "hierarchical_identifier":
+                for index in self._children(child, "constant_bit_select"):
+                    self._collect_index_idents(index, out)
 
     def _collect_index_idents(self, node: TSNode, out: list[TSNode]) -> None:
         """The names in the select *node* of an ``assign`` target (``w[i]``) or
@@ -4512,7 +4534,12 @@ class _Walker(_WalkerBase[_Scope]):
             return ""
         name = self._root_name(at)
         text = "".join(without_comments(self._text(whole)).split())
-        return text[len(name) :] if text.startswith(name) else ""
+        text = text.removeprefix("$root.")
+        for before in ("", f"{self._unit_name}."):  # ``top.a_q[0]`` in ``top``
+            part = text[len(before + name) :]
+            if text.startswith(before + name) and part[:1] in ("", "[", "."):
+                return part
+        return ""
 
     def _add_part(
         self, parts: _Parts, name: str, node: TSNode | None, variable: Container[str] = ()

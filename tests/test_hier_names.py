@@ -321,6 +321,57 @@ def test_a_name_upwards_past_a_parameter_of_a_block(tmp_path: Path, name: str, o
     assert not lost
 
 
+#: What uses a net in an index, or a part of one: ``%s`` is the reference.
+_USES = [
+    "always_ff @(posedge cb) s <= w[%s];",
+    "always_ff @(posedge cb) s <= b_q[w[%s]];",
+    "always_ff @(posedge cb) s <= w[%s + b_q];",
+    "always_ff @(posedge cb) s <= w[{b_q[0], %s}];",
+    "always_ff @(posedge cb) s <= top.w[%s];",
+    "always_ff @(posedge cb) s <= w[%s+:1];",
+    "always_ff @(posedge cb) s <= |mem[%s].x;",
+    "always_ff @(posedge cb) s <= |top.mem[%s].x;",
+    "always_ff @(posedge cb) if (w[%s]) s <= 1'b1;",
+    "always_ff @(posedge cb) w2[%s] <= d;",
+    "always_ff @(posedge cb) top.w2[%s] <= d;",
+    "always_ff @(posedge cb) w2[b_q[%s]] <= d;",
+    "always_ff @(posedge cb) mem[%s].x <= {d, d};",
+    "assign n[%s] = d; always_ff @(posedge cb) s <= n[0];",
+    "assign n = w[%s]; always_ff @(posedge cb) s <= n[0];",
+    "buf (n[0], w[%s]); always_ff @(posedge cb) s <= n[0];",
+    "function logic f(); return w[%s]; endfunction always_ff @(posedge cb) s <= f();",
+    "snk z(.c(cb), .d(w[%s]));",
+    "snk z(.c(cb), .d(%s));",
+]
+
+
+@pytest.mark.parametrize("part", ["", "[0]", "[1:0]", "[b_q]", "[b_q[0]]"])
+@pytest.mark.parametrize("use", _USES)
+def test_a_name_in_an_index_and_with_a_select(tmp_path: Path, use: str, part: str) -> None:
+    """``w[top.a_q[0]]`` is ``w[a_q[0]]``, and so with the register of an instance."""
+    text = (
+        "module pr(input logic c, input logic [1:0] d, output logic [1:0] a_q);\n"
+        "always_ff @(posedge c) a_q <= d; endmodule\n"
+        "module snk(input logic c, input logic [1:0] d); logic r;\n"
+        "always_ff @(posedge c) r <= ^d; endmodule\n"
+    ) + _top(
+        "logic [1:0] a_q, b_q; logic [3:0] w, w2, n; struct packed {logic [1:0] x;} mem [4];\n"
+        "pr p(.c(ca), .d({d, d}), .a_q()); always_ff @(posedge ca) a_q <= {d, d};\n"
+        "always_ff @(posedge cb) begin w <= {4{d}}; b_q <= {d, d}; end\n" + use + "\n"
+    )
+    found = {}
+    for number, name in enumerate(("a_q", "top.a_q", "$root.top.a_q", "p.a_q", "top.p.a_q")):
+        if name[0] == "$" and part and "mem[%s].x <=" in use:
+            continue  # no target for the grammar, which gives a syntax error
+        root = tmp_path / str(number)
+        root.mkdir()
+        _graph, payload, lost = _payload(root, text.replace("%s", name + part))
+        assert not lost
+        found[name] = [net for net, _why in _rows(payload)]
+    assert found["a_q"]
+    assert all(rows == found["a_q"] for rows in found.values()), found
+
+
 _CH = "module ch(input logic c, output logic r); always_ff @(posedge c) r <= %s; endmodule\n"
 _MID = "module mid(input logic c, output logic r); ch u(.c, .r); endmodule\n"
 _AQ = "logic a_q; always_ff @(posedge ca) a_q <= d;\n"

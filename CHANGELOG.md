@@ -435,8 +435,9 @@ the major version, and schema changes ship with a migration.
   variable `p` as soon as anything in the module was called `p`: a member of a struct, an
   argument or local of a function, a loop variable, a parameter of another block. The crossing was
   hidden without a warning. Now the innermost declaration that the reference sees decides, and
-  `top.p.q` leads past those of the blocks around it. `w[top.a_q]` in `top`, an index with the
-  name of the module itself, reads `a_q`, too. **More crossings are listed.** No schema or IR
+  `top.p.q` leads past those of the blocks around it. An index that begins with the name of the
+  module itself is read, too, also of a target and with a select: `w[top.a_q]`, `w[top.a_q[0]]`,
+  `mem[$root.top.a_q[0]].x`. So are `w[p.q[0]]`, and `.d(top.p.q[i])` on a port. **More crossings are listed.** No schema or IR
   version change.
 
 - **A crossing through an interface port is listed (#572).** `b.q` of a port `bif b`, `bif.m b` or

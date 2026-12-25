@@ -4755,6 +4755,8 @@ class _Linker:
             if vhdl or static_base is not None
             else self._array_sliced_base(ref, port, unit_id, actual_text, resolved)
         )
+        if paths and not vhdl and actual_text not in paths and not (static_base or array_sliced):
+            actual_text = given  # ``top.p.q[i]``: the facts are found by the written text
         # The `ifdef branches that make the connection, any of them (#639).
         branches = [ref.attrs["branches"]] if ref.attrs.get("branches") else []
         if branches and self._last_match is not None:
