@@ -15685,3 +15685,54 @@ def test_incremental_matches_full_modport_branch(tmp_path: Path, inside: bool) -
     updated = _tables(tmp_path)
     run_build(tmp_path)
     assert updated == _tables(tmp_path)
+
+
+
+
+@pytest.mark.parametrize("back", [False, True])
+@pytest.mark.parametrize(
+    ("file", "text", "way"),
+    [
+        ("bus.sv", None, "output"),
+        ("bus.sv", "typedef logic bus_if;\n", "output"),
+        ("bus.sv", "interface bus_if; logic v, w; endinterface\n", None),
+        (
+            "c.sv",
+            "module c(output logic q, input logic i, bus_if b); assign q = 0; endmodule\n",
+            None,
+        ),
+        ("c.sv", "module c(output logic q, logic b); assign q = 0; endmodule\n", "output"),
+        ("top.sv", "module top; endmodule\n", None),
+        ("new.sv", "interface bus_if; endinterface\n", None),
+    ],
+)
+def test_incremental_matches_full_interface_port_direction(
+    tmp_path: Path, file: str, text: str | None, way: str | None, back: bool
+) -> None:
+    """The direction of ``bus_if b`` follows what ``bus_if`` is (#542)."""
+    files = {
+        "bus.sv": "interface bus_if; logic v; endinterface\n",
+        "c.sv": "module c(output logic q, bus_if b); assign q = 0; endmodule\n",
+        "top.sv": "module top; bus_if i(); logic q; c u(.q, .b(i)); endmodule\n",
+    }
+    for name, held in files.items():
+        (tmp_path / name).write_text(held)
+    run_build(tmp_path)
+    path = tmp_path / file
+    if text is None:
+        path.unlink()
+    else:
+        path.write_text(text)
+    if back:
+        _update(tmp_path)
+        if file in files:
+            path.write_text(files[file])
+        else:
+            path.unlink()
+    _update(tmp_path)
+    updated = _tables(tmp_path)
+    graph, _files, _meta = SqliteStore(default_db_path(tmp_path)).load()
+    (port,) = (d for _n, d in graph.nodes(data=True) if d["qualified_name"] == "c.b")
+    assert port["attrs"].get("direction") == (None if back else way)
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)

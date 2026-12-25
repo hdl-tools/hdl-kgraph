@@ -209,6 +209,38 @@ def named_units_edited(
     )
 
 
+def bus_ports_edited(
+    conn: sqlite3.Connection, file_irs: Iterable[FileIR], dirty_files: set[str]
+) -> bool:
+    """Whether the direction of a port ``bif b`` behind another one may change (#542): it
+    is in one of *dirty_files*, or one of them, now or when the database behind *conn* was
+    written, makes ``bif`` an interface or none."""
+    dirty = [
+        node
+        for ir in file_irs
+        for node in ir.nodes
+        if ir.path in dirty_files or node.file in dirty_files
+    ]
+    edited = {str(n.attrs["type_text"]) for n in dirty if "inherited_direction" in n.attrs}
+    others = {
+        str(json.loads(attrs)["type_text"])
+        for (attrs,) in conn.execute(
+            "SELECT attrs FROM nodes WHERE kind = ? AND attrs LIKE '%\"inherited_direction\"%'",
+            (NodeKind.PORT.value,),
+        )
+    }
+    if not edited and not others:
+        return False
+    now = {node.name for node in dirty if node.kind is NodeKind.INTERFACE}
+    clean: set[str] = set()
+    before: set[str] = set()
+    for name, unit, file in conn.execute(
+        "SELECT name, unit, file FROM nodes WHERE kind = ?", (NodeKind.INTERFACE.value,)
+    ):
+        (before if unit in dirty_files or file in dirty_files else clean).add(name)
+    return not edited.isdisjoint(now | clean) or not others.isdisjoint(now ^ before)
+
+
 def _marks(values: Collection[object]) -> str:
     return ", ".join("?" for _ in values)
 

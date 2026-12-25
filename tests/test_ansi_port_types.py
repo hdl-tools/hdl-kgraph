@@ -112,8 +112,10 @@ _FORMS: dict[str, dict[str, tuple[object, ...]]] = {
     },
     "interfaces": {
         "a": ("input", "input logic [7:0]", None),
-        "b": ("input", "bus_if.slave", None),
-        "c": ("input", "bus_if.slave", None),
+        # A port of an interface has no direction (#542). For ``f`` and ``g`` the link
+        # decides, as ``bus_if`` may be a typedef.
+        "b": (None, "bus_if.slave", None),
+        "c": (None, "bus_if.slave", None),
         "d": ("input", "input", None),
         "e": ("input", "input", None),
         "f": ("input", "bus_if", None),

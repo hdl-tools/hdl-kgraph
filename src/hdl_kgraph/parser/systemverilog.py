@@ -923,6 +923,7 @@ class _PortHeader(NamedTuple):
     type_text: str
     own_direction: bool
     own_type: bool
+    bus: bool  # of an interface port, which has no direction (#542)
 
 
 @dataclass
@@ -1541,13 +1542,18 @@ class _Walker(_WalkerBase[_Scope]):
         # `.name(expr)` port, continues at most the direction.
         bare = not direction and not type_text and self._child(node, ".") is None
         own_direction = bool(direction)
+        bus = type_node is not None and type_node.type == "interface_port_header"
         if not own_direction:
-            direction, previous_type = self._previous_port(node)
+            direction, previous_type, previous_bus = self._previous_port(node)
             if bare:
-                type_text = previous_type
+                type_text, bus = previous_type, previous_bus
         self.scope.port_headers.append(
-            _PortHeader(self._branches(node), direction, type_text, own_direction, not bare)
+            _PortHeader(self._branches(node), direction, type_text, own_direction, not bare, bus)
         )
+        direction = "" if bus else direction
+        # ``bif b`` behind an ``output``: the link knows whether ``bif`` is an interface.
+        named = _WORD_RE.fullmatch(type_text) is not None and type_text not in _BUILT_IN_TYPES
+        inherited = direction if named and not own_direction else ""
         unpacked = "".join(self._text(d) for d in self._children(node, *_UNPACKED_DIMS))
         conditional = self._origin(node).ambiguous
         declared = _PortDecl(
@@ -1574,6 +1580,7 @@ class _Walker(_WalkerBase[_Scope]):
             direction=direction or None,
             type_text=type_text or None,
             unpacked_dims=unpacked or None,
+            inherited_direction=inherited or None,
         )
         self.scope.port_decls[name] = [*skipped, declared]
         self._mark_other_type(port, self.scope.port_decls[name])
@@ -1597,27 +1604,28 @@ class _Walker(_WalkerBase[_Scope]):
         else:
             port.attrs.pop("other_type", None)
 
-    def _previous_port(self, node: TSNode) -> tuple[str, str]:
-        """The direction and type that the ANSI port at *node* continues, as
-        the compile that reads *node* has them (#488): an unconditional port
-        continues no port of a branch that compile skips, one in a skipped
-        branch no port of another branch of the chain."""
+    def _previous_port(self, node: TSNode) -> tuple[str, str, bool]:
+        """The direction and type that the ANSI port at *node* continues, and whether
+        that type is an interface, as the compile that reads *node* has them (#488): an
+        unconditional port continues no port of a branch that compile skips, one in a
+        skipped branch no port of another branch of the chain."""
         here = self._branches(node)
         headers = self.scope.port_headers
         type_text: str | None = None
+        bus = False
         for header in reversed(headers):
             same = header.branches == here
             if not same and not (header.own_type and same_compile(here, header.branches)):
                 continue
             if type_text is None:
-                type_text = header.type_text
+                type_text, bus = header.type_text, header.bus
             if same or header.own_direction:
-                return header.direction, type_text
+                return header.direction, type_text, bus
         if type_text is None and headers:
             # Such a list has no first port without the macros of its branches:
             # it is only compiled with them.
-            return headers[-1].direction, headers[-1].type_text
-        return "", type_text or ""
+            return headers[-1].direction, headers[-1].type_text, headers[-1].bus
+        return "", type_text or "", bus
 
     def _drop_node(self, node: Node) -> None:
         """Take back a declaration's node and its DECLARES edge."""

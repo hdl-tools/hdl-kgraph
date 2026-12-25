@@ -1033,6 +1033,14 @@ The same rule holds for the names of a `MODPORT`. Its `ports` have each name onc
 that only a skipped branch has gets `conditional: true`. The key is added, so `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put, and the first `update` after an upgrade is a full build anyway (#526).
 
+### Ports of an interface need no bump (#542)
+
+A PORT with an interface header (`bus_if.m b`) has no `direction`. One whose type is a single name
+(`t b`) and that takes the direction of the port before it gets `inherited_direction` as well, and the link
+drops the `direction` if `t` is an interface. The key is added, so `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put, and the first `update` after an upgrade is a full build anyway (#526). An
+`update` that touches such a port or makes `t` an interface links the design as a whole.
+
 ### Macros of a skipped branch need no bump, but one rebuild (#493)
 
 #493 makes a macro that only a skipped `` `ifdef `` branch defines open for a
