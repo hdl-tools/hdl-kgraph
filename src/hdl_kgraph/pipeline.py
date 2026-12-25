@@ -992,7 +992,7 @@ def _select_fallback(
         remaining += f"dropped with the skipped branches: {dropped}; "
     unseen = fallback.dropped_signals(pp, [ir, new], result.conditionals)
     if unseen:
-        remaining += f"crossings over what the skipped branches read are not listed: {unseen}; "
+        remaining += f"crossings over signals of the skipped branches are not listed: {unseen}; "
     note = (
         f"{found.relpath}: {fallback.NOTE}{count} error(s)"
         f"{f': {avoided}' if avoided else ''}); "

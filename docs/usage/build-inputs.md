@@ -341,8 +341,8 @@ module ended at the stub's `endmodule`). Two things now happen:
   selects instead (`ifdef RING at top.sv:9); dropped with the skipped
   branches: instance u at top.sv:10; pass the compile's defines (-D NAME or
   +define+NAME) to choose the branches ``. Three conditionals and three
-  dropped names are listed, then a count. Signals that a skipped branch reads
-  are named, too, as their crossings may be missing (#737). A dropped name is one the
+  dropped names are listed, then a count. The signals of a skipped branch are
+  named, too, as their crossings may be missing (#737). A dropped name is one the
   both-branches text showed: what the parser lost there is not listed, nor
   is a design unit that the selected branch declares too. If the resulting
   text does not parse either, it has to be better (next).
@@ -638,8 +638,8 @@ read, for clocks as for data:
 - a statement with more than 8 choices.
 
 The build then warns that the text with both branches does not parse. The warning names the signals
-and clocks that the skipped branch reads, for each conditional, but no constants: `` crossings over
-what the skipped branches read are not listed: ca (`ifdef X at top.sv:7) ``. Pass the define (`-D`)
+and clocks in the skipped branch, for each conditional, but no constants: `` crossings over signals
+of the skipped branches are not listed: ca (`ifdef X at top.sv:7) ``. Pass the define (`-D`)
 for these crossings.
 
 Without a warning, the analysis does not follow a clock that branches change through the `` `define `` of its

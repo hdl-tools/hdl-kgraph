@@ -156,7 +156,7 @@ def test_more_than_eight_choices_are_said(
     text = _TOP % f"  always_ff @(posedge cb) q <= {parts};"
     report, found = _build(tmp_path, {"t.sv": text})
     assert bool(found["cdc_suspects"]) == followed
-    said = "read are not listed: a (`ifdef M0 at t.sv:8), a (`ifdef M1"
+    said = "are not listed: a (`ifdef M0 at t.sv:8), a (`ifdef M1"
     assert any(said in warning for warning in report.preproc_warnings) != followed
 
 
@@ -300,7 +300,7 @@ def test_a_branch_that_is_not_followed_is_said(tmp_path: Path, form: str, named:
     """With the signals it names, not the port of a connection, nor constants."""
     report, _found = _build(tmp_path, {"t.sv": _TOP % _CUT[form]})
     (warning,) = [w for w in report.preproc_warnings if "both-branches" in w]
-    said = f"crossings over what the skipped branches read are not listed: {named};"
+    said = f"crossings over signals of the skipped branches are not listed: {named};"
     assert (said in warning) == bool(named)
     assert ("crossings over" in warning) == bool(named)
     assert "\n" not in warning
