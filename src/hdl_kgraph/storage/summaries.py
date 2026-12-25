@@ -709,10 +709,12 @@ def _expression_bindings(conn: sqlite3.Connection) -> list[PortExpression]:
             outward = kind == EdgeKind.DRIVES.value
             found.append((inst, formal, port, actual, name, conf, outward, expr))
     recorded = {
-        (inst, str(text or "").strip()): json.loads(facts)
-        for inst, text, facts in conn.execute(
-            "SELECT src, json_extract(attrs, '$.expr_text'), json_extract(attrs, '$.expr_facts') "
-            "FROM edges WHERE kind = ? AND json_extract(attrs, '$.expr_facts') IS NOT NULL",
+        (inst, str(text or "").strip()): {**json.loads(facts), "cut": cut}
+        for inst, text, facts, cut in conn.execute(
+            "SELECT e.src, json_extract(e.attrs, '$.expr_text'), "
+            "json_extract(e.attrs, '$.expr_facts'), json_extract(n.attrs, '$.cut') "
+            "FROM edges e JOIN nodes n ON n.id=e.src "
+            "WHERE e.kind = ? AND json_extract(e.attrs, '$.expr_facts') IS NOT NULL",
             (EdgeKind.CONNECTS.value,),
         )
     }

@@ -6181,6 +6181,12 @@ class _Walker(_WalkerBase[_Scope]):
                 sides.extend(self._children(term, "net_lvalue"))
             elif term.type in _GATE_INPUT_TERMINALS:
                 inputs.extend(self._children(term, "expression"))
+        # ``buf (o, `ifdef X a `else b `endif);``: `a` is the last one of a compile, too.
+        early: list[TSNode] = []
+        if gate in ("buf", "not") and inputs:
+            last = self._branches(inputs[-1])
+            early = [lvalue for lvalue in outs if not same_compile(self._branches(lvalue), last)]
+            outs = [lvalue for lvalue in outs if lvalue not in early]
 
         def roots(lvalue: TSNode) -> list[str]:
             found: list[TSNode] = []
@@ -6216,6 +6222,12 @@ class _Walker(_WalkerBase[_Scope]):
             self._collect_signal_idents(expr, idents)
             for ident in idents:
                 emit(EdgeKind.READS, self._hier_root(ident), ident, "rhs")
+        for lvalue in early:
+            ops.append("copy")
+            data.update(roots(lvalue))
+            index |= lvalue_index(lvalue)
+            for name in [*roots(lvalue), *sorted(lvalue_index(lvalue))]:
+                emit(EdgeKind.READS, name, lvalue, "rhs")
         called: set[str] = set()  # what the functions called in the inputs read
         for expr in inputs:
             for (name, where), sure in self._called_reads(expr):
@@ -6245,7 +6257,7 @@ class _Walker(_WalkerBase[_Scope]):
             emit(EdgeKind.READS, name, inst, "rhs")
         facts: set[tuple[str, str, tuple[str, ...], tuple[str, ...]]] = set()
         out_op = "logic"
-        if gate in ("buf", "not") and len(ops) == 1 and ops[0] in _MOVES:
+        if gate in ("buf", "not") and len(set(ops)) == 1 and ops[0] in _MOVES:
             out_op = ops[0] if gate == "buf" or ops[0] == "not" else "invert"
         for lvalue in outs:
             for name in roots(lvalue):
@@ -6272,7 +6284,9 @@ class _Walker(_WalkerBase[_Scope]):
         proc.attrs["assigns"] = [[lhs, op, list(d), list(i)] for lhs, op, d, i in sorted(facts)]
         if out_op == "copy":
             self._copies.process(proc, False, ()).copies.extend(
-                (self._text(lvalue), self._text(expr)) for lvalue in outs for expr in inputs
+                (self._text(lvalue), self._text(expr))
+                for lvalue in outs
+                for expr in [*early, *inputs]
             )
         proc.attrs["cond_reads"] = []
         picks: dict[tuple[str, str], list[TSNode]] = {}
@@ -6284,7 +6298,7 @@ class _Walker(_WalkerBase[_Scope]):
         in_idents: list[TSNode] = []
         for expr in inputs:
             self._collect_signal_idents(expr, in_idents)
-        keep = out_index | genvars | called | {n for lv in sides for n in roots(lv)}
+        keep = out_index | genvars | called | {n for lv in [*sides, *early] for n in roots(lv)}
         self._record_select_drops(proc, picks, in_idents, set(), keep)
         gate_reads = {name for kind, name in emitted if kind is EdgeKind.READS} - called
         self._record_elements(proc, inst, gate_reads, set())
@@ -6293,18 +6307,19 @@ class _Walker(_WalkerBase[_Scope]):
             self._add_part(parts["r"], self._hier_root(ident), ident, genvars)
         for name in out_index | called:
             self._add_part(parts["r"], name, None)
-        for lvalue in [*outs, *sides]:
+        for lvalue in [*outs, *sides, *early]:
             targets: list[TSNode] = []
             self._lvalue_roots(lvalue, targets)
             for at in targets:
                 name = self._root_name(at)
-                for key in ("w", "r") if lvalue in sides else ("w",):
+                for key in ("w", "r") if lvalue in sides else ("r" if lvalue in early else "w",):
                     self._add_part(parts[key], name, at, genvars)
         if known := {key: held for key, found in parts.items() if (held := _known_parts(found))}:
             proc.attrs["parts"] = known
         # Bare-name forms are the #198 / #216 facts of the equivalent assign.
         bare_outs = [self._bare_lvalue(lv) for lv in outs]
         bare_ins = [self._bare_name(expr) for expr in inputs]
+        bare_ins += [self._bare_lvalue(lvalue) for lvalue in early]
         if not all(bare_outs) or not all(bare_ins) or not bare_ins:
             return
         if gate == "buf" and len(bare_ins) == 1:
@@ -6315,7 +6330,7 @@ class _Walker(_WalkerBase[_Scope]):
             gates = [[o, terms] for o in bare_outs if o not in terms]
             if gates:
                 proc.attrs["gate_terms"] = gates
-            if gate == "not":
+            if gate == "not" and len(terms) == 1:
                 self._move_facts(proc, inst, [[o, terms[0], True] for o, _terms in gates])
 
     # -- tied selects (#236) ------------------------------------------------- #
