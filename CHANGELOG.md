@@ -43,6 +43,11 @@ the major version, and schema changes ship with a migration.
   (#414).** For `set_case_analysis 0 [get_pins sel_reg/D]`, or a clock on `div_reg/CK` or on a
   cell, the build warning named the output pin to use, but the note said only that the object
   matches no net. The JSON is unchanged.
+- **The note on a false path that the graph cannot match gives the right reason in two more cases
+  (#590).** When a module has too many instances to be analysed one by one (more than 4096), or when
+  the bits a crossing takes are not known, the warning and the note of `query cdc` listed three other
+  reasons. Each now has a text of its own, and the `sdc_undecided_false_path` entry has a `reason`
+  (`instances` or `bits`), last. The other texts are unchanged. No schema or IR version change.
 
 - **A VHDL instance that connects by position goes by the ports of its component (#696). More
   crossings are listed.** With `component ea is port (d, ck : ...)` and `u : ea port map (a, cb,

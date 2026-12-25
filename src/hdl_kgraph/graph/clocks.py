@@ -5607,6 +5607,12 @@ class SdcObjects(_SdcChains):
         find, formals = self._view.find, self._view.merged | self._view.choices
         return bool(roots) and any(find(formal) in roots for formal in formals)
 
+    def past_limit(self, roots: frozenset[str]) -> bool:
+        """Whether :meth:`merged` holds for *roots* since the module has too many
+        instances to be analysed one by one (#590)."""
+        find = self._view.find
+        return bool(roots) and any(find(formal) in roots for formal in self._view.merged)
+
     def element_exact(self, target: str, via: tuple[str, ...]) -> bool:
         """Whether a register name bound through the instance chain *via*
         with keyed elements (#350, #349) names its element's flops exactly:
@@ -8500,6 +8506,18 @@ class UnsettledPaths(set[str]):
     def __init__(self) -> None:
         super().__init__()
         self.partial: set[str] = set()
+        #: Why the graph cannot match each (#590): :data:`UNDECIDED_REASONS`, or ``""``.
+        self.reasons: dict[str, set[str]] = defaultdict(set)
+
+
+#: Why the graph cannot match a false path to a crossing, the ``reason`` of its
+#: ``sdc_undecided_false_path`` entry (#590), and how it reads. One without a reason
+#: has one of those that :func:`unmatched_lines` lists.
+UNDECIDED_REASONS = {
+    "instances": "a net stands for the nets of several instances, as their module has too many "
+    "instances to be analysed one by one",
+    "bits": "it names bits of a vector, and which bits the crossing takes is not known",
+}
 
 
 class FalsePaths:
@@ -8590,6 +8608,9 @@ class FalsePaths:
         #: Those of its keys whose pattern (``u/*``) matches a net or a pin that is
         #: not noted, too: the note then names the pins it is about (#431).
         self.mixed_pins: set[tuple[str, str, str]] = set()
+        #: The false paths with a net of several instances past the limit (#590,
+        #: :meth:`SdcObjects.past_limit`).
+        self.past_limit: set[str] = set()
         #: The crossings :meth:`waives` did not waive, by :func:`feed_key` ->
         #: the pins their paths only pass (:data:`FedPin`, #518).
         self.fed: dict[FeedKey, set[FedPin]] = defaultdict(set)
@@ -8871,6 +8892,7 @@ class FalsePaths:
         for way in ways:
             here, may = set(sure), set(maybe)
             took, unsure = list(matched), list(pending)
+            by_bits: set[str] = set()
             for tc_id, states in parted.items():
                 if way is None:
                     break
@@ -8884,6 +8906,8 @@ class FalsePaths:
                 else:
                     may.add(pattern)
                     unsure.append(tc_id)
+                    if all(every == MATCH for every, *_rest in states):
+                        by_bits.add(tc_id)
             if here and covers_both_edges(here):
                 done.update(took)
                 continue
@@ -8891,6 +8915,10 @@ class FalsePaths:
             self.open_halves.update(t for t in took if t in self.joint_halves)
             if undecided is not None and unsure and covers_both_edges(here | may):
                 undecided.update(unsure)
+                if isinstance(undecided, UnsettledPaths):
+                    for tc_id in unsure:
+                        why = "instances" if tc_id in self.past_limit else ""
+                        undecided.reasons[tc_id].add(why or ("bits" if tc_id in by_bits else ""))
         if parted:
             # Each launching flop is judged by itself, and one entry may stand for more.
             key = feed_key(ends.net, ends.launch_root, ends.capturers, ends.capture_root)
@@ -9108,6 +9136,8 @@ def _declared_safe_crossings(
                     roots = bits.take((role, pattern), tgt, query, roots)
                     if state in (PORT_KEPT, PORT_WARNED) and objects.merged(roots):
                         elements.add((role, pattern))  # #516, #583
+                        if objects.past_limit(roots):
+                            paths.past_limit.add(tc_id)
                     if state == PORT_WARNED:
                         unit = sub_top_of(top, (tc_id, pattern, tgt))
                         if unit is not None:
@@ -9147,6 +9177,8 @@ def _declared_safe_crossings(
                 found.extend((obj, False) for obj in boxed)
                 if undecided_box(objects, box) or objects.merged(roots):
                     elements.update((role, pattern) for role, *_rest in boxed)  # #416
+                    if boxed and objects.past_limit(roots):
+                        paths.past_limit.add(tc_id)
             paths.add(
                 tc_id,
                 attrs,
@@ -10572,15 +10604,19 @@ def note_undecided(index: CdcIndex, undecided: Iterable[str]) -> None:
     it would otherwise waive (:meth:`FalsePaths.waives`), so the crossing
     stays listed; and a ``sdc_partial_false_path`` entry for each that waives some
     bits of a crossing only (:class:`UnsettledPaths`, #692). Each entry's
-    ``name`` is the command's objects, with ``file`` / ``line``; the entries
+    ``name`` is the command's objects, with ``file`` / ``line``, and ``reason``, last,
+    where one of :data:`UNDECIDED_REASONS` is why at every crossing (#590); the entries
     are sorted, and take their place in :data:`UNMATCHED_SOURCES` order
     (#322): after ``sdc_half_false_path``, before ``sdc_generated_clock``, the
     other entries keeping their order.
     Called by the CDC report and again with the RDC view's; shared by both
     builders."""
     partial = undecided.partial if isinstance(undecided, UnsettledPaths) else set()
-    if index.sdc_undecided >= set(undecided) and index.sdc_partial >= partial:
+    if not undecided and index.sdc_partial >= partial:
         return
+    if isinstance(undecided, UnsettledPaths):
+        for tc_id, why in undecided.reasons.items():
+            index.sdc_undecided_why[tc_id] |= why
     index.sdc_undecided.update(undecided)
     index.sdc_partial |= partial
     rows = index.unmatched
@@ -10588,10 +10624,19 @@ def note_undecided(index: CdcIndex, undecided: Iterable[str]) -> None:
         ("sdc_undecided_false_path", index.sdc_undecided),
         ("sdc_partial_false_path", index.sdc_partial),
     ):
-        notes = sorted(index.false_path_notes[tc] for tc in found if tc in index.false_path_notes)
+        notes: dict[tuple[str, str, int], set[str]] = defaultdict(set)
+        for tc in sorted(found & index.false_path_notes.keys()):
+            known = index.sdc_undecided_why if source == "sdc_undecided_false_path" else {}
+            notes[index.false_path_notes[tc]] |= known.get(tc) or {""}
         rows = [r for r in rows if r["source"] != source] + [
-            {"source": source, "name": name, "file": file, "line": line}
-            for name, file, line in dict.fromkeys(notes)
+            {
+                "source": source,
+                "name": name,
+                "file": file,
+                "line": line,
+                **({"reason": min(why)} if len(why) == 1 and "" not in why else {}),
+            }
+            for (name, file, line), why in sorted(notes.items())
         ]
     # A stable sort by source alone: each source keeps its own order (#322).
     rows.sort(key=lambda r: UNMATCHED_SOURCES.index(r["source"]))
@@ -11891,7 +11936,7 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
     # The half false paths that stay timed (#307) and the false paths the
     # graph cannot match (#314), one line per SDC file each.
     halves: dict[str, list[int]] = defaultdict(list)
-    undecided: dict[str, list[int]] = defaultdict(list)
+    undecided: dict[tuple[str, str], list[int]] = defaultdict(list)  # by file and reason
     partial: dict[str, list[int]] = defaultdict(list)  # #692
     for row in rows:
         name = row["name"]
@@ -11900,7 +11945,8 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
             halves[str(row.get("file"))].append(int(row.get("line", 0)))
             continue
         if source == "sdc_undecided_false_path":
-            undecided[str(row.get("file"))].append(int(row.get("line", 0)))
+            why = str(row.get("reason") or "")
+            undecided[(str(row.get("file")), why)].append(int(row.get("line", 0)))
             continue
         if source == "sdc_partial_false_path":
             partial[str(row.get("file"))].append(int(row.get("line", 0)))
@@ -12108,7 +12154,14 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
             "transition or edge is still timed, so they waive no crossing (false paths on "
             "the same objects that together cover both do)"
         )
-    for file, numbers in undecided.items():
+    for (file, why), numbers in undecided.items():
+        if why in UNDECIDED_REASONS:  # #590
+            lines.append(
+                f"{file}: {len(numbers)} set_false_path command(s) the graph cannot match to a "
+                f"crossing (line {', '.join(map(str, sorted(numbers)))}): "
+                f"{UNDECIDED_REASONS[why]}, so the crossings they may waive stay listed"
+            )
+            continue
         lines.append(
             f"{file}: {len(numbers)} set_false_path command(s) the graph cannot match to a "
             f"crossing (line {', '.join(map(str, sorted(numbers)))}): a -from or -to net is one "
@@ -12450,6 +12503,8 @@ class CdcIndex:
     false_path_notes: dict[str, tuple[str, str, int]] = field(default_factory=dict)
     #: The false paths noted as undecided so far (:func:`note_undecided`).
     sdc_undecided: set[str] = field(default_factory=set)
+    #: Why, as :attr:`UnsettledPaths.reasons` has it (#590).
+    sdc_undecided_why: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
     #: Those noted as ``sdc_partial_false_path`` (#692).
     sdc_partial: set[str] = field(default_factory=set)
     #: The pins of hierarchical instances noted as only passed so far

@@ -1819,6 +1819,8 @@ def _declared_safe_crossings(
                         clocks.PORT_WARNED,
                     ) and objects.merged(obj_roots):
                         elements.add(obj)  # #516, #583
+                        if objects.past_limit(obj_roots):
+                            paths.past_limit.add(tc_id)
                     if state == clocks.PORT_WARNED:
                         unit = clocks.sub_top_of(top, (tc_id, obj[1], dst))
                         if unit is not None:
@@ -1856,6 +1858,8 @@ def _declared_safe_crossings(
                 found.extend((obj, False) for obj in boxed)
                 if clocks.undecided_box(objects, box) or objects.merged(box_roots):
                     elements.update((role, box_pattern) for role, *_rest in boxed)  # #416
+                    if boxed and objects.past_limit(box_roots):
+                        paths.past_limit.add(tc_id)
             paths.add(
                 tc_id,
                 attrs,
