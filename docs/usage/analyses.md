@@ -2153,12 +2153,19 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   row is dropped only if no register of its launching clock writes one of these bits**; a
   row that stays names a register that does. The CDC and the RDC view do the same, so a
   vector with a reset synchronizer per bit lists only the bits used on another clock.
-  - A bit is known by a constant index or range, also with a parameter that has one value
-    in all instances (the default, or the same override), by the variable of a generate loop
-    with known bounds around an instance, and by a member of a `struct` declared in place or
-    by a `typedef`. All else reads or writes the whole net: a run-time index, the variable of
+  - A bit is known by a constant index or range, also with a parameter, by the variable of a
+    generate loop with known bounds around an instance, and by a member of a `struct`
+    declared in place or by a `typedef`. All else reads or writes the whole net: a run-time index, the variable of
     a procedural loop, a member of a `union`, a sum that may wrap (`v[1'b1 + 1'b1]`), a net
     with several declarations, and a port with other dimensions than the net on it.
+  - <a id="parameter-values"></a>**A parameter with several values stands for the bits it
+    selects in all instances of its module (#753).** `rx #(.K(2)) u0` and `rx #(.K(3)) u1` read
+    `w[2]` and `w[3]` through `w[K]`: no crossing if both are written on the clock of the reader.
+    One instance with `K = 1` keeps the row, which stands for all instances. The values must
+    all be known: an override by a genvar (`#(.K(g))`) or by `defparam` makes the select read the
+    whole net, as do more than 64 combinations of values and a sum with a sized value (`w[K + 1]`
+    with `K = 2'd3`). Named overrides in `` `ifdef `` branches count with [the values of all
+    branches](build-inputs.md#ifdef-parameters) (#760), those by position as not known.
   - **A bit without a writer in the graph keeps its rows.** Something may write it in a way
     that the graph does not record: a black box. A constant
     (`assign v[1] = 1'b0;`) looks the same and keeps them, too. A value in the
@@ -2174,6 +2181,18 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     replication, `{<<{x}}`, a sign or zero extension, an unknown width, a range against the
     direction of its net, a run-time index, or a target that the same statement or block also
     writes in another way.
+  - **An `` `ifdef `` inside a statement (#664)** may give a compile other bits than the text that
+    is read. Where the statement is not read once per branch (#737), all bits count: in a copy,
+    in what a process or a port takes of a vector, and behind a range, a type or a parameter with
+    such a branch in it. This is so for an optional element (`` {a, `ifdef X b, `endif c} ``),
+    an index in a generate loop without `begin` (`` x[`ifdef X g `else 1-g `endif] ``), more than
+    8 choices in one statement, and a branch around the name or the parameters of an instance. A
+    synchronizer beside such a read is `multi_bit_n_flop`, as another bit may cross, too.
+  - **A macro with another text per branch (#664)**, as `` `define IDX 0 `` in an `` `ifdef `` and
+    `` `define IDX 1 `` in its `` `else ``, counts in the same way: behind `` x[`IDX] ``, a
+    parameter `` K = `IDX `` or `` #(.I(`IDX)) `` all bits are listed. The kind of a synchronizer
+    goes by the text that a compile without defines has. A macro that names another net per branch
+    still stands for [the one net](build-inputs.md) of that compile.
   - The verdict on a synchronizer follows the same bits. With `assign w = v;`, a flop that
     reads `w[1]` is no second stage of a synchronizer that ends in `v[0]`: the crossing is
     `no_synchronizer`, not `n_flop`. An enable `w[1]` is no `handshake` through that

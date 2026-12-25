@@ -52,7 +52,7 @@ from typing import Any, Protocol
 from hdl_kgraph.graph.const_expr import eval_const_int, may_wrap, split_array_dims
 from hdl_kgraph.graph.selects import range_bounds
 from hdl_kgraph.names import vhdl_name
-from hdl_kgraph.parser.positional import is_skipped, read_branches
+from hdl_kgraph.parser.positional import covers_every_compile, is_skipped, read_branches
 from hdl_kgraph.schema import Language, NodeKind
 
 _NAME_RE = re.compile(r"(?<![\w$'])[A-Za-z_]\w*")
@@ -132,6 +132,7 @@ class PortRead:
     expr: str
     select: bool
     arrayed: bool  # of an instance array
+    cut: bool = False  # of an instance that lost an `ifdef branch (#664)
 
 
 class Design(Protocol):
@@ -200,12 +201,26 @@ def decl_from(
     return Decl(node_id, NodeKind(kind), name, scope, file, Language(language), attrs, unit)
 
 
+def is_cut(attrs: Mapping[str, Any]) -> bool:
+    """Whether the graph lacks a part of the declaration, process or instance with *attrs*
+    that a compile without defines may read (#664). It does not for ``"macro"``."""
+    return attrs.get("cut") not in (None, "macro")
+
+
+def overrides_of(held: Iterable[Any] | None, cut: Any) -> list[Any]:
+    """The ``param_overrides`` *held* of an instance. One that lost an `ifdef branch
+    (*cut*, #664) has a value more that is not known, as that of no parameter's place."""
+    return [*(held or ()), *([[None, "", ""]] if cut else ())]
+
+
 def port_read_from(
-    inst: str, formal: str, net: str, net_name: str, expr: Any, select: Any, array: Any
+    inst: str, formal: str, net: str, net_name: str, expr: Any, select: Any, array: Any, cut: Any
 ) -> PortRead:
     """The :class:`PortRead` of one edge's columns."""
     text = str(expr or "").strip()
-    return PortRead(inst, formal, net, net_name, text, select == "static", bool(array))
+    return PortRead(
+        inst, formal, net, net_name, text, select == "static", bool(array), is_cut({"cut": cut})
+    )
 
 
 def odd_connection(
@@ -331,7 +346,8 @@ class Declarations:
         self._name_of = name_of
         self._uncertain: tuple[bool, bool] | None = None
         self._named: dict[str, list[Decl]] = {}
-        self._values: dict[tuple[str, str], frozenset[int] | None] = {}
+        #: By scope, name and whether only the compile without defines counts.
+        self._values: dict[tuple[str, str, bool], frozenset[int] | None] = {}
         self._places: dict[str, list[str]] = {}
         #: The parameters of :attr:`_values` that may have a value narrower than 32
         #: bits, from a literal with a size.
@@ -385,6 +401,8 @@ class Declarations:
         return decl.scope, dims
 
     def _dimensions(self, attrs: dict[str, Any], user: Decl, depth: int) -> list[str] | None:
+        if is_cut(attrs):
+            return None
         found = bit_dimensions(
             str(attrs.get("type_text") or ""), str(attrs.get("unpacked_dims") or "")
         )
@@ -432,14 +450,16 @@ class Declarations:
         """The ``typedef struct`` that is the type of the net *net*, by its id; ``None``
         for any other type, an array of structs included."""
         decls = [d for d in self.lookup(self._name_of(net)) if d.id == net]
-        if len(decls) != 1 or decls[0].attrs.get("other_type"):
+        if len(decls) != 1 or decls[0].attrs.get("other_type") or is_cut(decls[0].attrs):
             return None
         attrs = decls[0].attrs
         dims, named = bit_dimensions(
             str(attrs.get("type_text") or ""), str(attrs.get("unpacked_dims") or "")
         ) or ([], "")
         found = self._typedef(named, decls[0], NodeKind.STRUCT) if named and not dims else None
-        return found.id if found is not None and found.attrs.get("fields") == "struct" else None
+        if found is None or is_cut(found.attrs) or found.attrs.get("fields") != "struct":
+            return None
+        return found.id
 
     def is_package(self, scope: str) -> bool:
         """Whether a package of the design has the name *scope*."""
@@ -454,20 +474,24 @@ class Declarations:
         )
 
     # -- constants ----------------------------------------------------------- #
-    def value(self, scope: str, text: str, depth: int = 0) -> int | None:
+    def value(self, scope: str, text: str) -> int | None:
         """The value of the constant expression *text* in the unit *scope*, the
-        same in every instance of it; ``None`` when that is not known."""
-        found = self.values(scope, text, depth)
+        same in every instance of it in the compile without defines (#539); ``None``
+        when that is not known."""
+        found = self.values(scope, text, selected=True)
         return next(iter(found)) if found is not None and len(found) == 1 else None
 
-    def values(self, scope: str, text: str, depth: int = 0) -> frozenset[int] | None:
+    def values(
+        self, scope: str, text: str, depth: int = 0, selected: bool = False
+    ) -> frozenset[int] | None:
         """The values the constant expression *text* has in the instances of the
-        unit *scope*, and maybe others; ``None`` when they are not known."""
+        unit *scope*, and maybe others; ``None`` when they are not known. In any
+        compile (#760), or with *selected* in the one without defines."""
         names = sorted(set(_ITEM_RE.findall(text)))
         choices: list[frozenset[int]] = []
         total = 1
         for name in names:
-            held = self._parameter(scope, name, depth)
+            held = self._parameter(scope, name, depth, selected)
             if held is None:
                 return None
             choices.append(held)
@@ -485,15 +509,33 @@ class Declarations:
         known = frozenset(value for value in found if value is not None)
         return known if len(known) == len(found) else None
 
-    def _parameter(self, scope: str, name: str, depth: int) -> frozenset[int] | None:
-        key = (scope, name)
+    def choices(self, scope: str, name: str, texts: Iterable[str]) -> list[int]:
+        """The values of the parameter *name* of the unit *scope* where its instances
+        give it several (#753), for the selects *texts*. None of a parameter with a size
+        of its own (``2'd3``) in more than ``[K]``, where a number in its place would not
+        wrap as it does."""
+        found = self.values(scope, name)
+        if found is None or len(found) < 2:
+            return []
+        if (scope, name) in self._sized and any(
+            name in _NAME_RE.findall(text.replace(f"[{name}]", "")) for text in texts
+        ):
+            return []
+        return sorted(found)
+
+    def _parameter(
+        self, scope: str, name: str, depth: int, selected: bool
+    ) -> frozenset[int] | None:
+        key = (scope, name, selected)
         if key not in self._values:
             self._values[key] = None  # a default that reads itself has none
             if depth < _MAX_DEPTH:
-                self._values[key] = self._parameter_value(scope, name, depth)
+                self._values[key] = self._parameter_value(scope, name, depth, selected)
         return self._values[key]
 
-    def _parameter_value(self, scope: str, name: str, depth: int) -> frozenset[int] | None:
+    def _parameter_value(
+        self, scope: str, name: str, depth: int, selected: bool
+    ) -> frozenset[int] | None:
         key = (scope, name)
         here = self._held_by(scope, name)
         if not here:
@@ -501,13 +543,13 @@ class Declarations:
             if outside is None or len(outside) > 1:
                 return None
             if outside:
-                return self._default(outside[0], depth, key)
+                return self._default(outside[0], depth, key, selected)
             # A package's, when only one of the design has the name.
             decls = [d for d in self.lookup(name) if d.scope]
             packaged = [d for d in decls if d.kind is NodeKind.PARAMETER and self._in_package(d)]
             if len(packaged) != 1 or any(not d.scope for d in self.lookup(name)):
                 return None
-            return self._default(packaged[0], depth, key)
+            return self._default(packaged[0], depth, key, selected)
         if len(here) != 1 or here[0].kind not in _CONSTANTS:
             return None
         decl = here[0]
@@ -517,7 +559,7 @@ class Declarations:
             or scope[:1] == _FILE_SCOPE
             or self._in_package(decl)
         ):
-            return self._default(decl, depth, key)
+            return self._default(decl, depth, key, selected)
         if self._doubts()[0]:
             return None
         values: set[int] = set()
@@ -527,16 +569,27 @@ class Declarations:
                 entries = self._by_name(scope, entries)
             if any(e[0] is None for e in entries):
                 return None  # by a position that is not known
-            given = [str(e[1]) for e in entries if e[0] == name and self._counts(e, decl)]
-            if len(given) > 1 or (given and _NAME_RE.search(_PACKAGE_ITEM_RE.sub("", given[0]))):
+            given = [e for e in entries if e[0] == name]
+            if selected:
+                given = [e for e in given if self._counts(e, decl)]
+            held_in = [read_branches(e[2]) if len(e) > 2 else () for e in given]
+            if len(given) > 1 and (selected or held_in.count(()) > 1):
                 return None
-            if given and "'" in given[0]:
-                self._sized.add(key)
-            held = self.values("", given[0]) if given else self._default(decl, depth, key)
-            if held is None:
-                return None
-            values |= held
-        return frozenset(values) if instances else self._default(decl, depth, key)
+            for text in (str(e[1]) for e in given):
+                if _NAME_RE.search(_PACKAGE_ITEM_RE.sub("", text)):
+                    return None
+                if "'" in text:
+                    self._sized.add(key)
+                held = self.values("", text, selected=selected)
+                if held is None:
+                    return None
+                values |= held
+            if not given or not (selected or covers_every_compile(held_in)):
+                held = self._default(decl, depth, key, selected)
+                if held is None:
+                    return None
+                values |= held
+        return frozenset(values) if instances else self._default(decl, depth, key, selected)
 
     def _by_name(self, scope: str, entries: list[Any]) -> list[Any]:
         """The overrides *entries* of an instance of the unit *scope* with the names of
@@ -665,13 +718,17 @@ class Declarations:
                 found.update((d.id, d) for d in items)
         return list(found.values())
 
-    def _default(self, decl: Decl, depth: int, key: tuple[str, str]) -> frozenset[int] | None:
+    def _default(
+        self, decl: Decl, depth: int, key: tuple[str, str], selected: bool
+    ) -> frozenset[int] | None:
         """The values of the default of *decl*, the constant *key* reads."""
         default = decl.attrs.get("default")
         if default is None or decl.kind not in _CONSTANTS:
             return None
+        if is_cut(decl.attrs) or (decl.attrs.get("cut") and not selected):
+            return None
         scope = self._home(decl)
-        found = self.values(scope, str(default), depth + 1)
+        found = self.values(scope, str(default), depth + 1, selected)
         names = _ITEM_RE.findall(str(default))
         if (
             "'" in str(default)
@@ -737,7 +794,7 @@ class ElementReads(Declarations):
         #: The gated clocks with a hidden net.
         self._hidden_gates: set[str] = set()
         #: Nets a port of an instance array reads: its elements may each take
-        #: another part.
+        #: another part. As with an instance of which an `ifdef branch is not read.
         self._split: set[str] = set()
         #: net -> the ports an expression on them reads it into, and back.
         self._flows: dict[_Net, set[_Net]] = defaultdict(set)
@@ -1044,6 +1101,8 @@ class ElementReads(Declarations):
             if read.net.startswith("unresolved:"):  # a `bind` in another unit
                 nets.update(self._nets_named(read.net_name))
                 continue
+            if read.cut:  # another compile may connect or read another element
+                self._split.update(self._roots_of(read.net))
             if read.select:
                 pairs = self._pairs(read.inst, read.formal, read.net)
                 if all((self._find(net), self._find(port)) in linked for port, net in pairs):
