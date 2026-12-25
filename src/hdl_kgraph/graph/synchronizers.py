@@ -372,6 +372,9 @@ class ProcFacts:
     #: to, of plain names (``attrs["net_aliases"]``, #198, ``attrs["moves"]``, #428).
     #: None of a process that some `ifdef or generate branch leaves out.
     moves: tuple[tuple[str, str, bool], ...] = ()
+    #: ``(target, source)``: the text of each ``assign`` of the process that copies nets
+    #: or parts of them (``attrs["net_aliases"]``, ``attrs["part_copies"]``, #661).
+    copies: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -430,6 +433,10 @@ def proc_facts_from(language: str | None, attrs: Mapping[str, Any]) -> ProcFacts
         else (
             *((str(lhs), str(rhs), False) for lhs, rhs in attrs.get("net_aliases") or ()),
             *((str(lhs), str(rhs), bool(inv)) for lhs, rhs, inv in attrs.get("moves") or ()),
+        ),
+        copies=tuple(
+            (str(lhs), str(rhs))
+            for lhs, rhs in (*(attrs.get("net_aliases") or ()), *(attrs.get("part_copies") or ()))
         ),
     )
 
@@ -945,9 +952,17 @@ class _Classifier:
         )
 
     def _continue(
-        self, reg: str, owner: str, used_in_logic: bool, domain: str, k: int, hops: int
+        self,
+        reg: str,
+        owner: str,
+        used_in_logic: bool,
+        domain: str,
+        k: int,
+        hops: int,
+        behind_reg: str | None = None,
     ) -> _Verdict:
-        """The last register of a process: does a further stage follow it?"""
+        """The last register of a process: does a further stage follow it? *behind_reg*:
+        *reg* is a copy of a net that this register writes, and *owner* the copy."""
         if k >= 2:
             self._add_final(reg, owner)
         if k >= MAX_SYNC_STAGES or hops >= MAX_SYNC_STAGES:
@@ -957,6 +972,9 @@ class _Classifier:
         if asked is not None and k >= 2:
             self.asked = set()
         readers = self._readers_of(reg, owner)
+        if behind_reg is not None and self._bits is not None:
+            # What reads a copy of another bit is no reader of this one (#664).
+            readers = [r for r in readers if self._bits.takes(r, reg, behind_reg, domain)]
         stages: list[str] = []
         buffers: list[str] = []
         logic = used_in_logic
@@ -985,7 +1003,9 @@ class _Classifier:
             nxt = _weakest(
                 [
                     _with_conf(
-                        self._continue(t, buf, t in shape.logic, domain, k, hops + 1),
+                        self._continue(
+                            t, buf, t in shape.logic, domain, k, hops + 1, behind_reg or owner
+                        ),
                         min(shape.read_conf.get(reg, 1.0), shape.drive_conf.get(t, 1.0)),
                     )
                     for t in targets
@@ -1104,7 +1124,9 @@ class _Classifier:
         parts: list[dict[str, float]] = []
         for drv in drivers:
             part: dict[str, float] = {}
-            for src, comb_left, regs_left in self._before_enable(net, drv, domain, comb, regs):
+            for src, comb_left, regs_left in self._before_enable(
+                net, reader, drv, domain, comb, regs
+            ):
                 late = behind or regs_left < regs
                 self._enable_sources(
                     src, drv, domain, qualifiers, bits, by, late, part, comb_left, regs_left, seen
@@ -1117,16 +1139,21 @@ class _Classifier:
                 found[source] = max(found.get(source, 0.0), conf)
 
     def _before_enable(
-        self, net: str, drv: str, domain: str, comb: int, regs: int
+        self, net: str, reader: str, drv: str, domain: str, comb: int, regs: int
     ) -> list[tuple[str, int, int]]:
-        """The nets that *drv* makes the enable *net* of, each with the
+        """The nets that *drv* makes the enable *net* of *reader* of, each with the
         combinational processes and registers that may still come before it."""
         if drv in self._ix.ambiguous:
             return []
         clocked = self._ix.proc_domain.get(drv)
         if clocked is None:
             reads = self._ix.reads.get(drv, []) if comb >= 1 else []
-            return [(root, comb - 1, regs) for root, _conf, _sig in reads]
+            only = None if self._bits is None else self._bits.copied_from(drv, net, reader)
+            return [
+                (root, comb - 1, regs)
+                for root, _conf, _sig in reads
+                if only is None or root in only
+            ]
         if clocked[0] != domain or regs < 1:
             return []
         # A register of the capture domain loaded straight from the
@@ -1147,11 +1174,15 @@ class _Classifier:
 
     def _drives_all(self, by: set[tuple[str, str]], net: str, reader: str) -> bool:
         """Whether the synchronizers *by* drive each bit of *net* that *reader* may
-        read (#685), as far as the bits are looked at."""
+        read (#685), also through a copy (#664), as far as the bits are looked at."""
         if self._bits is None:
             return True
         found = self._bits.sources(net, reader)
-        return bool(found) and all((net, driver) in by for driver in found)
+        return (
+            bool(found)
+            and all((net, driver) in by for driver in found)
+            and all((b.net, b.writer) in by for b in self._bits.launched(reader, net))
+        )
 
     # -- async FIFO memory (#218) ------------------------------------------- #
     def async_fifo(

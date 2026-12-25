@@ -111,29 +111,31 @@ def test_output_ports(tmp_path: Path, fixtures_dir: Path, waived: str, reads: li
 
 
 @pytest.mark.parametrize(
-    ("body", "listed"),
+    ("body", "waived"),
     [
         # Behind logic, through another vector, in slices.
-        ("assign w[0] = ~a0; assign w[1] = a1 & e;", False),
+        ("assign w[0] = ~a0; assign w[1] = a1 & e;", None),
         ("logic [1:0] v; assign v[1] = a0; assign v[0] = a1; assign w[0] = v[1]; "
-         "assign w[1] = v[0];", False),
+         "assign w[1] = v[0];", None),
         ("logic [3:0] v; assign v[1:0] = {2{a0}}; assign v[3:2] = {2{a1}}; "
-         "assign w[0] = v[1]; assign w[1] = v[2];", False),
+         "assign w[0] = v[1]; assign w[1] = v[2];", None),
+        ("assign w = {a1, a0};", None),
         # The other flop does reach the bit, or the graph cannot tell.
-        ("assign w[0] = a0; assign w[1] = a1 ^ a0;", True),
-        ("assign w = {a1, a0};", True),
-        ("always_comb for (int i = 0; i < 2; i++) w[i] = i ? a1 : a0;", True),
+        ("assign w[0] = a0; assign w[1] = a1 ^ a0;", 1),
+        ("assign w = {a0, a1};", 0),
+        ("assign w = {a1, a0} + 1;", 1),
+        ("always_comb for (int i = 0; i < 2; i++) w[i] = i ? a1 : a0;", 1),
     ],
-    ids=["logic", "vector", "slices", "both", "whole", "loop"],
+    ids=["logic", "vector", "slices", "whole", "both", "mirrored", "operator", "loop"],
 )  # fmt: skip
-def test_other_ways_to_the_bit(tmp_path: Path, body: str, listed: bool) -> None:
+def test_other_ways_to_the_bit(tmp_path: Path, body: str, waived: int | None) -> None:
     text = (
         f"{_HEAD}  logic a0, a1; logic [1:0] w;\n  always_ff @(posedge cb) a0 <= d;\n"
         f"  always_ff @(posedge cb) a1 <= e;\n  {body}\n  always_ff @(posedge ca) z[0] <= w[1];\n"
         "endmodule\n"
     )
     payload = _payload(tmp_path, text, _FP.format("a1_reg"))
-    assert _rows(payload, text) == ([("w[1]", "a0", 1)] if listed else [])
+    assert _rows(payload, text) == ([("w[1]", "a0", waived)] if waived is not None else [])
 
 
 def test_a_sub_module_port_that_waives_the_rest(tmp_path: Path) -> None:

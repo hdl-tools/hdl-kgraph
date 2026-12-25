@@ -265,3 +265,225 @@ module w_gate (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p,
   xor (x[1], v[1], v[0]);
   always_ff @(posedge cb) q <= x[0];
 endmodule
+
+// #664: the bit that is read is a copy of the one of `ca`.
+package w_pk;
+  typedef struct packed { logic b, a; } pair;
+  typedef union packed { logic b; logic a; } either;
+endpackage
+
+module w_struct_in (input logic ck, input w_pk::pair x, output logic q);
+  always_ff @(posedge ck) q <= x.a;
+endmodule
+
+module w_union_in (input logic ck, input w_pk::either x, output logic q);
+  always_ff @(posedge ck) q <= x.a;
+endmodule
+
+module w_struct_out (input logic ca, cb, d, e, output w_pk::pair x);
+  always_ff @(posedge ca) x.a <= d;
+  always_ff @(posedge cb) x.b <= e;
+endmodule
+
+module w_cut #(parameter W = 1) (input logic ck, input logic [W-1:0] a, input logic b, output logic q);
+  logic [2:0] x;
+  assign x = {a, b};
+  always_ff @(posedge ck) q <= x[1];
+endmodule
+
+module w_concat (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic a_q, b_q;
+  always_ff @(posedge ca) a_q <= d;
+  always_ff @(posedge cb) b_q <= e;
+  logic [1:0] x;
+  assign x = {a_q, b_q};
+  always_ff @(posedge cb) p <= x[1];
+endmodule
+
+module w_nested_concat (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic a_q, b_q;
+  always_ff @(posedge ca) a_q <= d;
+  always_ff @(posedge cb) b_q <= e;
+  logic [4:2] x;
+  assign x = {~b_q, {1'b0, ~{a_q}}};
+  always_ff @(posedge cb) p <= x[2];
+endmodule
+
+module w_concat_target (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic [1:0] v;
+  always_ff @(posedge ca) v[1] <= d;
+  always_ff @(posedge cb) v[0] <= e;
+  logic x, y;
+  assign {y, x} = v;
+  always_ff @(posedge cb) p <= y;
+endmodule
+
+module w_copy (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic [1:0] v;
+  always_ff @(posedge ca) v[1] <= d;
+  always_ff @(posedge cb) v[0] <= e;
+  logic [0:1] x;
+  logic [7:6] y;
+  assign x = v;
+  assign y = x;
+  always_ff @(posedge cb) p <= y[7];
+endmodule
+
+module w_inverted_copy (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic [1:0] v;
+  always_ff @(posedge ca) v[1] <= d;
+  always_ff @(posedge cb) v[0] <= e;
+  logic [1:0] x, y;
+  assign x = ~v;
+  always_comb y = ~x;
+  always_ff @(posedge cb) p <= y[1];
+endmodule
+
+module w_part_copy (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic [1:0] v;
+  always_ff @(posedge ca) v[1] <= d;
+  always_ff @(posedge cb) v[0] <= e;
+  logic [0:3] x;
+  logic [7:4] y;
+  assign x[1:2] = v;
+  assign y[7:6] = x[1:2];
+  always_ff @(posedge cb) p <= y[7];
+endmodule
+
+module w_loop_copy (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic [1:0] v;
+  always_ff @(posedge ca) v[1] <= d;
+  always_ff @(posedge cb) v[0] <= e;
+  logic [1:0] x;
+  for (genvar g = 0; g < 2; g++) begin : gg
+    assign x[g] = v[1-g];
+  end
+  always_ff @(posedge cb) p <= x[0];
+endmodule
+
+module w_two_dimensions (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic [1:0] v;
+  always_ff @(posedge ca) v[1] <= d;
+  always_ff @(posedge cb) v[0] <= e;
+  logic [1:0][1:0] x;
+  logic [3:0] y;
+  assign x = {v, 1'b0, v[0]};
+  assign y = x;
+  always_ff @(posedge cb) p <= y[3];
+endmodule
+
+module w_struct_input (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  w_pk::pair s;
+  always_ff @(posedge ca) s.a <= d;
+  always_ff @(posedge cb) s.b <= e;
+  w_struct_in u (.ck(cb), .x(s), .q(p));
+endmodule
+
+module w_struct_output (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  w_pk::pair s;
+  w_struct_out u (.ca(ca), .cb(cb), .d(d), .e(e), .x(s));
+  always_ff @(posedge cb) p <= s.a;
+endmodule
+
+module w_union_input (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  w_pk::either s;
+  always_ff @(posedge ca) s.b <= d;
+  always_ff @(posedge cb) s.a <= e;
+  w_union_in u (.ck(cb), .x(s), .q(p));
+endmodule
+
+// #664: no copy bit by bit, although it may look like one.
+module w_copy_sign_extended (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic signed [1:0] v;
+  logic signed [3:0] x;
+  always_ff @(posedge ca) v[1] <= d;
+  always_ff @(posedge cb) v[0] <= e;
+  assign x = v;
+  always_ff @(posedge cb) p <= x[3];
+endmodule
+
+module w_copy_of_two_widths (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic a_q, b_q;
+  always_ff @(posedge ca) a_q <= d;
+  always_ff @(posedge cb) b_q <= e;
+  logic [1:0] x;
+  assign x[1] = a_q;
+  assign x[0] = a_q;
+  w_cut #(1) u0 (.ck(cb), .a(x[0]), .b(b_q), .q(p));
+  w_cut #(2) u1 (.ck(cb), .a(x), .b(b_q), .q(q));
+endmodule
+
+module w_replicated (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic a_q, b_q;
+  always_ff @(posedge ca) a_q <= d;
+  always_ff @(posedge cb) b_q <= e;
+  logic [3:0] x;
+  assign x = {2{a_q, b_q}};
+  always_ff @(posedge cb) p <= x[3];
+endmodule
+
+module w_streamed (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic [1:0] v;
+  always_ff @(posedge ca) v[1] <= d;
+  always_ff @(posedge cb) v[0] <= e;
+  logic [1:0] x;
+  assign x = {<<{v}};
+  always_ff @(posedge cb) p <= x[0];
+endmodule
+
+module w_logical_not (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic [1:0] v;
+  always_ff @(posedge ca) v[1] <= d;
+  always_ff @(posedge cb) v[0] <= e;
+  logic [1:0] x;
+  assign x = !v;
+  always_ff @(posedge cb) p <= x[0];
+endmodule
+
+module w_logical_not_comb (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic [1:0] v;
+  always_ff @(posedge ca) v[1] <= d;
+  always_ff @(posedge cb) v[0] <= e;
+  logic [1:0] x;
+  always_comb x = !v;
+  always_ff @(posedge cb) p <= x[0];
+endmodule
+
+module w_operator (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic [1:0] v;
+  always_ff @(posedge ca) v[1] <= d;
+  always_ff @(posedge cb) v[0] <= e;
+  logic [1:0] x;
+  assign x = {v[0], v[0] ^ v[1]};
+  always_ff @(posedge cb) p <= x[0];
+endmodule
+
+module w_two_drivers (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic [1:0] v;
+  always_ff @(posedge ca) v[1] <= d;
+  always_ff @(posedge cb) v[0] <= e;
+  wire [1:0] x;
+  assign x = v, x[0] = v[1] & d;
+  always_ff @(posedge cb) p <= x[0];
+endmodule
+
+module w_two_copies (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic [1:0] v;
+  always_ff @(posedge ca) v[1] <= d;
+  always_ff @(posedge cb) v[0] <= e;
+  wire [1:0] x;
+  assign x = v, x[0] = v[1];
+  always_ff @(posedge cb) p <= x[0];
+endmodule
+
+module w_overwritten (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic [1:0] v;
+  always_ff @(posedge ca) v[1] <= d;
+  always_ff @(posedge cb) v[0] <= e;
+  logic [1:0] x;
+  always_comb begin
+    x = v;
+    if (d) x[0] = v[1];
+  end
+  always_ff @(posedge cb) p <= x[0];
+endmodule

@@ -11,6 +11,18 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **A crossing follows a copied vector bit by bit (#664). Fewer false alarms, and unsafe
+  crossings that passed as synchronized are listed as such.** Behind `assign
+  v = {b, a};`, `assign w = v;`, `assign {y, x} = v;`, `assign v[1:0] = ~x[1:0];`, or the
+  same in a generate loop, each bit took the clocks of the whole source. Now `v[0]` is `a` only, in
+  the crossings, the resets and the waivers of an SDC file (`waived_launchers`). It needs a
+  plain copy, `~` or a concatenation, with the same, known width on both sides; all else
+  keeps every source. A flop or an enable that reads another bit of the copy than the
+  synchronized one no longer makes the crossing `n_flop` or `handshake`. The members of a `typedef struct` behind a port are told apart as well.
+  `byte`, `shortint` and `longint` have their own widths; they counted as 32 bits. Not
+  yet: concatenations on a port, VHDL and `always_comb v = {b, a};`. See
+  [analyses](docs/usage/analyses.md#vector-bits). No schema or IR version change.
+
 - **A type parameter has its position among the parameters (#586). Fewer false alarms.** With
   `#(parameter type T = logic, parameter int K = 0)`, `el #(logic, 3)` set `K` to `logic` and `3` to
   nothing. `T` is a PARAMETER node now, with `is_type`, and `K` is 3. The same goes for parameters

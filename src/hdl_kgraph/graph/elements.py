@@ -69,8 +69,14 @@ _MODIFIERS = frozenset(
     | {"wire", "tri", "wand", "wor", "uwire", "tri0", "tri1", "trireg", "triand", "trior"}
 )
 _ONE_BIT = frozenset({"logic", "reg", "bit"})
-#: Integer types: a vector without a written range.
-_VECTORS = frozenset({"byte", "shortint", "int", "longint", "integer"})
+#: Integer types: a vector without a written range, and that range.
+_VECTORS = {
+    "byte": "7:0",
+    "shortint": "15:0",
+    "int": "31:0",
+    "integer": "31:0",
+    "longint": "63:0",
+}
 #: Kinds that may give a type name another meaning than a TYPEDEF's.
 _OTHER_TYPES = frozenset(
     {NodeKind.ENUM, NodeKind.STRUCT, NodeKind.CLASS, NodeKind.INTERFACE, NodeKind.PARAMETER}
@@ -305,7 +311,7 @@ def bit_dimensions(type_text: str, unpacked: str) -> tuple[list[str], str] | Non
     if len(words) > 1:
         return None
     if words[0] in _VECTORS:
-        return [*dims, "31:0"], ""
+        return [*dims, _VECTORS[words[0]]], ""
     return dims, words[0]
 
 
@@ -395,21 +401,23 @@ class Declarations:
         below = self._dimensions(inner.attrs, inner, depth + 1)
         return None if below is None else dims + below
 
-    def _typedef(self, named: str, user: Decl) -> Decl | None:
-        """The one typedef the type *named* of *user* can be: no other type,
-        class or type parameter of the design has the name, and it is declared
-        in the same unit or file, or in a package."""
+    def _typedef(self, named: str, user: Decl, kind: NodeKind = NodeKind.TYPEDEF) -> Decl | None:
+        """The one typedef (or type of another *kind*) the type *named* of *user* can
+        be: no other type, class or type parameter of the design has the name, and it is
+        declared in the same unit or file, or in a package."""
         package, _sep, name = named.rpartition("::")
         if not re.fullmatch(r"\w+", name) or not re.fullmatch(r"\w*", package):
             return None
-        decls = [d for d in self.lookup(name) if d.kind is NodeKind.TYPEDEF]
+        decls = [d for d in self.lookup(name) if d.kind is kind]
         others = (d for d in self.lookup(name) if not d.attrs.get("is_type"))  # see below
-        if len(decls) != 1 or any(d.kind in _OTHER_TYPES for d in others):
+        if len(decls) != 1 or any(
+            d.kind in (*_OTHER_TYPES, NodeKind.TYPEDEF) and d.kind is not kind for d in others
+        ):
             return None
         decl = decls[0]
         unit, _dot, last = user.scope.rpartition(".")
         units = [d for d in self._in_scope(last, unit) if d.kind in _UNITS]
-        if not decl.attrs.get("type_text") or (
+        if (kind is NodeKind.TYPEDEF and not decl.attrs.get("type_text")) or (
             user.scope
             and (len(units) != 1 or name in (units[0].attrs.get("type_parameters") or ()))
         ):
@@ -419,6 +427,19 @@ class Declarations:
         if decl.scope == user.scope or (not decl.scope and decl.file == user.file):
             return decl
         return decl if self._in_package(decl) else None
+
+    def struct(self, net: str) -> str | None:
+        """The ``typedef struct`` that is the type of the net *net*, by its id; ``None``
+        for any other type, an array of structs included."""
+        decls = [d for d in self.lookup(self._name_of(net)) if d.id == net]
+        if len(decls) != 1 or decls[0].attrs.get("other_type"):
+            return None
+        attrs = decls[0].attrs
+        dims, named = bit_dimensions(
+            str(attrs.get("type_text") or ""), str(attrs.get("unpacked_dims") or "")
+        ) or ([], "")
+        found = self._typedef(named, decls[0], NodeKind.STRUCT) if named and not dims else None
+        return found.id if found is not None and found.attrs.get("fields") == "struct" else None
 
     def is_package(self, scope: str) -> bool:
         """Whether a package of the design has the name *scope*."""
