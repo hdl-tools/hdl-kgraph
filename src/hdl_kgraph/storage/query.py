@@ -446,9 +446,13 @@ class GraphQuery:
                 dict(json.loads(held)) if held is not None else summaries.clock_summary_sql(conn)
             )
             unread = summaries.unread_statements(conn)
+            by_macro = summaries.macro_clocks(conn)
         if unread:
             payload["unread_statement_count"] = len(unread)
             payload["unread_statements"] = unread[: summaries.MAX_UNREAD_STATEMENTS]
+        if by_macro:
+            payload["macro_clock_count"] = len(by_macro)
+            payload["macro_clocks"] = by_macro[: summaries.MAX_MACRO_CLOCKS]
         return payload
 
     def uvm_topology(self) -> dict[str, Any]:

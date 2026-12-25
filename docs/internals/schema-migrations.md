@@ -2183,3 +2183,12 @@ with it. The `expr_facts` of a connection to nets side by side hold `data`, `par
 (`{b,a[1]}`), without an `op`. An instance of an entity with generics by position has their names in
 `param_overrides`. No table, column, metadata key or IR encoding changes. `update` rebuilds a
 database another version of the tool wrote (#526); until then these crossings are missing.
+
+### The clocks that a macro picks need no bump
+
+A PROCESS or an INSTANCE that takes another net in a compile with another text of a macro has the
+attr `macro_clocks`, a list of `[what, macro, line, here, other, compiles]`: *what* is empty for the
+event of a process, the net that an assignment drives, or `[port name, position]` of a connection.
+`query` keeps those that lead to a clock pin. No table, column, metadata key or IR encoding changes,
+and no summary: `clock_domains` adds the keys `macro_clocks` and `macro_clock_count` when it is read.
+`update` rebuilds a database another version of the tool wrote (#526).

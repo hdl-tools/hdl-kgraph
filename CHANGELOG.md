@@ -9,6 +9,16 @@ the major version, and schema changes ship with a migration.
 
 ## [Unreleased]
 
+### Added
+
+- **A warning where a macro picks a clock and another build has another text of it.** With
+  `` `define CAP clk_b `` and `` `define CAP clk_a `` under `` `ifdef FPGA ``, ``@(posedge `CAP)`` is
+  read as `clk_b` (#511), and a crossing that only the FPGA build has was missing without a word.
+  `build`, `update`, `query cdc`, `query rdc` and `query clock-domains` now name the place, both
+  clocks and the build (`` `CAP: clk_b here, clk_a with FPGA ``); so does the `clock_domains`
+  payload, in `macro_clocks`. The clocks and crossings stay as they are. No schema or IR version
+  change; needs a rebuild, which `update` does.
+
 ### Changed
 
 - **A VHDL port map that connects a port by its elements or through a conversion is followed

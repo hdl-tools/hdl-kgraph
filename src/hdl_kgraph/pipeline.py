@@ -119,7 +119,7 @@ from hdl_kgraph.incremental import (
     package_nets_edited,
     shared_ref_srcs,
 )
-from hdl_kgraph.parser import cut_statements, fallback, reparse
+from hdl_kgraph.parser import clock_macros, cut_statements, fallback, reparse
 from hdl_kgraph.parser.base import FileIR
 from hdl_kgraph.parser.c import CParser, CppParser
 from hdl_kgraph.parser.filelist import (
@@ -162,7 +162,7 @@ from hdl_kgraph.parser.tcl import (
 )
 from hdl_kgraph.parser.vhdl import DEFAULT_LIBRARY, VhdlParser
 from hdl_kgraph.schema import Edge, EdgeKind, Language, Node, NodeKind
-from hdl_kgraph.storage import ir_codec
+from hdl_kgraph.storage import ir_codec, summaries
 from hdl_kgraph.storage.sqlite_store import (
     NOT_WAL_REASON,
     UPDATE_PENDING_META,
@@ -794,6 +794,15 @@ def unclear_clock_warnings(store: SqliteStore) -> list[str]:
     ]
 
 
+def macro_clock_warnings(store: SqliteStore) -> list[str]:
+    """The build warning for the clocks that a macro picks, if another build has another
+    text of it."""
+    with store._connect() as conn:
+        found = summaries.macro_clocks(conn)
+    text = clock_macros.describe(found[: summaries.MAX_MACRO_CLOCKS], len(found))
+    return [text] if text else []
+
+
 def run_build(
     root: Path,
     db_path: Path | None = None,
@@ -951,6 +960,7 @@ def _select_fallback(
     def expand(conditionals: Sequence[Conditional] | None) -> PreprocessedFile:
         reader = preprocessor.selecting(macros.copy(), conditionals)
         reader.varied = pp.varied  # what a branch dropped here defines counts, too (#664)
+        reader.others = pp.others
         return reader.preprocess(found.path)
 
     def parse(text: PreprocessedFile) -> FileIR:
@@ -2410,6 +2420,7 @@ def _execute(
     report.warnings.extend(unmatched_warnings(store))
     report.warnings.extend(header_copy_warnings(store))
     report.warnings.extend(unclear_clock_warnings(store))
+    report.warnings.extend(macro_clock_warnings(store))
     if incremental:
         store.delete_meta(UPDATE_PENDING_META)
     report.persist_s = time.perf_counter() - _t_persist
@@ -2818,6 +2829,7 @@ def _update(
             *unmatched_warnings(store),
             *header_copy_warnings(store),
             *unclear_clock_warnings(store),
+            *macro_clock_warnings(store),
         ]
         report.elapsed_s = time.perf_counter() - started
         return report
