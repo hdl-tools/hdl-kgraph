@@ -74,6 +74,8 @@ from hdl_kgraph.graph.port_expressions import (
     is_expression,
     port_expressions,
 )
+from hdl_kgraph.graph.shapes import Shapes
+from hdl_kgraph.graph.tie_bits import tie_bits
 from hdl_kgraph.graph.tie_copies import shape_derived
 from hdl_kgraph.names import vhdl_name
 from hdl_kgraph.schema import CONFIDENCE_RESOLVED, Edge, EdgeKind, Language, NodeKind
@@ -2620,7 +2622,12 @@ def _cdc_suspects(
     ]
     # The modules with a tied net on some instances only (#657).
     named: dict[str, set[ties.Naming]] = {}
-    clocks.case_analysis_ties(case_refs, lambda: _SqlHierarchy(conn), names.name, tops, named=named)
+    bit_facts = views.bit_facts
+    shapes = functools.cache(lambda: Shapes(bit_facts.design, bit_facts.names))
+    case_values = {ref[0]: ref[4] for ref in case_refs}
+    first = clocks.case_analysis_ties(
+        case_refs, lambda: _SqlHierarchy(conn), names.name, tops, named=named
+    )
     scope = ties.tie_scope(
         named,
         bindings,
@@ -2628,11 +2635,17 @@ def _cdc_suspects(
         lambda: _SqlHierarchy(conn, inactive),
         names.name,
         lambda: views.directions,
+        tie_bits(first, named, case_values, shapes),
     )
     if ties.apart(scope.modules, view):
         view = views.clock_view(inactive, taken, scope.modules)
 
     reach: list[BitReach] = []
+
+    def reach_of(index: clocks.CdcIndex, view: clocks.AliasView) -> BitReach:
+        if not reach:
+            reach.append(BitReach(bit_facts, index, view, facts))
+        return reach[0].again(index, view)
 
     def analyse(view: clocks.AliasView) -> shared_cells.Analysis:
         half_ids: set[str] = set()
@@ -2645,6 +2658,7 @@ def _cdc_suspects(
             view, lambda: _SqlHierarchy(conn, inactive), names.name, black_box
         )
         namings: dict[str, set[ties.Naming]] = {}
+        unread: set[tuple[str, str]] = set()
         tied = clocks.case_analysis_ties(
             case_refs,
             lambda: _SqlHierarchy(conn),
@@ -2661,18 +2675,21 @@ def _cdc_suspects(
             reads,
             drives,
             resets_whole,
-            ties.Ties(tied, (n for n, by in namings.items() if scope.pin(n, by)), scope),
+            ties.Ties(
+                tied,
+                (n for n, by in namings.items() if scope.pin(n, by)),
+                scope,
+                tie_bits(tied, namings, case_values, shapes, unread),
+                reach_of,
+                unread,
+            ),
             facts,
             defer=True,
         )
         facts.seed(index, raw)
-        if reach:
-            bits = reach[0].again(index, view)
-        else:
-            bits = BitReach(views.bit_facts, index, view, facts)
-        reach[:] = [bits]
+        bits = reach_of(index, view)
         raw = synchronizers.refine_crossings(index, raw, facts, clocks.base_id, bits)
-        unheld = ties.not_held(namings, index.static_nets, matched)
+        unheld = ties.not_held(namings, index, matched)
         return shared_cells.Analysis(
             raw, index, safe, objects, half_ids, matched, case_ambiguous, bits, unheld
         )

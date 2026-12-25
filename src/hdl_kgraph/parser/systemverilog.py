@@ -136,7 +136,7 @@ from tree_sitter import Parser as TSParser
 from tree_sitter import Tree as TSTree
 
 from hdl_kgraph.graph import protocols
-from hdl_kgraph.graph.selects import is_part_copy, without_comments
+from hdl_kgraph.graph.selects import SOME_BIT, is_part_copy, without_comments
 from hdl_kgraph.ids import decl_node_id, file_node_id, unique_node_id
 from hdl_kgraph.parser.base import (
     RESET_NAME_RE,
@@ -4710,41 +4710,50 @@ class _Walker(_WalkerBase[_Scope]):
         longer reads when the net *select* is tied to *value*
         (``"0"``/``"1"``) — those read only in the operands, branches and case
         items that value does not pick (*picks*, :meth:`_pick_points`).
+        The value :data:`~hdl_kgraph.graph.selects.SOME_BIT` is for a select of
+        several bits, of which one is 1 (#693): there only where that does not pick
+        what a one-bit select tied to 1 does (``s == 1'b1``, ``~s``, a ``case``).
         *idents* are the process's read sites (*skip_ids* the driven ones among
         them); *keep* names are never dropped (locals, a callee's own reads)."""
         if not picks:
             return []
         read = [n for n in idents if n.id not in skip_ids]
         every = {self._hier_root(n) for n in read}
-        out: list[list[Any]] = []
-        for (sel, value), nodes in sorted(picks.items()):
+        found: dict[tuple[str, str], list[str]] = {}
+        for (sel, value), nodes in picks.items():
             spans = [(n.start_byte, n.end_byte) for n in nodes]
             kept = {
                 self._hier_root(n)
                 for n in read
                 if not any(lo <= n.start_byte and n.end_byte <= hi for lo, hi in spans)
             }
-            drops = every - kept - keep - {sel, ""}
-            if drops:
-                out.append([sel, value, sorted(drops)])
-        return out
+            found[sel, value] = sorted(every - kept - keep - {sel, ""})
+        out: list[list[Any]] = []
+        for (sel, value), drops in found.items():
+            if drops and value != SOME_BIT:
+                out.append([sel, value, drops])
+                if value == "1" and (some := found.get((sel, SOME_BIT), [])) != drops:
+                    out.append([sel, SOME_BIT, some])
+        return sorted(out)
 
     def _bit_literal(self, node: TSNode) -> str | None:
         node = self._strip_parens(node)
         return _BIT_LITERALS.get(re.sub(r"\s+", "", self._text(node)).lower())
 
-    def _select_test(self, node: TSNode, tilde: bool = True) -> tuple[str, str] | None:
-        """``(name, value)`` when *node* is true exactly when the net *name*
+    def _select_test(self, node: TSNode, tilde: bool = True) -> tuple[str, str, bool] | None:
+        """``(name, value, any width)`` when *node* is true exactly when the net *name*
         equals *value* (#236): ``s``, ``!s``, ``~s`` (when *tilde*: a
         self-determined context), ``s == 1'b0``, ``s != 1``, parentheses
-        transparent. A select is taken as one bit wide."""
+        transparent. That is for a select of one bit; one of *any width* has the
+        value 1 here as soon as one of its bits is 1 (#693), but not in ``~s`` or
+        ``s == 1'b1``. All bits 0 is the value 0 in each of them."""
         if node.type == "cond_predicate":
             inner = [c for c in node.children if c.type != "comment"]
             return self._select_test(inner[0], tilde) if len(inner) == 1 else None
         node = self._strip_parens(node)
         name = self._bare_name(node)
         if name:
-            return name, "1"
+            return name, "1", True
         if node.type != "expression":
             return None
         kids = [c for c in node.children if c.type != "comment"]
@@ -4752,13 +4761,15 @@ class _Walker(_WalkerBase[_Scope]):
             op = self._text(kids[0]).strip()
             if op == "!" or (op == "~" and tilde):
                 found = self._select_test(kids[1], op == "!" or tilde)
-                return None if found is None else (found[0], _flip_bit(found[1]))
+                if found is None:
+                    return None
+                return found[0], _flip_bit(found[1]), found[2] and op == "!"
             return None
         if len(kids) == 3 and (op := self._text(kids[1]).strip()) in _EQ_OPS:
             for named, lit in ((kids[0], kids[2]), (kids[2], kids[0])):
                 name, value = self._bare_name(named), self._bit_literal(lit)
                 if name and value is not None:
-                    return name, _flip_bit(value) if _EQ_OPS[op] else value
+                    return name, _flip_bit(value) if _EQ_OPS[op] else value, value == "0"
         return None
 
     def _pick_points(self, region: TSNode, out: dict[tuple[str, str], list[TSNode]]) -> None:
@@ -4778,9 +4789,8 @@ class _Walker(_WalkerBase[_Scope]):
                 if len(kids) == 5 and kids[1].type == "?" and kids[3].type == ":":
                     test = self._select_test(kids[0])
                     if test is not None:
-                        sel, when = test
-                        out.setdefault((sel, when), []).append(kids[4])
-                        out.setdefault((sel, _flip_bit(when)), []).append(kids[2])
+                        self._pick(out, test, [kids[4]])
+                        self._pick(out, test, [kids[2]], flip=True)
             elif node.type == "conditional_statement":
                 self._pick_if(node, out)
             elif node.type == "case_statement":
@@ -4798,6 +4808,21 @@ class _Walker(_WalkerBase[_Scope]):
                     if len(pk) == 3 and self._text(pk[1]).strip() == op:
                         continue  # folded with the chain it belongs to
                 self._pick_operands(self._chain(node, op), op in _OR_OPS, op != "&", out)
+
+    @staticmethod
+    def _pick(
+        out: dict[tuple[str, str], list[TSNode]],
+        test: tuple[str, str, bool],
+        nodes: list[TSNode],
+        flip: bool = False,
+    ) -> None:
+        """Add the *nodes* that *test* does not pick when it is true (false, with
+        *flip*)."""
+        sel, when, any_width = test
+        value = _flip_bit(when) if flip else when
+        out.setdefault((sel, value), []).extend(nodes)
+        if value == "1" and any_width:
+            out.setdefault((sel, SOME_BIT), []).extend(nodes)
 
     def _chain(self, node: TSNode, op: str) -> list[TSNode]:
         """The operands of the maximal *op* chain rooted at *node*."""
@@ -4819,9 +4844,8 @@ class _Walker(_WalkerBase[_Scope]):
             test = self._select_test(operand, tilde)
             if test is None:
                 continue
-            sel, when = test
-            value = when if is_or else _flip_bit(when)
-            out.setdefault((sel, value), []).extend(o for j, o in enumerate(operands) if j != k)
+            others = [o for j, o in enumerate(operands) if j != k]
+            self._pick(out, test, others, flip=not is_or)
 
     def _pick_if(self, node: TSNode, out: dict[tuple[str, str], list[TSNode]]) -> None:
         arms: list[tuple[TSNode | None, TSNode]] = []
@@ -4834,12 +4858,14 @@ class _Walker(_WalkerBase[_Scope]):
                 cond = None
         tests = [None if c is None else self._select_test(c) for c, _s in arms]
         for sel in sorted({t[0] for t in tests if t is not None}):
-            for value in ("0", "1"):
+            for value in ("0", "1", SOME_BIT):
                 pruned: list[TSNode] = []
                 for k, ((cond_node, stmt), test) in enumerate(zip(arms, tests, strict=True)):
                     if cond_node is None or test is None or test[0] != sel:
                         break
-                    if test[1] == value:
+                    if value == SOME_BIT and not test[2]:
+                        break
+                    if test[1] == ("0" if value == "0" else "1"):
                         for later, later_stmt in arms[k + 1 :]:
                             pruned.extend(n for n in (later, later_stmt) if n is not None)
                         break
@@ -4876,6 +4902,8 @@ class _Walker(_WalkerBase[_Scope]):
             pruned = [b for _vals, b in items if b is not taken]
             if pruned:
                 out.setdefault((sel, value), []).extend(pruned)
+        # Some bit is 1 (#693): only an item for 0 alone is surely not picked.
+        out.setdefault((sel, SOME_BIT), []).extend(b for vals, b in items if vals == {"0"})
 
     def _bare_lvalue(self, lvalue: TSNode) -> str:
         kids = [c for c in lvalue.children if c.type != "comment"]

@@ -337,6 +337,7 @@ class ProcFacts:
     conditional: bool = False
     #: ``(select, value, names)``: the names the process no longer reads when
     #: the net *select* is tied to *value* (``attrs["select_drops"]``, #236).
+    #: The value may be :data:`~hdl_kgraph.graph.selects.SOME_BIT` (#693).
     select_drops: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
     #: The names an edge-sensitive process assigns with a blocking assignment
     #: (``attrs["blocking"]``, #261); ``assigns`` already resolves its reads.

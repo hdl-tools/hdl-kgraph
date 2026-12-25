@@ -196,6 +196,7 @@ from hdl_kgraph.graph.port_expressions import (
     is_expression,
     port_expressions,
 )
+from hdl_kgraph.graph.selects import SOME_BIT
 from hdl_kgraph.names import (
     EXTENDED_ID,
     is_extended,
@@ -10264,7 +10265,7 @@ def unmatched_names(
     clock_notes: Mapping[ClockDecl, ClockNote] | None = None,
     source_misses: Iterable[SourceMiss] = (),
     other_objects: Iterable[OtherObject] = (),
-    unheld: Container[tuple[str, str]] = (),
+    unheld: Mapping[tuple[str, str], str] = MappingProxyType({}),
 ) -> list[dict[str, Any]]:
     """The names that match no net (#254), sorted by source
     (:data:`UNMATCHED_SOURCES`), then name, deduplicated: each ``[cdc]
@@ -10298,7 +10299,8 @@ def unmatched_names(
     false`` for those (#396); a ``set_case_analysis``, a ``sdc_clock``
     (#392) and a ``sdc_same_clock`` entry (#413) carry ``flattened`` the
     same way. A tie in *unheld* (:func:`~hdl_kgraph.graph.ties.not_held`, #657) has
-    ``not_apart: true``: its net is one with other instances'. Each
+    ``not_apart: true``: its net is one with other instances'; or ``bits_unknown:
+    true``: it is not known which bits it names (#693). Each
     object an SDC guard needs that does not exist (*guard_misses*,
     :attr:`SdcInactive.misses`, #283) is a ``sdc_guard`` entry with its
     ``query`` (``ports`` / ``cells``) and the ``file`` / ``line`` of the
@@ -10367,7 +10369,7 @@ def unmatched_names(
         if key not in matched:
             row = add("static", text.strip(), case_ambiguous.get(key))
             if key in unheld:
-                row["not_apart"] = True
+                row[unheld[key]] = True
     for tc_id, pattern, file, line in decls:
         if (tc_id, pattern) not in matched:
             row = add(
@@ -10379,7 +10381,7 @@ def unmatched_names(
             )
             flat(row, pattern, file, line)
             if (tc_id, pattern) in unheld:
-                row["not_apart"] = True
+                row[unheld[tc_id, pattern]] = True
     for i, text in misses:
         units = group_ambiguous.get((i, text))
         if i < len(groups):
@@ -11428,6 +11430,8 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
         )
         if row.get("not_apart"):  # #657
             miss = "is one net with those of other instances, which are not analysed apart"
+        if row.get("bits_unknown"):  # #693
+            miss = "names no bits that are known to be of the net"
         hint = "; name one by its instance path" if units and source != "sdc_port" else ""
         if source != "sdc_generated_clock":  # its name is the clock's
             hint = hint or register_object_hint(source, name)  # #403
@@ -11988,6 +11992,8 @@ def tied_drops(
     expressions: Mapping[str, ProcFacts | None] = MappingProxyType({}),
     pins: Mapping[str, str] = MappingProxyType({}),
     clocked: Container[str] = (),
+    constant: Mapping[str, Container[str]] = MappingProxyType({}),
+    true: Mapping[str, str] = MappingProxyType({}),
 ) -> dict[str, set[str]]:
     """Process -> the net roots it no longer reads under the ties (#236).
 
@@ -12001,7 +12007,10 @@ def tied_drops(
     *reads* are :attr:`CdcIndex.reads`, *facts* a
     :class:`~hdl_kgraph.graph.synchronizers.Facts`, *expressions* are
     :attr:`CdcIndex.expressions`. A process that is not *clocked* reads nothing
-    behind a tied pin: a constant launches nothing. Shared by the CDC bridge
+    behind a tied pin: a constant launches nothing. Nor does it read a net of which it
+    has tied bits only (*constant*, #693). The conditions *true* (net as read ->
+    ``"1"``) have a bit that is tied to 1
+    (:func:`~hdl_kgraph.graph.tie_bits.constant_reads`). Shared by the CDC bridge
     and the RDC walk, and by both builders.
     """
 
@@ -12010,7 +12019,11 @@ def tied_drops(
 
     def value_of(read: tuple[str, str]) -> str | None:
         root, sig = read
-        return values.get(root) or pins.get(sig)
+        return values.get(root) or pins.get(sig) or true.get(sig)
+
+    def is_bit(sig: str) -> bool:
+        net = facts.net(base_id(sig))
+        return net is not None and not net.wide
 
     out: dict[str, set[str]] = {}
     behind: set[str] = set()  # the readers behind a tied pin
@@ -12021,9 +12034,16 @@ def tied_drops(
                 behind.add(proc)
             if held and proc not in clocked:
                 out[proc] = held - {root for root, _conf, sig in read if sig not in pins}
-    if facts is None or not any((*values.values(), *pins.values())):
+    for proc, roots in constant.items():
+        if proc not in clocked:
+            out[proc] = out.get(proc, set()) | {
+                root for root, _c, _s in reads[proc] if root in roots
+            }
+    if facts is None or not any((*values.values(), *pins.values(), *true.values())):
         return {proc: gone for proc, gone in out.items() if gone}
     tied = {p for root, value in values.items() if value for p in readers.get(root, ())}
+    if true:
+        behind |= {p for p, read in reads.items() if any(sig in true for _r, _c, sig in read)}
     procs = sorted(tied | behind)
     prefetch = getattr(facts, "prefetch", None)  # the SQL facts batch their reads
     if prefetch is not None and procs:
@@ -12045,9 +12065,14 @@ def tied_drops(
                 by_name[net.name].add(read_root)
                 selects[net.name].add((read_root, sig))
         gone: set[str] = set()
+        some = {sel for sel, value, _names in pf.select_drops if value == SOME_BIT}
         for sel, value, names in pf.select_drops:
             sel_reads = selects.get(sel)
-            if sel_reads and all(value_of(read) == value for read in sel_reads):
+            if not sel_reads:
+                continue
+            if sel in some and not all(is_bit(sig) for _root, sig in sel_reads):
+                value = {"1": "?", SOME_BIT: "1"}.get(value, value)  # of several bits (#693)
+            if all(value_of(read) == value for read in sel_reads):
                 gone.update(names)
         dropped = {r for name in gone for r in by_name.get(name, ())}
         dropped -= anonymous.union(*(by_name[n] for n in by_name if n not in gone))
@@ -12120,6 +12145,7 @@ def cdc_analysis(
     that may drop the analysis (:func:`~hdl_kgraph.graph.shared_cells.settle`).
     """
     from hdl_kgraph.graph import ties
+    from hdl_kgraph.graph.tie_bits import constant_reads
     from hdl_kgraph.graph.tie_copies import carry_ties
 
     find = view.find
@@ -12200,7 +12226,28 @@ def cdc_analysis(
     values, behind, derived = carry_ties(
         view, tied, static_values, read_facts, drive_facts, readers, drivers, facts
     )
-    drops = tied_drops(read_facts, readers, values, facts, expressions, behind, clocked_procs)
+    index = CdcIndex(
+        proc_domain=proc_domain,
+        reads=read_facts,
+        drives=drive_facts,
+        readers={k: sorted(v) for k, v in readers.items()},
+        drivers={k: sorted(v) for k, v in drivers.items()},
+        ambiguous=ambiguous,
+        ambiguous_roots={p: sorted(proc_roots[p]) for p in sorted(ambiguous)},
+        static_nets=sorted(tied.nets),
+        links=links,
+        expressions=expressions,
+        static_values=static_values,
+        static_derived=derived,
+        held_nets=set(static_roots),
+        reset_nets=reset_nets,
+        one_step_nets=set(reset_nets) | set(network.carrying),
+    )
+    reach = static_values.reach if tied.bits and isinstance(static_values, ties.Ties) else None
+    constant, true = constant_reads(tied, reach and reach(index, view), readers, drivers)
+    drops = index.static_drops = tied_drops(
+        read_facts, readers, values, facts, expressions, behind, clocked_procs, constant, true
+    )
     tied_reads = {
         **reads_of_proc,
         **{
@@ -12236,25 +12283,6 @@ def cdc_analysis(
 
     def hidden(rerun: Mapping[str, Mapping[str, tuple[float, str]]]) -> list[_Key]:
         return sorted({(c[0], c[2], c[3], c[4]) for c in missed(rerun, tied_reads)})
-
-    index = CdcIndex(
-        proc_domain=proc_domain,
-        reads=read_facts,
-        drives=drive_facts,
-        readers={k: sorted(v) for k, v in readers.items()},
-        drivers={k: sorted(v) for k, v in drivers.items()},
-        ambiguous=ambiguous,
-        ambiguous_roots={p: sorted(proc_roots[p]) for p in sorted(ambiguous)},
-        static_nets=sorted(tied.nets),
-        links=links,
-        expressions=expressions,
-        static_values=static_values,
-        static_derived=derived,
-        static_drops=drops,
-        held_nets=set(static_roots),
-        reset_nets=reset_nets,
-        one_step_nets=set(reset_nets) | set(network.carrying),
-    )
 
     def count_hidden() -> None:
         if any(p not in clocked_procs for n in network.carrying for p in drivers.get(n, ())):
@@ -13990,6 +14018,8 @@ def cdc_report(
     )
 
     from hdl_kgraph.graph.bit_reach import BitReach
+    from hdl_kgraph.graph.shapes import Shapes
+    from hdl_kgraph.graph.tie_bits import tie_bits
 
     bindings = bit_bindings(taken.bindings(alias_bindings(g)), view.bits)
     linked = [
@@ -13998,7 +14028,10 @@ def cdc_report(
     ]
     # The modules with a tied net on some instances only (#657).
     named: dict[str, set[Naming]] = {}
-    case_analysis_ties(case_refs, lambda: GraphHierarchy(g), name_of, tops, named=named)
+    bit_facts = GraphBitFacts(g)
+    shapes = functools.cache(lambda: Shapes(bit_facts.design, bit_facts.names))
+    case_values = {ref[0]: ref[4] for ref in case_refs}
+    first = case_analysis_ties(case_refs, lambda: GraphHierarchy(g), name_of, tops, named=named)
     scope = ties.tie_scope(
         named,
         bindings,
@@ -14006,12 +14039,17 @@ def cdc_report(
         lambda: GraphHierarchy(sdc),
         name_of,
         lambda: graph_port_directions(g),
+        tie_bits(first, named, case_values, shapes),
     )
     if ties.apart(scope.modules, view):
         view = clock_view(g, inactive, taken, scope.modules)
 
-    bit_facts = GraphBitFacts(g)
     reach: list[BitReach] = []
+
+    def reach_of(index: CdcIndex, view: AliasView) -> BitReach:
+        if not reach:
+            reach.append(BitReach(bit_facts, index, view, facts))
+        return reach[0].again(index, view)
 
     def analyse(view: AliasView) -> shared_cells.Analysis:
         half_ids: set[str] = set()
@@ -14022,6 +14060,7 @@ def cdc_report(
         )
         objects = SdcObjects(view, lambda: GraphHierarchy(sdc), name_of, black_box)
         namings: dict[str, set[Naming]] = {}
+        unread: set[tuple[str, str]] = set()
         tied = case_analysis_ties(
             case_refs,
             lambda: GraphHierarchy(g),
@@ -14038,14 +14077,20 @@ def cdc_report(
             reads,
             drives,
             resets_whole,
-            ties.Ties(tied, (n for n, by in namings.items() if scope.pin(n, by)), scope),
+            ties.Ties(
+                tied,
+                (n for n, by in namings.items() if scope.pin(n, by)),
+                scope,
+                tie_bits(tied, namings, case_values, shapes, unread),
+                reach_of,
+                unread,
+            ),
             facts,
             defer=True,
         )
-        bits = reach[0].again(index, view) if reach else BitReach(bit_facts, index, view, facts)
-        reach[:] = [bits]
+        bits = reach_of(index, view)
         crossings = synchronizers.refine_crossings(index, crossings, facts, base_id, bits)
-        unheld = ties.not_held(namings, index.static_nets, matched)
+        unheld = ties.not_held(namings, index, matched)
         return shared_cells.Analysis(
             crossings, index, safe, objects, half_ids, matched, case_ambiguous, bits, unheld
         )

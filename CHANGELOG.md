@@ -11,6 +11,16 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **A `set_case_analysis` on one bit of a vector ties that bit only (#693). Crossings that were
+  hidden come back.** `set_case_analysis 0 [get_nets {s[3]}]` tied all of `s`: `s ? a_q : e` was
+  read as `s == 0`, and with 0 on `v[0]` the crossing of `v[1]` was hidden as well. Now a vector
+  is false as a condition only when every bit is tied to 0, by one command or by several, and
+  true as soon as one bit is tied to 1; what reads another bit stays a crossing. `[cdc] static`
+  with a bit does the same. A tie whose bits are not known (an index out of range, a net whose
+  width is not known) ties nothing and says so (`bits_unknown: true` in `unmatched_names`). A
+  vector that is not 0 no longer counts as `s == 1'b1`, nor as `~s == 0`. No schema or IR
+  version change.
+
 - **A `set_case_analysis` value goes on through plain copies and inversions (#428). More
   crossings can be hidden.** With `scan_mode` tied, `assign func_mode = ~scan_mode;` left
   `func_mode` a free select, so the crossing that its mux does not pick stayed listed. The value

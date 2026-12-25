@@ -1,0 +1,5 @@
+create_clock -name a -period 5 [get_ports ca]
+create_clock -name b -period 7 [get_ports cb]
+set_case_analysis 1 [get_pins s_reg_3_/Q]
+set_case_analysis 0 [get_nets {v[0]}]
+set_case_analysis 0 [get_nets {s[9]}]

@@ -4085,6 +4085,14 @@ Per task, median of 4 repetitions:
   nearly all are in modules analysed per instance already, for their clocks. The clock-domains
   summary takes the same CPU time within the noise (the new code itself about 0.1 s of 4 to 6 s).
 
+  **Ties on some bits of a vector (#693).** The clock summary is the same in the four runs: the SDC
+  ties ports of one bit only. In 800 small random designs (vectors of one to four bits with any
+  range, ties on random bits as nets, ranges, register pins and Design Compiler names, conditions
+  on the vector, reads of bits, gates, instances and generate loops) no crossing is hidden that can
+  toggle, by an evaluation of each flop's input over all free bits; before, 141 of 495 such
+  crossings in the first 200 designs were. In 300 more with ports on parts of vectors, two levels
+  deep and used several times, none of 534 is.
+
   **Ties behind copies and inversions (#428).** No crossing changes in the four runs. The two with
   the SDC gain `static_derived` with 16 nets, among them the four outputs of `dft_ctrl_ports`
   (`assign test_en_o = scan_mode_i;`); the nets that `dft_ctrl` makes of them with the TAP's

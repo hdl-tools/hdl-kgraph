@@ -491,8 +491,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     `get_nets mem_1__2_` name such a net's bit in a false path (#589), as
     `get_nets {a_q[3]}` does, when no net has the name as written. A
     `set_case_analysis` reads neither the array, the named type nor the
-    `get_nets` form: a select is taken as one bit wide, so one tied bit would
-    tie all of `if (a_q)`. The
+    `get_nets` form. The
     two bit forms never read one name two ways (`x_reg_3__reg` is the
     register of a signal `x_reg_3_`);
   - a glob stem (`get_cells a_*_reg`, `*_reg`, `?_q_reg`, `[ab]_q_reg`,
@@ -1723,7 +1722,21 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   module has too many instances to analyse it per instance (4096 paths), a
   tie on some of them does not hold, and a warning says so (`... is one net with
   those of other instances, which are not analysed apart; it ties nothing`;
-  `not_apart: true` in the `unmatched_names` entry). A name without a query is a
+  `not_apart: true` in the `unmatched_names` entry). <a id="sdc-tie-bits"></a>A name of
+  some bits (`{s[3]}`, `{s[3:0]}`, `[get_pins s_reg_3_/Q]`) ties those bits (#693). When
+  all bits are tied, by one command or by several, that is a tie on `s`. Else `s` still
+  launches, and a tie on `s[3]` hides only what a process or a connection without a
+  clock makes of `s[3]` and of no other bit of `s` (`bf u0(.i(s[3]))`, `assign y =
+  s[3] & e;`); a generate loop over `s` reads all its bits. A port
+  on a part of `s` (`.i(s[3:2])`) takes the tie to its own bit (`i[1]`), if every
+  connection of the port that is analysed as one has it there. It does not go on to a bit of
+  another vector: with `assign w[0] = s[0]; assign w[1] = s[1];`, a tie on `s[0]` leaves the
+  crossing of `w[0]` listed. For `s` as a condition see
+  [below](#sdc-tie-selects). A bit that the net does not have, or of a net whose
+  dimensions are not known (a struct, a parameter that differs per instance), a name with fewer
+  indexes than the net has dimensions, and a bit of a black box's pin tie nothing, and a
+  warning says so (`... names no bits that are known to be of the net; it ties nothing`;
+  `bits_unknown: true`). Bits of a VHDL net are only read as a whole net. A name without a query is a
   pin or port, as with `get_pins`, in each way Tcl writes a word (#481): `u0/sel`, `{u0/sel}`,
   `"u0/sel"`, `[list u0/sel u1/sel]`, `u0/sel\[0\]`; the value may be in braces or
   quotes, too. The Quartus form `{u0:sel}` reads the
@@ -1797,7 +1810,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   re-parsed, the whole-design summaries are recomputed. `merge` unions the
   lists of its sources (#263, see [merge-design.md](merge-design.md)).
 
-  A mux whose select is tied passes only the operand the tied value picks
+  <a id="sdc-tie-selects"></a>A mux whose select is tied passes only the operand the tied value picks
   (#236). The parser records, per process, what a select tied to 0 or to 1
   does not pick (the `select_drops` fact): the other operand of a `?:`; in
   an `always` block, the `if`/`else if` arms it skips or does not reach and
@@ -1805,8 +1818,11 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   of the select with 1-bit labels); the other operands of an `&` / `&&`
   chain it makes 0 and of an `||` chain it makes 1, and of an
   `and`/`nand`/`or`/`nor` primitive. A select test is the bare net, `!s`,
-  `~s` (in a condition), or a comparison with a 1-bit literal; a select is
-  taken as one bit wide. Under the ties a process no longer reads a net only
+  `~s` (in a condition), or a comparison with a 1-bit literal. A
+  select of several bits is 0 when every bit is tied to 0, and true as soon as one is tied to
+  1 (#693): that decides `s`, `!s`, `s == 0`, `s != 0` and the `1'b0` item of a `case`,
+  but not `~s`, `s == 1'b1` or an item `1'b1`. A net of a named type counts as one of
+  several bits. Under the ties a process no longer reads a net only
   those parts read, so with `set_case_analysis 0` on `scan_mode`,
   `assign y = scan_mode ? scan_d : func_d;` passes `func_d`'s domain only,
   and a flop sampling `scan_mode ? scan_d : q` no longer captures `scan_d`.

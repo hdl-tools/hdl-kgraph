@@ -1746,6 +1746,15 @@ and `IR_CODEC_VERSION` stay put. The meta key `header_scope` ([#497](#the-module
 is still written; it matters for the headers that like-named packages share, whose
 nodes stay stored once.
 
+### A tie on some bits of a vector needs no bump (#693)
+
+#693 reads which bits a `set_case_analysis` names from the pattern on its CONSTRAINS edge.
+The `select_drops` attr of a PROCESS or a connection can have a third value besides `"0"`
+and `"1"`: `"some"`, for what is not read when some bit of the select is 1, where that
+differs from `"1"`. An `unmatched_names` entry of `clock_domains` can have
+`bits_unknown: true`. No node, edge, table, column or metadata key changes, and an `update`
+of a database another version of the tool wrote rebuilds it (#526).
+
 ### Ties behind copies and inversions need no bump (#428)
 
 #428 adds the attr `moves` to a PROCESS that inverts a whole net, or copies one in a

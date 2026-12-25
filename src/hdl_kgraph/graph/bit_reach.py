@@ -57,6 +57,15 @@ class _End(NamedTuple):
     steps: Steps
 
 
+class PortOnPart(NamedTuple):
+    """An input port connected to a part of a net: for each of its bits, by the index,
+    the parts of that net it takes, one per connection."""
+
+    root: str
+    net: str
+    bits: dict[tuple[int, ...], list[Part]]
+
+
 class BitReach(Shapes):
     """See the module. Shared by the NetworkX and SQL paths, which differ in *design*."""
 
@@ -372,6 +381,51 @@ class BitReach(Shapes):
             for text in (*texts, *parts.get("e", {}).get(name, ())):
                 out.update((held, (sig, self._steps(sig, text, e))) for e in self._envs(proc, sig))
         return out
+
+    def demands(self, proc: str, root: str) -> set[Part]:
+        """The parts of the net *root* that *proc* reads, also a select link."""
+        if proc not in self._index.links:
+            return {part for _root, part in self._demands(proc, root)}
+        sig = self._nets[proc][0]
+        if self._index.links[proc][0] != root:
+            return set()
+        return {(sig, end.steps if end.actual == sig else ()) for end in self._connections(proc)}
+
+    def port_on_part(self, link: str) -> PortOnPart | None:
+        """The port, a plain vector, that the select link *link* hands a net on to."""
+        if link not in self._index.links:
+            return None
+        sig, to = self._nets[link]
+        root, sizes, ends = self._index.links[link][1], self._sizes(to), self._connections(link)
+        if sizes is None or len(sizes) != 1 or any(end.actual != sig for end in ends):
+            return None
+        low, high = sorted(sizes[0])
+        if high - low >= _MAX_BITS:
+            return None
+        return PortOnPart(
+            root,
+            to,
+            {
+                (bit,): [
+                    (sig, self._through(root, (to, (("", bit, bit),)), sig, to, end))
+                    for end in ends
+                ]
+                for bit in range(low, high + 1)
+            },
+        )
+
+    def is_even(self, root: str) -> bool:
+        """:meth:`_is_even`."""
+        return self._is_even(root)
+
+    def place(self, sig: str, bit: tuple[int, ...]) -> tuple[int, ...] | None:
+        """The place of the bit with the indexes *bit* of *sig*, one per dimension
+        from its right end, which is the same for all names of an even net."""
+        sizes = self._sizes(sig)
+        if sizes is None or len(sizes) != len(bit):
+            return None
+        found = self._offsets(sig, tuple(("", index, index) for index in bit))
+        return None if found is None else tuple(low for low, _high in found)
 
     def reached(self, proc: str, root: str) -> Reached | None:
         """The registers that write the bits of *root* that *proc* reads, by their

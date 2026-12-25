@@ -98,6 +98,7 @@ from hdl_kgraph.graph.bit_reach import BitReach
 from hdl_kgraph.graph.bits import BitFacts, ClockBits
 from hdl_kgraph.graph.branch_compiles import Compile, NetFlow, same_sources
 from hdl_kgraph.graph.port_expressions import PortExpression
+from hdl_kgraph.graph.tie_bits import constant_reads
 from hdl_kgraph.graph.tie_copies import carry_ties
 
 #: The reasons a reset-domain crossing is reported, in precedence order.
@@ -388,6 +389,7 @@ def rdc_crossings(
     values, reads, _nets = carry_ties(
         view, held, static_nets, index.reads, index.drives, index.readers, index.drivers, facts
     )
+    constant, true = constant_reads(held, bits, index.readers, index.drivers)
     drops = clocks.tied_drops(
         index.reads,
         index.readers,
@@ -396,15 +398,17 @@ def rdc_crossings(
         index.expressions,
         reads,
         index.proc_domain.keys() | index.ambiguous,
+        constant,
+        true,
     )
-    # The flops on a tied pin (#657), which the reset does not reach.
+    # The flops on a tied pin (#657) or bit (#693), which the reset does not reach.
     behind = {
         (view.find(net), proc)
         for proc, net, _conf in (
             view.expand_edges([*async_resets, *sync_resets]) if held.reads else ()
         )
         if net in held.reads
-    }
+    } | {(root, proc) for proc, roots in constant.items() for root in roots}
     # A flop reading a synchronous reset only where a tied select does not
     # pick it (#236) is not reset by it: like the CDC bridge's reader.
     by_sync = per_reset(
