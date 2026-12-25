@@ -267,20 +267,20 @@ module w_gate (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p,
 endmodule
 
 // #664: the bit that is read is a copy of the one of `ca`.
-package w_pk;
+package w_types;
   typedef struct packed { logic b, a; } pair;
   typedef union packed { logic b; logic a; } either;
 endpackage
 
-module w_struct_in (input logic ck, input w_pk::pair x, output logic q);
+module w_struct_in (input logic ck, input w_types::pair x, output logic q);
   always_ff @(posedge ck) q <= x.a;
 endmodule
 
-module w_union_in (input logic ck, input w_pk::either x, output logic q);
+module w_union_in (input logic ck, input w_types::either x, output logic q);
   always_ff @(posedge ck) q <= x.a;
 endmodule
 
-module w_struct_out (input logic ca, cb, d, e, output w_pk::pair x);
+module w_struct_out (input logic ca, cb, d, e, output w_types::pair x);
   always_ff @(posedge ca) x.a <= d;
   always_ff @(posedge cb) x.b <= e;
 endmodule
@@ -373,20 +373,20 @@ module w_two_dimensions (input logic ca, cb, d, e, input logic [1:0] i, output l
 endmodule
 
 module w_struct_input (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
-  w_pk::pair s;
+  w_types::pair s;
   always_ff @(posedge ca) s.a <= d;
   always_ff @(posedge cb) s.b <= e;
   w_struct_in u (.ck(cb), .x(s), .q(p));
 endmodule
 
 module w_struct_output (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
-  w_pk::pair s;
+  w_types::pair s;
   w_struct_out u (.ca(ca), .cb(cb), .d(d), .e(e), .x(s));
   always_ff @(posedge cb) p <= s.a;
 endmodule
 
 module w_union_input (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
-  w_pk::either s;
+  w_types::either s;
   always_ff @(posedge ca) s.b <= d;
   always_ff @(posedge cb) s.a <= e;
   w_union_in u (.ck(cb), .x(s), .q(p));

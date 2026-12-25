@@ -11,14 +11,22 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
-- **A crossing follows a copied vector bit by bit (#664). Fewer false alarms, and unsafe
-  crossings that passed as synchronized are listed as such.** Behind `assign
+- **An unsafe crossing behind a copied vector no longer passes as synchronized (#664).** With
+  `assign w = v;` (or `~v`, `{v[1], v[0]}`, a module between them), all bits of `w` counted as
+  one. New rows appear, as `UNSYNCHRONIZED(no_synchronizer)`:
+  - `always_ff @(posedge cb) v[0] <= a;` and `q <= w[1];`: the flop on the other bit was the
+    second stage (`n_flop`), although `v[0]` has none.
+  - `if (w[1]) q <= data;` with the synchronizer on `v[0]`: the enable was a `handshake`,
+    although `w[1]` has nothing to do with the request.
+  An enable behind an assignment that is not followed bit by bit is a `handshake` only if every
+  register behind it is synchronized: `always_comb w = {v[1], v[0]};`, a whole `struct`, a
+  concatenation on a port. That can be a false alarm.
+- **A crossing follows a copied vector bit by bit (#664). Fewer false alarms.** Behind `assign
   v = {b, a};`, `assign w = v;`, `assign {y, x} = v;`, `assign v[1:0] = ~x[1:0];`, or the
   same in a generate loop, each bit took the clocks of the whole source. Now `v[0]` is `a` only, in
   the crossings, the resets and the waivers of an SDC file (`waived_launchers`). It needs a
   plain copy, `~` or a concatenation, with the same, known width on both sides; all else
-  keeps every source. A flop or an enable that reads another bit of the copy than the
-  synchronized one no longer makes the crossing `n_flop` or `handshake`. The members of a `typedef struct` behind a port are told apart as well.
+  keeps every source. The members of a `typedef struct` behind a port are told apart as well.
   `byte`, `shortint` and `longint` have their own widths; they counted as 32 bits. Not
   yet: concatenations on a port, VHDL and `always_comb v = {b, a};`. See
   [analyses](docs/usage/analyses.md#vector-bits). No schema or IR version change.
