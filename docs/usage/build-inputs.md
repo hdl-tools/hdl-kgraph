@@ -529,11 +529,7 @@ over it (#689): `assign k = ca;` in one branch and `assign k = cb;` in the other
 clock gates, dividers, declarations (`wire k = ca;`), gate primitives and instances, on
 bits of a vector, and with copies, gates or buffers behind the net. Branches that all give
 it the same clock are none: a clock gate that is written once for each library, as an
-`assign` or as an instance, costs no further analysis. Not seen are branches
-inside one assignment or inside the event of an `always` (`@(posedge`, a branch with `ca`,
-one with `cb`, `)`), where only the branch without defines counts, different declarations of
-one module, and a driver that is a black box, as nothing says what it drives. There is no
-warning for these: build with `-D`.
+`assign` or as an instance, costs no further analysis.
 
 `query cdc` and `query rdc` list what the compile without defines has, and what only
 the others have, marked `[ifdef: with X]` (`only_with` in JSON) and at 0.6 at most.
@@ -572,15 +568,21 @@ A name in a connection can mean another net in each compile, too: with
 `ck` with X, and the outer one without. That is one more choice of nets, as if the branches
 connected two nets (#476).
 
-This is for the connections of an instance, by position or by name. Branches around an
-`assign` need no other analysis: both drive the net, the skipped one at 0.6. A clock that
-branches change in another way is **not** followed, and there is no warning: an
-`` `ifdef `` around `assign clk = ca;`, around two instances of a clock buffer, in
-`always @(posedge ...)`, or around the `` `define `` of the clock's name. Pass the
-define for the crossings of those.
-A branch inside the parentheses of a connection
-(`` .c(`ifdef X ca `else cb `endif) ``) does not parse; the build warns and reads the
-selected branch only.
+**What is not seen, without a warning.** A branch counts if it holds whole items or
+statements: processes, `assign`s, instances, connections of an instance, or statements
+between `begin` and `end`. A branch inside one of them is dropped, and only the code that
+the compile without defines has is read, for clocks as for data:
+
+- in an expression: `` q <= `ifdef X a `else d `endif ; ``, the same in an `assign`, or
+  `` if (`ifdef X a `else en `endif) ``;
+- in the event of a process: `` always_ff @(posedge `ifdef X ca `else cb `endif) ``;
+- inside the parentheses of a connection: `` .c(`ifdef X ca `else cb `endif) ``;
+- around the only statement of a process without `begin` and `end`: `always_comb`, then
+  `` `ifdef X b = a; `else b = d; `endif ``.
+
+Nor does the analysis follow a clock that branches change through the `` `define `` of its
+name or through two declarations of one module, or a driver that is a black box, as nothing
+says what it drives. Pass the define (`-D`) for the crossings of all these.
 
 Four cases need more than that:
 
