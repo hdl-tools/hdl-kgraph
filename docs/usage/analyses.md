@@ -1592,6 +1592,16 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   reader.
   A select on a port (`.d(q[1])`) reads the bit that it names.
 
+  <a id="cdc-shared-constants"></a>**An index from a package (#587).** `K` in `q[K]` may be a
+  parameter, a localparam or an enum member of the module, of a package that it imports (`pk::*` or
+  `pk::K`, in the module, its header or the file, or handed on by an `export`) or of `$unit`: what
+  the file declares outside its units, with its headers. `q[pk::K]`, `q[$unit::K]`, `K - 1`, a
+  localparam with the value `K` and a parameter with the value `pk::K` are known, too, and so are
+  loop bounds and ranges with such names. A net of the module is what it says, whatever a package
+  has under the name. `K` stays a run-time index when no package of the build has it, when the
+  build lacks a package that may have it, or when two imported packages do. A constant that two
+  `` `ifdef `` branches declare has no known value, so its crossing is wide.
+
   <a id="cdc-bit-synchronizers"></a>**A bus through one synchronizer per bit (#570).** In
   `for (genvar g = 0; g < 4; g++) sync1 u(.clk(cb), .d(q[g]), .q(r[g]));` the port of `sync1`
   has one bit, but its copies resolve in different cycles, so the crossing is judged like `q`
@@ -1628,9 +1638,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   in the capturing clock, and when the bit is a clock itself. Three forms stay wide although
   the bit does not cross: the bit selected in the gate's own expression (`ca & q[1]`), a gate
   written as `en ? ca : 1'b0`, and a gate of a divided or muxed clock that clocks nothing else.
-  Indices are compared as written: the same bit read as `q[1]` here and `q[K]`
-  there stays wide, and so does one read in two modules unless both use the
-  same number and the net has the same numeric range in both.
+  Indices are compared by their value: `q[1]` in one place and `q[K]` in another are one bit if `K`
+  is 1. In one process they are compared as written, so there both together stay wide. So does one
+  bit read in two modules unless the net has the same numeric range in both.
 
   <a id="unsynchronized-reasons"></a>**Every `null` says why (#203).** A
   `null` entry carries `why`, the reason: the first check that failed, in the
@@ -1681,8 +1691,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `w[i+:1]`, `{w[i], p}`, `sa[i].a` and a gate output `and g (w[i], ...)`. A constant, a
   parameter and a genvar are not read. In front of a member (`sa[K].a`) and in the target of an
   `assign`, a name the module does not declare counts as a constant when a package is imported.
-  Elsewhere (`v[K]` on the right, `v[K] <= ...`) such an imported `K` still counts as a run-time
-  index.
+  Elsewhere (`v[K]` on the right, `v[K] <= ...`) it is one if the build has the
+  [package](#cdc-shared-constants).
 - <a id="cdc-members"></a>**A struct member is read wherever it stands (#620).** `q <= (s.a);`
   lists what `q <= s.a;` lists, with the same verdict. The parser takes a member for a
   method call at the start of parentheses (`(s.a & d)`), of an index (`v[s.a]`) and of an

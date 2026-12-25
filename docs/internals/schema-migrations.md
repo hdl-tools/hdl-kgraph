@@ -1494,6 +1494,16 @@ database another version of the tool wrote (#526); until then such a register ha
 attr, table or metadata key changes. `clock_domains` can list more modules in
 `instance_contexts`. `update` rebuilds a database another version of the tool wrote (#526).
 
+### Constants of packages as indices need no bump (#587)
+
+A name that a unit does not declare, but a package that it imports or `$unit` has as a parameter or
+an enum member, gets no stub SIGNAL and no READS edge any more. ENUM_MEMBER nodes have a new
+optional attr `default`, the text of the value (`"3'd4"`, `"(3'd4) + 1"`, `"2"`; none behind a
+range `K[3]`). PROCESS `elements` can hold `pk::K`. No table, column or IR encoding changes;
+`update` rebuilds a database another version of the tool wrote (#526). An `update` links the design
+as a whole when a changed file takes a constant out of a package, or adds one that a name in
+another file may mean; a new value needs no link.
+
 ### A bus through one synchronizer per bit needs no bump (#570)
 
 #570 changes the verdict on crossings, `n_flop` to `multi_bit_n_flop` or `gray`, from facts that

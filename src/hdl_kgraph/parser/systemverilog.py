@@ -308,7 +308,7 @@ _UNPACKED_DIMS = (
 #: The names a text selects from (``q [``), and an index that may be a constant:
 #: numbers, names, ``$clog2`` and operators (#548).
 _SELECTED_RE = re.compile(r"(?<![\w$.`:])((?:[A-Za-z_]\w*::)?[A-Za-z_]\w*)\s*\[")
-_CONSTANT_INDEX_RE = re.compile(r"(?:\$clog2\b|[\w'+\-*/%()<>])+")
+_CONSTANT_INDEX_RE = re.compile(r"(?:\$clog2\b|(?:\$unit)?::|[\w'+\-*/%()<>])+")
 
 #: The table of a user-defined primitive (#629).
 _TABLE_RE = re.compile(r"\btable\b(.*?)\bendtable\b", re.DOTALL)
@@ -1813,10 +1813,24 @@ class _Walker(_WalkerBase[_Scope]):
         if kind is NodeKind.ENUM and data_type is not None:
             self.scopes.append(_Scope(node_id=type_node.id, path=type_node.qualified_name))
             try:
+                base: str | None = ""
+                step = 0
                 for member in self._children(data_type, "enum_name_declaration"):
                     member_name = self._identifier(member)
+                    given = self._child(member, "constant_expression")
+                    if given is not None:
+                        base, step = self._text(given), 0
+                    if self._child(member, "[") is not None:  # ``K[3]`` stands for several
+                        base = None
+                    value = base and (f"({base}) + {step}" if step else base)
                     if member_name:
-                        self._new_node(NodeKind.ENUM_MEMBER, member_name, member)
+                        self._new_node(
+                            NodeKind.ENUM_MEMBER,
+                            member_name,
+                            member,
+                            default=str(step) if value == "" else value,
+                        )
+                    step += 1
             finally:
                 self.scopes.pop()
 

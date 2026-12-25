@@ -15602,3 +15602,129 @@ def test_incremental_matches_full_interface_calls(
     run_build(tmp_path)
     assert updated == _tables(tmp_path)
     assert [n for n, _why in listed] == (["a_q", "d", "d", "d"] if back else rows)
+
+
+# -- #587: constants of packages as indices -----------------------------------
+
+_SHARED_K = "  parameter int K = 2;\n"
+
+
+@pytest.mark.parametrize(
+    ("file", "old", "new", "before", "after", "whole"),
+    [
+        # The value alone needs no link of the whole design.
+        ("pk.sv", "ZERO = 0", "ZERO = 1", "n_flop", "multi_bit_n_flop", False),
+        ("pk.sv", "ZERO = 0", "ONE = 1", "n_flop", "multi_bit_n_flop", True),
+        ("pk.sv", _SHARED_K, _SHARED_K + "  int U;\n", "n_flop", "n_flop", True),
+        (
+            "pk.sv",
+            "  parameter int ZERO = 0;\n",
+            "  int ZERO;\n",
+            "n_flop",
+            "multi_bit_n_flop",
+            True,
+        ),
+        ("top.sv", "import pk::ZERO;", "import other::*;", "n_flop", "multi_bit_n_flop", False),
+        ("pk.sv", None, None, "n_flop", "multi_bit_n_flop", True),
+    ],
+    ids=["value", "name", "more", "variable", "import", "file"],
+)
+@pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
+def test_incremental_matches_full_shared_constants(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    file: str,
+    old: str | None,
+    new: str | None,
+    before: str,
+    after: str,
+    whole: bool,
+    back: bool,
+) -> None:
+    """update == build when what an index means changes in another file."""
+
+    def verdicts() -> set[str]:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        return {
+            (e["synchronizer"] or {"kind": e["why"]})["kind"]
+            for e in payload["cdc_suspects"]
+            if ".two_places." in f".{e['driver_id'].split(':')[-1]}"
+        }
+
+    for name in ("again.sv", "pk.sv", "top.sv"):
+        shutil.copy(fixtures_dir / "cdc_shared_constants" / name, tmp_path)
+    path = tmp_path / file
+    text = path.read_text()
+
+    def edit(there: bool) -> None:
+        if not there:
+            path.write_text(text)
+        elif old is None or new is None:
+            path.unlink()
+        else:
+            _replace(tmp_path, file, old, new)
+
+    edit(back)
+    run_build(tmp_path)
+    assert (after if back else before) in verdicts()
+    edit(not back)
+    report = _update_report(tmp_path)
+    assert report.build is not None
+    if not back:
+        assert report.build.incremental_link is not whole
+    updated = _tables(tmp_path)
+    assert (before if back else after) in verdicts()
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_random_edits_of_shared_constants(tmp_path: Path, seed: int) -> None:
+    """Each update of a random sequence of edits is as a fresh build."""
+    rng = random.Random(587 + seed)
+    rows = [
+        "parameter int {} = {};",
+        "typedef enum {{Z{0}, {0}}} e_{0};",
+        "int {};",
+        "logic [7:0] {};",
+        "",
+        "export pk::{};",
+    ]
+
+    def package(name: str) -> str:
+        items = [rng.choice(rows).format(n, rng.randint(0, 3)) for n in "KL"]
+        return f"package {name}; import pk::*; {' '.join(items)} endpackage\n"
+
+    def unit(name: str) -> str:
+        index = rng.choice(["K", "L", "K + 1", "pk::K", "pj::L", "$unit::K", "M"])
+        head = rng.choice(["", "localparam int K = 1;\n", "localparam int M = 2;\n"])
+        imports = rng.choice(
+            ["import pk::*;", "import pj::*;", "import pk::K;", "", "import gone::*;"]
+        )
+        return (
+            f"{head}module {name} (input logic ca, cb, input logic [7:0] d, output logic r, t);\n"
+            f"  {imports} logic [7:0] q; logic s, u; always_ff @(posedge ca) q <= d;\n"
+            f"  always_ff @(posedge cb) begin s <= q[{index}]; r <= s; end\n"
+            f"  always_ff @(posedge cb) begin u <= q[1]; t <= u; end\nendmodule\n"
+        )
+
+    makers = {
+        "pk.sv": lambda: package("pk").replace("import pk::*; ", "").replace("export pk", "// "),
+        "pj.sv": lambda: package("pj"),
+        "a.sv": lambda: unit("a"),
+        "b.sv": lambda: unit("b"),
+    }
+    for name, make in makers.items():
+        (tmp_path / name).write_text(make())
+    run_build(tmp_path)
+    for step in range(6):
+        name = rng.choice(sorted(makers))
+        path = tmp_path / name
+        if path.exists() and rng.random() < 0.2:
+            path.unlink()
+        else:
+            path.write_text(makers[name]())
+        _update(tmp_path)
+        updated = _tables(tmp_path)
+        run_build(tmp_path)
+        assert updated == _tables(tmp_path), (step, name)

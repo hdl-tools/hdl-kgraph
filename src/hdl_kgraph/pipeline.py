@@ -114,6 +114,7 @@ from hdl_kgraph.incremental import (
     incremental_link_safe,
     named_units_edited,
     newly_resolvable_includes,
+    package_constants_edited,
     package_nets_edited,
     shared_ref_srcs,
 )
@@ -1338,6 +1339,8 @@ def _link_changed(
             with store._connect() as conn:
                 if package_nets_edited(conn, irs, dirty_files):
                     reason = "a changed file declares variables of a package"
+                elif package_constants_edited(conn, irs, dirty_files):
+                    reason = "a changed file declares other constants of a package"
                 elif named_units_edited(conn, irs, dirty_files, prior_ref_index):
                     reason = "a hierarchical name leads through a unit of a changed file"
     if reason is None:
@@ -1537,9 +1540,10 @@ def _selective_link(
     clean units' IRs (the rest were macro-replayed only), then re-resolve the
     dirty closure straight from SQLite. Raises :class:`_SelectiveLinkUnavailable`
     when bind/configuration directives, an edit of a package with variables (#573)
-    or a hierarchical name to resolve (#571) force a full re-link (which would need
-    every unit's IR). *included* lists the headers each clean unit splices,
-    for the #446 provenance plan, and *udps* the design's primitives (#629)."""
+    or of which constants it has (#587), or a hierarchical name to resolve (#571)
+    force a full re-link (which would need every unit's IR). *included* lists the
+    headers each clean unit splices, for the #446 provenance plan, and *udps* the
+    design's primitives (#629)."""
     store = SqliteStore(db_path)
     prior_ref_index = store.load_ref_index()
     if any(r.edge_kind is EdgeKind.BINDS for r in prior_ref_index) or any(
@@ -1547,8 +1551,10 @@ def _selective_link(
     ):
         raise _SelectiveLinkUnavailable
     with store._connect() as conn:
-        if package_nets_edited(conn, irs, dirty_files) or named_units_edited(
-            conn, irs, dirty_files, prior_ref_index
+        if (
+            package_nets_edited(conn, irs, dirty_files)
+            or package_constants_edited(conn, irs, dirty_files)
+            or named_units_edited(conn, irs, dirty_files, prior_ref_index)
         ):
             raise _SelectiveLinkUnavailable
 

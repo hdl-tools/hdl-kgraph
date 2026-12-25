@@ -4169,6 +4169,10 @@ Per task, median of 4 repetitions:
   24.4 s from the graph (22.3 to 27.7 s before) and 21.7 to 23.6 s from the database (18.8 to 24.4 s before; 3
   alternating runs on a busy machine).
 
+  **Constants of packages as indices (#587).** Base: the change for a bus through one synchronizer per
+  bit and the others joined with it. On the SoC with its own SDC the clock summary is the same, with and without
+  `SYNTHESIS`.
+
   **A bus through one synchronizer per bit (#570).** Base: the changes for interface ports (#572) and for
   register globs (#705). Five crossings go from `n_flop` to `multi_bit_n_flop`: `uart_rx_i`, `spi_miso_i`,
   `i2c_scl_i`, `i2c_sda_i` and `tdi_i`, all from the shift register of an FPGA timing harness, which stands in

@@ -322,6 +322,7 @@ DEFINITION_KINDS: frozenset[NodeKind] = frozenset(
 
 _SIGNAL_KINDS = (NodeKind.PORT, NodeKind.SIGNAL)
 _ASSERTABLE_KINDS = (NodeKind.PROPERTY, NodeKind.SEQUENCE)
+_CONSTANT_KINDS = (NodeKind.PARAMETER, NodeKind.ENUM_MEMBER)
 
 #: SDC ``get_*`` query kind → the design NodeKinds a CONSTRAINS ref may resolve
 #: to (M10). ``pins`` and ``nets`` (#222) are best-effort: a hierarchical path
@@ -1051,6 +1052,19 @@ def _definition_items(
     return definitions.items_for_kinds(kinds)
 
 
+def file_constants(nodes: Iterable[Node]) -> set[str]:
+    """The names of the parameters and enum members among *nodes*, those of one file,
+    that no design unit declares: they are of ``$unit`` (#587)."""
+    nodes = [n for n in nodes if n.language is not Language.VHDL]
+    enums = {n.name for n in nodes if n.kind is NodeKind.ENUM and n.qualified_name == n.name}
+    return {
+        n.name
+        for n in nodes
+        if (n.kind is NodeKind.PARAMETER and n.qualified_name == n.name)
+        or (n.kind is NodeKind.ENUM_MEMBER and n.qualified_name[: -len(n.name) - 1] in enums)
+    }
+
+
 class _Linker:
     def __init__(
         self,
@@ -1146,6 +1160,8 @@ class _Linker:
         self._imports: defaultdict[str, list[tuple[str, str]]] = defaultdict(list)
         #: File -> name -> the nets declared in its ``$unit``.
         self._unit_nets: dict[str, dict[str, list[str]]] = {}
+        #: The parameters and enum members of the ``$unit`` of each file (#587).
+        self._unit_constants: dict[str, set[str]] = {}
         #: What resolves the references that name a net by its path (#571), once all
         #: others are; ``None`` in the link of a part of the design.
         self._waiting: list[Callable[[HierNames], None]] | None = None
@@ -1227,6 +1243,8 @@ class _Linker:
                 if node.attrs.get("shared") == "unit":
                     nets = self._unit_nets.setdefault(ir.path, {})
                     nets.setdefault(node.name, []).append(node.id)
+            if constants := file_constants(ir.nodes):
+                self._unit_constants[ir.path] = constants
 
     def note_positional(self, file_irs: Iterable[FileIR]) -> None:
         """Record the positional lists of *file_irs*, whose refs resolve next:
@@ -1816,6 +1834,8 @@ class _Linker:
             return self._of_nets(nets) if nets else ([], 0.0)
         if nets := self._shared_nets(unit_id, name):
             return self._of_nets(nets)
+        if self._is_shared_constant(unit_id, name):
+            return [], 0.0
         called = (ref.attrs.get("expr_facts") or {}).get("called", ())
         if (ref.attrs.get("role") == "call" or name in called) and not self._misses_a_package(
             unit_id
@@ -1958,6 +1978,41 @@ class _Linker:
                 if items:
                     return list(items.values())
         return []
+
+    def _is_shared_constant(self, unit_id: str, name: str) -> bool:
+        """Whether *name*, which the SV unit *unit_id* does not declare, is a parameter
+        or an enum member of a package it imports or of ``$unit`` (#587). Not when two
+        packages have the name, or when one that may have it is not in the build."""
+        if self.node_obj[unit_id].language is Language.VHDL:
+            return False
+        file_scope = file_node_id(self.node_file.get(unit_id, ""))
+        for scope in self._import_scopes(unit_id):
+            if scope == file_scope and name in self._unit_constants.get(
+                self.node_file.get(unit_id, ""), ()
+            ):
+                return True
+            for wanted in (name, "*"):
+                packages = {p for p, symbol in self._imports.get(scope, ()) if symbol == wanted}
+                items = {
+                    item.id: item
+                    for package in packages
+                    for item in self._items_of(package, name, unit_id)
+                }
+                if items:
+                    return (
+                        all(item.kind in _CONSTANT_KINDS for item in items.values())
+                        and len({self._unit_of(item) for item in items}) == 1
+                    )
+                if any(not self.definitions.get((NodeKind.PACKAGE, p)) for p in packages):
+                    return False
+        return False
+
+    def _unit_of(self, node_id: str) -> str | None:
+        """The design unit that declares *node_id*, an enum member in its enum."""
+        above = self.parent.get(node_id)
+        if above is not None and self.node_obj[above].kind is NodeKind.ENUM:
+            above = self.parent.get(above)
+        return above
 
     def _import_scopes(self, unit_id: str) -> list[str]:
         """Where the SV unit *unit_id* may import: itself, what is around it, its file."""
