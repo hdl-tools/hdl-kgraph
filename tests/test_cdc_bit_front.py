@@ -34,14 +34,12 @@ _OTHER = {
 
 def _verdicts(root: Path, body: str, other: str = "cb", update: bool = False) -> list[str]:
     """The kind of each synchronizer that is found, or why there is none."""
-    (root / "top.sv").write_text(
-        f"{_SY}  always_ff @(posedge ca) w[0] <= d[0];\n  {_OTHER[other]}\n  {body}\nendmodule\n"
-    )
-    return _found(root, update)
+    text = f"  always_ff @(posedge ca) w[0] <= d[0];\n  {_OTHER[other]}\n  {body}\nendmodule\n"
+    return _build(root, _SY + text, update)
 
 
-def _found(root: Path, update: bool = False) -> list[str]:
-    """What :func:`_verdicts` gives, for the sources in *root*."""
+def _build(root: Path, text: str, update: bool = False) -> list[str]:
+    (root / "top.sv").write_text(text)
     (run_update if update else run_build)(root)
     store = SqliteStore(default_db_path(root))
     graph, _files, _meta = store.load()
@@ -64,8 +62,7 @@ def _found(root: Path, update: bool = False) -> list[str]:
         "assign t[0] = w[0]; assign t[1] = w[1] ^ w[0]; sy u (cb, t[0], q[0]);",
         "assign t[1:0] = {w[0], w[1]}; sy u (cb, t[1], q[0]);",
         "always_comb begin t[0] = w[0]; t[1] = w[1]; end sy u (cb, t[0], q[0]);",
-        "assign t[0] = w[0]; assign t[1] = t[0]; assign t[2] = t[1] ^ d[3]; "
-        "sy u (cb, t[1], q[0]);",
+        "assign t[0] = w[0]; assign t[1] = t[0]; assign t[2] = t[1] ^ d[3]; sy u (cb, t[1], q[0]);",
     ],
 )
 def test_another_bit_is_not_in_front(tmp_path: Path, body: str, other: str) -> None:
@@ -131,11 +128,8 @@ module top (input logic ca, cb, d, output logic [1:0] q);
 def test_a_second_register_on_the_other_bit_that_is_taken(
     tmp_path: Path, body: str, expected: str
 ) -> None:
-    (tmp_path / "top.sv").write_text(
-        f"{_TWO_BITS}  {body}\n"
-        "  always_ff @(posedge cb) m <= w[1:0];\n  always_ff @(posedge cb) q <= m;\nendmodule\n"
-    )
-    assert _found(tmp_path) == [expected]
+    readers = "always_ff @(posedge cb) m <= w[1:0]; always_ff @(posedge cb) q <= m;"
+    assert _build(tmp_path, f"{_TWO_BITS}  {body}\n  {readers}\nendmodule\n") == [expected]
 
 
 def test_update_gives_what_a_build_gives(tmp_path: Path) -> None:
