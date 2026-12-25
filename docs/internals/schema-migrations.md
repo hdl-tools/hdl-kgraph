@@ -1571,6 +1571,14 @@ rebuilds a database another version of the tool wrote (#526).
 entry stands for several uses of such a module. No node, edge, attr, table or metadata key
 changes. `update` rebuilds a database another version of the tool wrote (#526).
 
+### The clock bits of a register need no bump (#688)
+
+#688 lists crossings of the other bits of a vector of which one bit is a clock, and names
+the clock by its bit. A VHDL process clocked by a bit records the parts of that net that it
+names in the attr `parts`, key `r`, as a SystemVerilog process does. A database without it
+gives rows for each such process that reads the net; `update` rebuilds a database another
+version of the tool wrote (#526).
+
 ### Synchronizers on the bits of a vector need no bump (#685)
 
 #685 changes the verdict (`synchronizer`, `why`) of crossings whose synchronizer drives one

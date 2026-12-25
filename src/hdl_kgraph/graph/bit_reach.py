@@ -96,6 +96,8 @@ class BitReach(Shapes):
 
     def _start(self, index: clocks.CdcIndex, view: clocks.AliasView) -> None:
         self._index, self._view = index, view
+        #: The nets of which bits are clocks: a VHDL process names its bits of them.
+        self._clocked = frozenset(view.bits.parts if view.bits is not None else ())
         self._nets = {lid: (src, dst) for lid, src, dst, _conf in view.links}
         self._ends: dict[str, list[_End]] = {}
         self._members: dict[str, list[str]] | None = None
@@ -105,7 +107,8 @@ class BitReach(Shapes):
         self._written: dict[Demand, bool] = {}
         self._inputs: dict[str, bool] = {}
         self._met: dict[tuple[str, str, str], bool] = {}
-        self._found: dict[tuple[str, frozenset[Demand]], Reached | None] = {}
+        self._found: dict[tuple[frozenset[Demand], bool], Reached | None] = {}
+        self._clocks: dict[Demand, bool] = {}
 
     # -- parts of nets --------------------------------------------------------- #
     def _steps(self, sig: str, text: str, env: Env | None) -> Steps:
@@ -145,7 +148,9 @@ class BitReach(Shapes):
         net of the name. A process that reads the nets of two blocks holds the parts
         of both under the one name, so each of them has all of these."""
         decl = self._declared(net)
-        if decl is None or decl.attrs.get("other_type") or decl.language is Language.VHDL:
+        if decl is None or decl.attrs.get("other_type"):
+            return None
+        if decl.language is Language.VHDL and net not in self._clocked:
             return None
         name = self._name(net)
         same = [
@@ -282,6 +287,8 @@ class BitReach(Shapes):
             self._insts[row.inst] = self._read.attrs([row.inst]).get(row.inst, {})
         attrs = self._insts[row.inst]
         array = bool(attrs.get("array"))
+        if not expr[2] and not array and (sizes := self._sizes(row.net)) and len(sizes) == 1:
+            return {(("", min(sizes[0]), max(sizes[0])),)}
         if not array and not attrs.get("loop_vars"):
             return {self._steps(row.net, expr[2], {})}
         envs = self._elements(attrs, row.net)
@@ -397,7 +404,8 @@ class BitReach(Shapes):
     def demands(self, proc: str, root: str) -> set[Part]:
         """The parts of the net *root* that *proc* reads, also a select link."""
         if proc not in self._index.links:
-            return {part for _root, part in self._demands(proc, root)}
+            every = self._demands(proc, root)
+            return {part for held, part in every if not self._is_clock(held, part)}
         sig = self._nets[proc][0]
         if self._index.links[proc][0] != root:
             return set()
@@ -482,7 +490,9 @@ class BitReach(Shapes):
                 return None
             for env in self._envs(proc, sigs[0]):
                 to = self._captured(proc, env, split) or {None}
-                for _root, want in sorted(self._demands(proc, net, [env])):
+                for root, want in sorted(self._demands(proc, net, [env])):
+                    if self._is_clock(root, want):
+                        continue  # such as its own clock pin (#688)
                     for part, cell in split(net, want):
                         if part not in ways:
                             start = (net, part, cell)
@@ -545,25 +555,75 @@ class BitReach(Shapes):
                             todo.append(state)
         return out
 
-    def reached(self, proc: str, root: str) -> Reached | None:
+    def reached(self, proc: str, root: str, data: bool = False) -> Reached | None:
         """The registers that write the bits of *root* that *proc* reads, by their
         clock, each with the number of processes on the way; ``None`` when that is
-        not decided."""
+        not decided. With *data*, a bit that is a clock is none of them (#688)."""
         if proc in self._index.links or proc in self._index.expressions:
             return None
         demand = frozenset(self._demands(proc, root))
         if not demand:
             return None
-        if (root, demand) not in self._found:
-            self._found[root, demand] = self._walk(demand)
-        return self._found[root, demand]
+        if (demand, data) not in self._found:
+            self._found[demand, data] = self._walk(demand, data)
+        return self._found[demand, data]
 
-    def _walk(self, demand: frozenset[Demand]) -> Reached | None:
+    # -- clocks read as data (#688) ----------------------------------------------- #
+    def reads_data(self, proc: str, root: str) -> bool:
+        """Whether *proc* may read a bit of the net *root* that is no clock."""
+        return any(not self._is_clock(held, part) for held, part in self._demands(proc, root))
+
+    def _is_clock(self, root: str, part: Part) -> bool:
+        """Whether *part* of a net of which bits are clocks holds these only."""
+        clocks_ = self._index.clock_parts.get(root)
+        if not clocks_:
+            return False
+        if (root, part) not in self._clocks:
+            sig, steps = part
+            pins = [(net, self._steps(net, select, {})) for net, select in clocks_]
+            each = self._single_bits(sig, steps)
+            self._clocks[root, part] = bool(each) and all(
+                any(self._holds_bit(root, pin, (sig, bit)) for pin in pins) for bit in each
+            )
+        return self._clocks[root, part]
+
+    def _single_bits(self, sig: str, steps: Steps) -> list[Steps]:
+        """The bits of a part of *sig* one by one; none when they are not known."""
+        if not any(member for member, _low, _high in steps):
+            sizes = self._sizes(sig)
+            if sizes is None or len(steps) > len(sizes):
+                return []
+            steps += tuple(("", min(dim), max(dim)) for dim in sizes[len(steps) :])
+        out: list[Steps] = [()]
+        for member, low, high in steps:
+            if len(out) * (high - low + 1) > _MAX_BITS:
+                return []
+            out = [(*held, (member, bit, bit)) for held in out for bit in range(low, high + 1)]
+        return out if steps else []
+
+    def _holds_bit(self, root: str, pin: Part, bit: Part) -> bool:
+        """Whether *bit*, a single one, is in *pin*."""
+        (net, steps), (net2, steps2) = pin, bit
+        if not steps or len(steps2) < len(steps):
+            return False
+        if net == net2:
+            return steps2[: len(steps)] == steps
+        if not self._is_even(root) or any(step[0] for step in (*steps, *steps2)):
+            return False
+        here, there = self._offsets(net, steps), self._offsets(net2, steps2)
+        return here is not None and there is not None and there[: len(here)] == here
+
+    def _walk(self, demand: frozenset[Demand], data: bool) -> Reached | None:
+        """:meth:`reached` for *demand*."""
         found: Reached = {}
-        seen, frontier, depth = set(demand), set(demand), 0
+        # A demand, and whether only connections lie between it and the reader.
+        frontier = {(root, want, True) for root, want in demand}
+        seen, depth = set(frontier), 0
         while frontier:
-            before: set[Demand] = set()
-            for root, want in sorted(frontier):
+            before: set[tuple[str, Part, bool]] = set()
+            for root, want, wired in sorted(frontier):
+                if data and wired and self._is_clock(root, want):
+                    continue  # like a clock on a port that is a net of its own
                 if not self._is_covered(root, want):
                     return None
                 for proc in self._writers(root):
@@ -575,7 +635,8 @@ class BitReach(Shapes):
                     elif proc in self._index.ambiguous:
                         return None
                     elif more := self._before(proc, root, want):
-                        before |= more
+                        still = wired and proc in self._index.links
+                        before |= {(net, part, still) for net, part in more}
                     else:  # a constant, or a value the graph does not know
                         return None
             depth += 1
