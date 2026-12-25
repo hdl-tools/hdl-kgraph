@@ -23,16 +23,19 @@ from hdl_kgraph.graph.clocks import (
     FED_INOUT,
     FED_RESET,
     GENERATED_REASONS,
+    UNDECIDED_REASONS,
     block_hint,
     clock_group_miss,
     clock_object_hint,
     listed_nets,
     low_object_hint,
     noted_pins,
+    other_object_hint,
     other_top_hint,
     other_top_owner,
-    pin_flop_option,
+    register_object_hint,
 )
+from hdl_kgraph.graph.pin_flops import pin_hint
 from hdl_kgraph.graph.synchronizers import is_unsynchronized
 from hdl_kgraph.schema import NodeKind
 from hdl_kgraph.storage.query import GraphQuery
@@ -257,6 +260,22 @@ def _low_hint(row: dict) -> str:
     return f"; {hint}" if hint else ""
 
 
+def _name_hint(row: dict) -> str:
+    """What to write in place of the object of *row*, as the build warning says it:
+    for a clock (#532), a name without a path (#521), a register's cell or a pin that
+    is not read (#403, #411), a loop without an index (#427) and a net in a generate
+    block (#476). ``""`` with nothing to say."""
+    if hint := _clock_hint(row) or _low_hint(row):
+        return hint + block_hint(row)
+    if row["source"] in ("sdc_clock", "sdc_clock_source") and row.get("query"):
+        return other_object_hint(row)
+    generated = row["source"] == "sdc_generated_clock"  # its name is the clock's
+    name = row.get("object") if generated else row["name"]
+    # A name declared elsewhere (#269) is right: its scope is not.
+    pin = register_object_hint(row["source"], name) if name and not row.get("declared_in") else ""
+    return (pin or _indexed_hint(row)) + block_hint(row)
+
+
 def _cdc_unmatched_note(payload: dict) -> str:
     """One line naming the ``[cdc] static`` / ``same_clock`` names and SDC
     case-analysis / generated-clock (#254), clock (#264) and false-path
@@ -309,8 +328,7 @@ def _cdc_unmatched_note(payload: dict) -> str:
             # The -source object, when a hint says how to name it (#413).
             + (f": {r['object']}" if r.get("object") else "")
             + _flat_hint(r)
-            + _indexed_hint(r)
-            + block_hint(r)
+            + _name_hint(r)
             + ")"
             for r in generated
         )
@@ -356,7 +374,7 @@ def _cdc_unmatched_note(payload: dict) -> str:
         + ", ".join(
             f"{r['name']} (-{r.get('role')} {r.get('direction')} pin{noted_pins(r)}, "
             f"{r.get('file')}:{r.get('line')}"
-            + (f"; name {pin_flop_option(str(r.get('role')), r['flop'])}" if r.get("flop") else "")
+            + (f"; name {hint}" if (hint := pin_hint(r)) else "")
             + ")"
             for r in pins
         )
@@ -373,7 +391,16 @@ def _cdc_unmatched_note(payload: dict) -> str:
         if halves
         else ""
     )
-    undecided = [r for r in every if r["source"] == "sdc_undecided_false_path"]
+    unsettled = [r for r in every if r["source"] == "sdc_undecided_false_path"]
+    undecided = [r for r in unsettled if r.get("reason") not in UNDECIDED_REASONS]
+    reason_notes = [  # #590
+        f"note: set_false_path the graph cannot match to a crossing ({why}), so the "
+        "crossings it may waive stay listed: "
+        + ", ".join(f"{r['name']} ({r.get('file')}:{r.get('line')})" for r in rows)
+        + "."
+        for reason, why in UNDECIDED_REASONS.items()
+        if (rows := [r for r in unsettled if r.get("reason") == reason])
+    ]
     undecided_note = (
         "note: set_false_path the graph cannot match to a crossing (several -from/-through/-to "
         "options, a -through net on only some of its paths, or an instance object), so the "
@@ -500,6 +527,7 @@ def _cdc_unmatched_note(payload: dict) -> str:
             waiver_note,
             half_note,
             undecided_note,
+            *reason_notes,
             partial_note,
             fed_note,
             past_note,
@@ -552,8 +580,7 @@ def _cdc_unmatched_note(payload: dict) -> str:
         )
         + (", declared only outside the top-level units" if r.get("declared_in") else "")
         + _flat_hint(r)
-        + (_clock_hint(r) or _low_hint(r) or _indexed_hint(r))
-        + block_hint(r)
+        + _name_hint(r)
         + ")"
         for r in rows
     )

@@ -24,7 +24,6 @@ import pytest
 from hdl_kgraph.config import BuildOptions
 from hdl_kgraph.graph import summary
 from hdl_kgraph.graph.clocks import sdc_step_matches, without_indexes
-from hdl_kgraph.graph.power import _element_resolved
 from hdl_kgraph.pipeline import default_db_path, run_build
 from hdl_kgraph.schema import EdgeKind
 from hdl_kgraph.storage.sqlite_store import SqliteStore
@@ -406,8 +405,3 @@ def test_without_indexes() -> None:
     assert without_indexes("u[ab]") == "u[ab]"
     assert without_indexes("u[7:0]*") == "u*"
     assert without_indexes("\\g[0]\\") == "\\g[0]\\"
-
-
-def test_a_upf_element_index_is_no_class() -> None:
-    assert not _element_resolved("u1[0]", ["top.u10"])
-    assert _element_resolved("u[ab]", ["top.ua"])

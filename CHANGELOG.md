@@ -39,6 +39,22 @@ the major version, and schema changes ship with a migration.
   clock is named `g[1]` instead of `g`, or like a port that it is connected to. A flop on
   `g[1]` no longer makes `s` in `assign g[1] = s;` a driver of the other bits, which gave false
   rows. No schema version change; VHDL needs a rebuild, which `update` does.
+- **`query cdc` and `query rdc` say what to write in place of a register's cell or input pin
+  (#414).** For `set_case_analysis 0 [get_pins sel_reg/D]`, or a clock on `div_reg/CK` or on a
+  cell, the build warning named the output pin to use, but the note said only that the object
+  matches no net. The JSON is unchanged.
+- **The note on a false path that the graph cannot match gives the right reason in two more cases
+  (#590).** When a module has too many instances to be analysed one by one (more than 4096), or when
+  the bits a crossing takes are not known, the warning and the note of `query cdc` listed three other
+  reasons. Each now has a text of its own, and the `sdc_undecided_false_path` entry has a `reason`
+  (`instances` or `bits`), last. The other texts are unchanged. No schema or IR version change.
+- **The note on a false path that ends at a pin of an instance says what to write in more cases
+  (#430).** `-to [get_pins u/cb]` on a clock pin waived nothing without a word: it now has a
+  `sdc_pin_direction` entry and a warning, and both roles name the SDC clock (`clocks`) and the flops.
+  A flop behind plain copies or inversions (`assign q = q_int;`) is found, one in a generate block is
+  named with its block, and several flops are all named (`flops`). A flop is named only when it
+  launches or captures a crossing in that instance. No crossing is waived or listed that was not
+  before, and there is no schema or IR version change.
 
 - **A VHDL instance that connects by position goes by the ports of its component (#696). More
   crossings are listed.** With `component ea is port (d, ck : ...)` and `u : ea port map (a, cb,
@@ -404,6 +420,16 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A variable of a package or of `$unit` is followed into functions and tasks (#704).** A bare
+  `v` of an imported package in a task or function of a module, and any variable that a
+  package's own subroutine uses (`function g(); return v; endfunction`, called as `pk::g()`),
+  hid the crossing through it, with no warning. Now the caller reads or writes the variable: a
+  process, an `assign`, a declaration or a port expression, also when the subroutine
+  is in another file or calls another one, or imports the package in its own body. A function called
+  in an input of a gate primitive (`and u(w, d, f(d))`) is followed, too, and so is an `import` in a block
+  of a process. **More crossings are listed.** Arguments, locals and
+  constants of that name are no variables. No schema or IR version change.
+
 - **A crossing through a SystemVerilog hierarchical name is listed (#571).** `u.q`, `g.q` of a
   generate block, `top.a_q` from a unit below, `$root.top.u.q` and `b.q` of an interface
   that the unit holds had no net, so a crossing through one was hidden without a warning. Such a
@@ -416,6 +442,19 @@ the major version, and schema changes ship with a migration.
   the whole design; other files are not parsed again. No schema or IR version change. Not yet
   followed: a net of an interface port (#572) and VHDL external names. See
   [the rules](docs/usage/analyses.md#hierarchical-names).
+- **An element of an instance array or a generate loop is no longer reported as unresolved in
+  `query power-domains` (#528).** `create_power_domain PD -elements {u1[0]}` found the array and still
+  listed `u1[0]` under `unresolved_elements`; so did `{g[0].w}` and a path. An instance that two
+  objects name (`{u1[0] u1[1]}`) is listed once. No schema or IR version change.
+- **The names of tied nets and clock domains tell copies in generate blocks apart (#420).** With
+  `g2.u/sel` and `g3.u/sel` tied, `static_nets` said `["top.u.sel"]` and `static_net_count` 1; now
+  it says `["top.g2.u.sel", "top.g3.u.sel"]` and 2. The same goes for `static_derived`, the
+  `domains` of `same_clock`, `driver_domain` / `reader_domain` and the domains of reset-domain
+  crossings: a clock `div` of the copy `g1.u` reads `g1.u.div`, not `u.div`. Crossings from two such
+  clocks, which one entry held where their names were alike, are two entries (`cdc_group_count`); the
+  number of occurrences is the same. Three instances with
+  one name on one source line (`` `ifdef `` alternatives) no longer share a label. What is tied,
+  merged or waived is unchanged. No schema or IR version change.
 
 - **A crossing through a variable of a package or of `$unit` is listed (#573).** `pk::v`,
   `v` after `import pk::*`, and a `v` declared outside of any module had no net, so a crossing through

@@ -322,6 +322,7 @@ _FIXTURE_SETS = [
     ["package_nets/pkg.sv", "package_nets/units.sv"],
     ["package_nets/unit.sv", "package_nets/unit.svh"],
     ["package_nets/pkg.vhd", "package_nets/units.vhd"],
+    ["package_subroutines/pkg.sv", "package_subroutines/top.sv"],
     ["hier_names/design.sv"],
     # #658: one buffer module on a clock and on data, without a plain net there.
     ["cdc_shared_clock_buffer/top.sv"],
@@ -773,6 +774,7 @@ _FIXTURE_SETS = [
     # alone and joint, plain and array (read as its net, noted with the flop
     # behind it), and an RDC crossing into the flop behind an output pin.
     ["sdc_hier_pins/plain.sv", "sdc_hier_pins/single.sdc"],
+    ["sdc_pin_flops/top.sv", "sdc_pin_flops/paths.sdc"],  # #430
     ["sdc_hier_pins/plain.sv", "sdc_hier_pins/joint.sdc"],
     ["sdc_hier_pins/array.sv", "sdc_hier_pins/array.sdc"],
     ["sdc_hier_pins/reset.sv", "sdc_hier_pins/joint.sdc"],
@@ -1352,6 +1354,10 @@ _FIXTURE_SETS = [
     ["sdc_indexed_step/classes.sv", "sdc_indexed_step/classes.sdc"],
     ["sdc_indexed_step/registers.sv", "sdc_indexed_step/registers.sdc"],
     ["sdc_indexed_step/cells.sv", "sdc_indexed_step/cells.sdc"],
+    # #420: tied nets and clocks of copies in generate blocks, and three on one line.
+    ["cdc_copy_labels/ties.sv", "cdc_copy_labels/ties.sdc"],
+    ["cdc_copy_labels/domains.sv", "cdc_copy_labels/domains.sdc"],
+    ["cdc_copy_labels/sameline.sv", "cdc_copy_labels/ties.sdc"],
     # #513: Quartus's entity:instance in front of the last step of a path.
     ["sdc_quartus_entity_mid/base.sv", "sdc_quartus_entity_mid/objects.sdc"],
     ["sdc_quartus_entity_mid/base.vhd", "sdc_quartus_entity_mid/objects.sdc"],

@@ -1724,6 +1724,18 @@ An `update` that changes a file with such a package, or with one that exports, l
 design as a whole (the parse stays incremental): the units that use it may mean another
 net now, and `ref_index` does not tell which they are.
 
+### Variables of a package in its subroutines need no bump (#704)
+
+A `FUNCTION` or `TASK` of a package gets `shared_use`, absent when it uses nothing: `reads` and
+`writes` (names as `pk::v`), `sure_reads` and `sure_writes` (those of a compile without
+defines), and `calls` (`[[pkg.name, always], ...]`, the subroutines of other files that it calls). A
+design unit may have `task_calls`, as a `PROCESS` has: what its `assign`s,
+declarations and port expressions looked up in other files. `called` in the `expr_facts` of a connection
+names what only a function in it says. All of this is added, so `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put, and the first `update` after an upgrade is a full build anyway
+(#526). An `update` parses the callers of a subroutine again when what it uses changes, itself
+or in one that it calls.
+
 ### Hierarchical names need no bump (#571)
 
 For `u.q` in a unit the link adds a `SIGNAL` without a file, as for `pk::v` (#573): its id is

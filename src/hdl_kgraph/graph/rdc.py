@@ -760,10 +760,10 @@ def shape_rdc(
                 "launchers": names[:MAX_RDC_LAUNCHERS],
                 "launcher_count": len(names),
                 "launch_domains": sorted(
-                    {clocks.display_name(c.launch_root, name_of) for c in members}
+                    {clocks.display_name(c.launch_root, name_of, labels) for c in members}
                 ),
                 "reset_domains": sorted(
-                    {clocks.display_name(c.domain_root, name_of) for c in members}
+                    {clocks.display_name(c.domain_root, name_of, labels) for c in members}
                 ),
                 "resets": resets[:MAX_RDC_RESETS],
                 "reset_count": len(resets),
