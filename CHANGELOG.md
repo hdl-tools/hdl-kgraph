@@ -18,9 +18,9 @@ the major version, and schema changes ship with a migration.
     second stage (`n_flop`), although `v[0]` has none.
   - `if (w[1]) q <= data;` with the synchronizer on `v[0]`: the enable was a `handshake`,
     although `w[1]` has nothing to do with the request.
-  An enable behind an assignment that is not followed bit by bit is a `handshake` only if every
-  register behind it is synchronized: `always_comb w = {v[1], v[0]};`, a whole `struct`, a
-  concatenation on a port. That can be a false alarm.
+  Behind an assignment that is not followed bit by bit (`always_comb w = {v[1], v[0]};`, a whole
+  `struct`, a concatenation on a port), the enable is a `handshake` only if every bit of the
+  synchronized net that the assignment reads has a synchronizer. That can be a false alarm.
 - **A crossing follows a copied vector bit by bit (#664). Fewer false alarms.** Behind `assign
   v = {b, a};`, `assign w = v;`, `assign {y, x} = v;`, `assign v[1:0] = ~x[1:0];`, or the
   same in a generate loop, each bit took the clocks of the whole source. Now `v[0]` is `a` only, in
