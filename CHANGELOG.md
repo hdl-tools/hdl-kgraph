@@ -31,6 +31,11 @@ the major version, and schema changes ship with a migration.
   vector that is not 0 no longer counts as `s == 1'b1`, nor as `~s == 0`. No schema or IR
   version change.
 
+- **Bits of an array of vectors on a port are read in the right order (#632). Crossings that were
+  hidden come back.** For `logic [3:0] a [0:3]` the vector's range was taken for the first index
+  of `a[1][2]`. With such an array on a port `logic [3:0] v [3:0]`, the crossing of the element
+  that is read was hidden, and one that is not read was listed. No schema or IR version change.
+
 - **A `set_case_analysis` value goes on through plain copies and inversions (#428). More
   crossings can be hidden.** With `scan_mode` tied, `assign func_mode = ~scan_mode;` left
   `func_mode` a free select, so the crossing that its mux does not pick stayed listed. The value

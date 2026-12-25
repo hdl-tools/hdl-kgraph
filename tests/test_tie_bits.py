@@ -269,6 +269,39 @@ endmodule
         assert sum(row["flop_count"] for row in payload.get("rdc_crossings", ())) == left
 
 
+_ARRAY = """module top(input logic ca, cb, input logic [3:0] i, output logic [3:0] q);
+  logic [3:0] m [2];
+  logic w0, w1, w2, w3;
+  always_ff @(posedge ca) begin m[0] <= i; m[1] <= i; end
+  assign w0 = ~m[0][0];
+  assign w1 = ~m[1][1];
+  assign w2 = ~m[0][2];
+  assign w3 = ~m[1][3];
+  always_ff @(posedge cb) q[0] <= w0;
+  always_ff @(posedge cb) q[1] <= w1;
+  always_ff @(posedge cb) q[2] <= w2;
+  always_ff @(posedge cb) q[3] <= w3;
+endmodule
+"""
+
+
+@pytest.mark.parametrize(
+    ("ties", "hidden"),
+    [
+        # `m` has two elements of four bits: these are four of eight bits, not all.
+        (["{m[*][0]}", "{m[*][1]}"], "01"),
+        (["{m[1][3]}"], "3"),
+        (["{m[0][*]}"], "02"),
+        ([f"{{m[*][{n}]}}" for n in range(4)], "0123"),
+        (["{m[0][3:0] m[1][3:0]}"], "0123"),
+    ],
+)
+def test_an_array_of_vectors(ties: list[str], hidden: str, tmp_path: Path) -> None:
+    payload = _build(tmp_path, _ARRAY, *(f"0 [get_nets {tie}]" for tie in ties))
+    assert _hidden(tmp_path, payload) & set("0123") == set(hidden)
+    assert "unmatched_names" not in payload
+
+
 def test_update_is_a_build(tmp_path: Path, fixtures_dir: Path) -> None:
     text = _text(fixtures_dir)
     old, new = tmp_path / "old", tmp_path / "new"
@@ -306,7 +339,12 @@ def test_update_is_a_build(tmp_path: Path, fixtures_dir: Path) -> None:
         (REGISTER_QUERY, "u/s_reg_3__1_/Q", "s", "[3][1]"),
         (REGISTER_QUERY, "s_reg", "s", ""),
         (REGISTER_QUERY, "s_3__reg/Q", "s_3_", ""),
+        (REGISTER_QUERY, "u|s_reg[3]|Q", "s", "[3]"),  # set_hierarchy_separator
+        (REGISTER_QUERY, "u.s_reg_3_.[qQ]", "s", "[3]"),
+        (REGISTER_QUERY, "u|s_reg|[qQ]", "s", ""),
+        (REGISTER_QUERY, "x_reg_1_/s_reg/Q", "s", ""),
         (BLACK_BOX_QUERY, "u/Y[3]", "s", None),
+        (BLACK_BOX_QUERY, "u/Y[*]", "s", "[*]"),
     ],
 )
 def test_the_bits_an_object_names(query: str, pattern: str, name: str, select: str | None) -> None:
