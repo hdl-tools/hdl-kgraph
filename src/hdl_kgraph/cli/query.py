@@ -33,9 +33,9 @@ from hdl_kgraph.graph.clocks import (
     other_object_hint,
     other_top_hint,
     other_top_owner,
-    pin_flop_option,
     register_object_hint,
 )
+from hdl_kgraph.graph.pin_flops import pin_hint
 from hdl_kgraph.graph.synchronizers import is_unsynchronized
 from hdl_kgraph.schema import NodeKind
 from hdl_kgraph.storage.query import GraphQuery
@@ -374,7 +374,7 @@ def _cdc_unmatched_note(payload: dict) -> str:
         + ", ".join(
             f"{r['name']} (-{r.get('role')} {r.get('direction')} pin{noted_pins(r)}, "
             f"{r.get('file')}:{r.get('line')}"
-            + (f"; name {pin_flop_option(str(r.get('role')), r['flop'])}" if r.get("flop") else "")
+            + (f"; name {hint}" if (hint := pin_hint(r)) else "")
             + ")"
             for r in pins
         )

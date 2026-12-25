@@ -48,6 +48,13 @@ the major version, and schema changes ship with a migration.
   the bits a crossing takes are not known, the warning and the note of `query cdc` listed three other
   reasons. Each now has a text of its own, and the `sdc_undecided_false_path` entry has a `reason`
   (`instances` or `bits`), last. The other texts are unchanged. No schema or IR version change.
+- **The note on a false path that ends at a pin of an instance says what to write in more cases
+  (#430).** `-to [get_pins u/cb]` on a clock pin waived nothing without a word: it now has a
+  `sdc_pin_direction` entry and a warning, and both roles name the SDC clock (`clocks`) and the flops.
+  A flop behind plain copies or inversions (`assign q = q_int;`) is found, one in a generate block is
+  named with its block, and several flops are all named (`flops`). A flop is named only when it
+  launches or captures a crossing in that instance. No crossing is waived or listed that was not
+  before, and there is no schema or IR version change.
 
 - **A VHDL instance that connects by position goes by the ports of its component (#696). More
   crossings are listed.** With `component ea is port (d, ck : ...)` and `u : ea port map (a, cb,

@@ -69,6 +69,7 @@ from hdl_kgraph.graph.elements import (
     port_read_from,
 )
 from hdl_kgraph.graph.path_bits import ObjectBits
+from hdl_kgraph.graph.pin_flops import pin_direction_notes
 from hdl_kgraph.graph.port_expressions import (
     ExpressionRow,
     PortExpression,
@@ -1739,7 +1740,7 @@ def _declared_safe_crossings(
     all_clock_roots: set[str] = set().union(*id_roots.values()) if id_roots else set()
 
     async_pairs: set[frozenset[str]] = set()
-    paths = clocks.FalsePaths(all_clock_roots)
+    paths = clocks.FalsePaths(all_clock_roots, name_roots)
     # The black-box pin objects of each false path (#282), read with its others.
     box_objects: dict[str, list[tuple[str, clocks.BlackBoxNet]]] = defaultdict(list)
     for tc_id, pattern, box in _sql_black_box_constraint_objects(conn, black_box, skip):
@@ -3022,15 +3023,16 @@ def _cdc_suspects(
         clocks.port_direction_notes(constraints, safe.paths.misdirected),
         clocks.port_direction_applied_notes(constraints, safe.paths.misdirected_applied),
         readings,
-        clocks.pin_direction_notes(  # #391
+        pin_direction_notes(  # #391
             constraints,
-            safe.paths.hier_pins,
+            safe.paths,
             index,
             names.name,
             raw,
             view,
             resets,
-            safe.paths.mixed_pins,
+            facts,
+            in_blocks,
         ),
         _sql_clock_group_misses(conn, inactive),
         clock_notes,

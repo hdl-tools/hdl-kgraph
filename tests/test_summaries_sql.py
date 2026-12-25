@@ -774,6 +774,7 @@ _FIXTURE_SETS = [
     # alone and joint, plain and array (read as its net, noted with the flop
     # behind it), and an RDC crossing into the flop behind an output pin.
     ["sdc_hier_pins/plain.sv", "sdc_hier_pins/single.sdc"],
+    ["sdc_pin_flops/top.sv", "sdc_pin_flops/paths.sdc"],  # #430
     ["sdc_hier_pins/plain.sv", "sdc_hier_pins/joint.sdc"],
     ["sdc_hier_pins/array.sv", "sdc_hier_pins/array.sdc"],
     ["sdc_hier_pins/reset.sv", "sdc_hier_pins/joint.sdc"],
