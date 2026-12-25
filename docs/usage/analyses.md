@@ -2259,6 +2259,27 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   function it calls reads), neither gets a synchronizer from it. All nets of
   the name count in a module with a syntax error, and for a name that no block
   around it declares. A hierarchical name (`gg.a_q`) is not followed.
+- **Variables of a package and of `$unit` (#573).** `logic v;` in a package, or
+  outside of any module, is one net for the whole design. A crossing through it is
+  listed whether the units say `pk::v`, `v` after an `import` (`pk::*` or `pk::v`, in
+  the unit, its header or the file), `v` or `$unit::v`, and as an operand, a target, a
+  clock, a reset or the actual of a port. So is one through a signal of a VHDL package
+  (`use work.pk.all;`, or `work.pk.v`). A unit's own `v` hides the others, an import of
+  the name comes before one of the whole package, and a package hands on what it
+  imports only with an `export`. Two packages that a unit imports whole and that both have a
+  `v` are both meant, at 0.6. Parameters, `const`s, enum members and functions of a
+  package are no nets. `$unit` ends with the file (and what it includes). A width counts as
+  declared: two flops do not synchronize a `logic [7:0]`. A package that is not in the build
+  gives a warning (`package 'pk' (of `pk::v`) is not in the build`), and a crossing
+  through `pk::v` is not listed; a bare `v` imported from it is an undeclared net,
+  whose width is not known, so two flops on it read `multi_bit_n_flop` (an implicit
+  net of a connection or an `assign` has one bit). Not followed: a bare `v` in the body of
+  a function or task, or any variable that a subroutine of a package uses (`pk::v` in a
+  subroutine of the module itself is followed), a static
+  member of a class (`cls::v`), and an SDC object (`get_nets v` names a net of the
+  hierarchy). `lint` says nothing of such a variable, as classes use them, too. If two
+  testbenches that are never run together use one variable, a crossing between them is
+  listed.
 - **A synchronizer in a package task of another file (#284).** The same
   inlining covers a package task called as `pkg::t()` or by the name an
   `import pkg::*` / `import pkg::t` (in the module or at file scope)

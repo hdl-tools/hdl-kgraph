@@ -318,6 +318,10 @@ _FIXTURE_SETS = [
     ["cdc_shared_synchronizer/top.sv"],
     ["cdc_shared_synchronizer/top.vhd"],
     ["cdc_shared_synchronizer/blocks.sv"],
+    # Variables of a package and of $unit (#573).
+    ["package_nets/pkg.sv", "package_nets/units.sv"],
+    ["package_nets/unit.sv", "package_nets/unit.svh"],
+    ["package_nets/pkg.vhd", "package_nets/units.vhd"],
     # #658: one buffer module on a clock and on data, without a plain net there.
     ["cdc_shared_clock_buffer/top.sv"],
     ["cdc_shared_clock_buffer/top.vhd"],

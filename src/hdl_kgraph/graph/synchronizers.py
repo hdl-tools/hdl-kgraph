@@ -382,11 +382,13 @@ class NetFacts:
     unpacked_dims: str = ""
     #: The numbers of the generate blocks it is declared in (#476).
     blocks: tuple[int, ...] = ()
+    #: No declaration was found, and it is no implicit net, which has one bit (#573).
+    undeclared: bool = False
 
     @property
     def wide(self) -> bool:
         """Whether the net has more than one bit (unknown counts as wide)."""
-        return multi_bit(self.type_text) or many_elements(self.unpacked_dims)
+        return self.undeclared or multi_bit(self.type_text) or many_elements(self.unpacked_dims)
 
 
 def proc_facts_from(language: str | None, attrs: Mapping[str, Any]) -> ProcFacts:
@@ -443,6 +445,7 @@ def net_facts_from(name: str, attrs: Mapping[str, Any]) -> NetFacts:
         output=str(attrs.get("direction")).lower() in ("output", "out", "buffer"),
         inout=str(attrs.get("direction")).lower() == "inout",
         unpacked_dims=str(attrs.get("unpacked_dims") or ""),
+        undeclared=bool(attrs.get("undeclared")),
         blocks=tuple(attrs.get("blocks") or ()),
     )
 

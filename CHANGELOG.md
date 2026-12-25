@@ -375,6 +375,20 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A crossing through a variable of a package or of `$unit` is listed (#573).** `pk::v`,
+  `v` after `import pk::*`, and a `v` declared outside of any module had no net, so a crossing through
+  one was hidden, even with both flops in one module; so was one through `work.pk.v`
+  in VHDL, and through a clock or a reset of a package. Each is now one net for the whole design, in the
+  crossings of clocks and resets, `query drivers`, `search` and `tree`. **More crossings are
+  listed**, and a design that shares its nets this way can get many. A package that is
+  not in the build gives a warning, as its variables cannot be followed. An undeclared net counts as wide
+  unless a connection or an `assign` makes it an implicit one-bit net, so two
+  flops on a `v` that comes from such a package read `multi_bit_n_flop` and not `n_flop`.
+  `{pk::K, a}` on a port is a copy of `a`, as `{K, a}` was. An `update` after an edit of a
+  package with variables links the whole design; other files are not parsed again. New edge kind
+  `refers_to`; no schema or IR version change. See
+  [the rules and what is not followed](docs/usage/analyses.md).
+
 - **A name in a generate block means the innermost net of that name around it (#476);
   false crossings are gone and hidden ones are listed.** A reference stood for every
   net of its name in the module. With `logic a_q;` in the module and in `begin : gg`,

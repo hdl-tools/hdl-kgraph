@@ -136,7 +136,14 @@ from hdl_kgraph.graph.selects import vhdl_select
 from hdl_kgraph.graph.synchronizers import multi_bit
 from hdl_kgraph.graph.uvm import derive_test_covers
 from hdl_kgraph.graph.vhdl_bindings import Binding, Target, covered, governing
-from hdl_kgraph.ids import file_node_id, parse_node_id, stub_node_id
+from hdl_kgraph.ids import (
+    file_node_id,
+    is_named,
+    is_placeholder,
+    package_net_id,
+    parse_node_id,
+    stub_node_id,
+)
 from hdl_kgraph.names import (
     EXTENDED_ID,
     is_extended,
@@ -262,6 +269,7 @@ _PASS2_EDGE_KINDS = frozenset(
         EdgeKind.REFERENCES_FILE,
         EdgeKind.GENERATED_FROM,
         EdgeKind.INVOKES,
+        EdgeKind.REFERS_TO,
     }
 )
 #: Edge kinds that come directly from a unit's IR, not from resolution.
@@ -763,6 +771,9 @@ _PORT_DIRECTION_FLOW: dict[str, tuple[EdgeKind, ...]] = {
 }
 
 _IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
+#: The same, one with its package (``work.pk.v``; ``pk::v``, ``$unit::v``) as one (#573).
+_WORK_IDENT_RE = re.compile(r"(?:\bwork\.[A-Za-z]\w*\.)?[A-Za-z_][\w$]*", re.IGNORECASE)
+_SCOPED_IDENT_RE = re.compile(r"(?:(?:\$unit|[A-Za-z_][\w$]*)\s*::\s*)*[A-Za-z_][\w$]*")
 #: Sized/based literals and char/bit-string literals, stripped before lexing
 #: identifiers out of an actual expression (``2'b00`` is not a read of b00).
 _LITERAL_RE = re.compile(r"'s?[bBoOdDhH][0-9a-fA-FxXzZ?_]+|'.'?|\"[^\"]*\"")
@@ -805,7 +816,7 @@ _EXPR_KEYWORDS = frozenset(
 )
 
 
-_SELECT_HEAD_RE = re.compile(r"\s*([A-Za-z_][A-Za-z0-9_$]*)\s*\[")
+_SELECT_HEAD_RE = re.compile(r"\s*((?:\$?[A-Za-z_][\w$]*::)?[A-Za-z_][A-Za-z0-9_$]*)\s*\[")
 
 
 def _select_shape(expr_text: str) -> tuple[str, str] | None:
@@ -863,8 +874,13 @@ def _lex_identifiers(expr_text: str, vhdl: bool = False) -> list[str]:
     out: list[str] = []
     if vhdl and "\\" in expr_text:
         tokens = vhdl_identifiers(expr_text)
+    elif vhdl:
+        tokens = _WORK_IDENT_RE.findall(_LITERAL_RE.sub(" ", expr_text))
     else:
         tokens = _IDENT_RE.findall(_LITERAL_RE.sub(" ", expr_text))
+        if "::" in expr_text:
+            scoped = _SCOPED_IDENT_RE.findall(_LITERAL_RE.sub(" ", expr_text))
+            tokens = ["".join(token.split()) for token in scoped]
     for token in tokens:
         if token.lower() in _EXPR_KEYWORDS or token in seen:
             continue
@@ -1082,7 +1098,12 @@ class _Linker:
         self._ports_of: dict[str, list[str] | None] = {}
         #: VHDL unit -> ``(package, library, symbol)`` of its ``use`` clauses.
         self._used_packages: defaultdict[str, list[tuple[str, str | None, str]]] = defaultdict(list)
-
+        #: SV scope -> ``(package, symbol)`` of its imports, ``*`` for all (#573).
+        self._imports: defaultdict[str, list[tuple[str, str]]] = defaultdict(list)
+        #: File -> name -> the nets declared in its ``$unit``.
+        self._unit_nets: dict[str, dict[str, list[str]]] = {}
+        #: The packages that are not in the build -> the first ``pk::x`` that needs it.
+        self._missing_packages: dict[str, str] = {}
         seen_local: set[tuple[str, str, EdgeKind]] = set()
         for ir in file_irs:
             for node in ir.nodes:
@@ -1094,6 +1115,8 @@ class _Linker:
                 _add_node(self.graph, node, node_unit(node, ir.path))
                 self.node_obj[node.id] = node
                 self.node_file[node.id] = ir.path
+                if node.attrs.get("shared"):
+                    continue
                 self.definitions[(node.kind, node.name)].append(node.id)
                 self.definitions_ci[(node.kind, vhdl_name(node.name))].append(node.id)
         for ir in file_irs:
@@ -1137,6 +1160,27 @@ class _Linker:
             f"{origin}) materialized as unresolved stub"
         )
 
+    def note_packages(self, file_irs: Iterable[FileIR]) -> None:
+        """Record what a name that a unit of *file_irs* does not declare can mean
+        (#573): the packages each scope uses, and the nets of ``$unit``."""
+        for ir in file_irs:
+            for ref in ir.unresolved_refs:
+                if ref.edge_kind is EdgeKind.USES_PACKAGE:
+                    self._used_packages[ref.src_id].append(
+                        (
+                            ref.target_name,
+                            ref.attrs.get("library"),
+                            str(ref.attrs.get("symbol") or ""),
+                        )
+                    )
+                elif ref.edge_kind is EdgeKind.IMPORTS:
+                    symbol = str(ref.attrs.get("symbol") or "*")
+                    self._imports[ref.src_id].append((ref.target_name, symbol))
+            for node in ir.nodes:
+                if node.attrs.get("shared") == "unit":
+                    nets = self._unit_nets.setdefault(ir.path, {})
+                    nets.setdefault(node.name, []).append(node.id)
+
     def note_positional(self, file_irs: Iterable[FileIR]) -> None:
         """Record the positional lists of *file_irs*, whose refs resolve next:
         what a connection binds to depends on the others of its list (#487)."""
@@ -1150,20 +1194,13 @@ class _Linker:
 
     def link(self, file_irs: list[FileIR]) -> None:
         self.note_positional(file_irs)
+        self.note_packages(file_irs)
         # BINDS first: configuration bindings must be on record before the
         # component instantiations they override resolve.
         deferred: list[UnresolvedRef] = []
         inner: list[UnresolvedRef] = []
         for ir in file_irs:
             for ref in ir.unresolved_refs:
-                if ref.edge_kind is EdgeKind.USES_PACKAGE:
-                    self._used_packages[ref.src_id].append(
-                        (
-                            ref.target_name,
-                            ref.attrs.get("library"),
-                            str(ref.attrs.get("symbol") or ""),
-                        )
-                    )
                 self.ref_records.append(
                     RefRecord(
                         file=ir.path,
@@ -1567,7 +1604,7 @@ class _Linker:
                 scopes.extend(candidates)
         for scope in scopes:
             for child in self.children.get(scope, []):
-                if child.kind is NodeKind.SIGNAL and child.attrs.get("unresolved"):
+                if child.kind is NodeKind.SIGNAL and is_placeholder(child.attrs):
                     continue
                 index[child.name].append(child)
                 if child.kind is NodeKind.ENUM:
@@ -1700,7 +1737,140 @@ class _Linker:
             return [n.id for n in selected], CONFIDENCE_AMBIGUOUS
         if matches:
             return [], 0.0
+        if "::" in name:
+            return self._package_net(unit_id, name)
+        if name.startswith("work."):
+            nets = self._used_nets(unit_id, name)
+            return self._of_nets(nets) if nets else ([], 0.0)
+        if nets := self._shared_nets(unit_id, name):
+            return self._of_nets(nets)
         return [self._stub_child(unit_id, NodeKind.SIGNAL, name)], CONFIDENCE_AMBIGUOUS
+
+    # -- nets of packages and of $unit (#573) ------------------------------------
+
+    def _of_nets(self, nets: list[Node]) -> tuple[list[str], float]:
+        """(ids, confidence) of the like-named *nets* of one scope of the design."""
+        nets = [n for n in nets if not n.attrs.get("conditional")] or nets
+        return [n.id for n in nets], (
+            CONFIDENCE_RESOLVED if len(nets) == 1 else CONFIDENCE_AMBIGUOUS
+        )
+
+    def _package_net(self, unit_id: str, name: str) -> tuple[list[str], float]:
+        """The net of *unit_id* that stands for ``pk::v`` or ``$unit::v``: a node with
+        that name, as the facts of a process know a net by its name, that a
+        ``REFERS_TO`` edge ties to the package's own. ([], 0) for what is no net."""
+        package, _, item = name.partition("::")
+        if package == "$unit":
+            nets = self._file_nets(unit_id, item)
+        else:
+            nets = self._items_of(package, item, unit_id)
+            if not any(
+                self.definitions.get((kind, package)) for kind in (NodeKind.PACKAGE, NodeKind.CLASS)
+            ):
+                self._missing_packages.setdefault(package, name)
+        nets = [n for n in nets if n.kind is NodeKind.SIGNAL]
+        if not nets:
+            return [], 0.0
+        ids, confidence = self._of_nets(nets)
+        net = package_net_id(unit_id, name)
+        if net not in self.graph:
+            first = self.node_obj[ids[0]].attrs
+            node = Node(
+                id=net,
+                kind=NodeKind.SIGNAL,
+                name=name,
+                qualified_name=f"{self.node_obj[unit_id].qualified_name}.{name}",
+                language=Language.SYSTEMVERILOG,
+                attrs={k: first[k] for k in ("type_text", "unpacked_dims") if k in first}
+                | {"refers_to": self.node_obj[ids[0]].qualified_name},
+            )
+            _add_node(self.graph, node)
+            self.node_obj[net] = node
+        if not self.graph.has_edge(unit_id, net):
+            _add_edge(self.graph, Edge(src=unit_id, dst=net, kind=EdgeKind.DECLARES))
+        for target in ids:
+            if not self.graph.has_edge(net, target):
+                self._emit_edge(net, target, EdgeKind.REFERS_TO, confidence, {})
+        return [net], confidence
+
+    def _items_of(
+        self, package: str, name: str, src_id: str, seen: frozenset[str] = frozenset()
+    ) -> list[Node]:
+        """What the SV *package* has under *name*: its own, else what it exports."""
+        found = list(self.definitions.get((NodeKind.PACKAGE, package), ()))
+        if len(found) > 1:
+            found, _confidence = self._score(found, src_id)
+        items = [n for pkg in found for n in self._scope_index_for(pkg).get(name, ())]
+        if items or package in seen:
+            return items
+        return [
+            item
+            for pkg in found
+            for other, symbol in self.node_obj[pkg].attrs.get("exports") or ()
+            if symbol in ("*", name)
+            for item in self._items_of(other, name, src_id, seen | {package})
+        ]
+
+    def _file_nets(self, unit_id: str, name: str) -> list[Node]:
+        """The nets called *name* of the ``$unit`` that *unit_id* is compiled in."""
+        nets = self._unit_nets.get(self.node_file.get(unit_id, ""), {})
+        return [self.node_obj[net] for net in nets.get(name, ())]
+
+    def _shared_nets(self, unit_id: str, name: str) -> list[Node]:
+        """The nets that *name*, which *unit_id* does not declare, means: of a
+        package it uses, else of ``$unit``. The innermost scope that knows the name
+        decides, an import of the name before one of all; none if it means
+        something else there."""
+        unit = self.node_obj[unit_id]
+        if unit.language is Language.VHDL:
+            return self._used_nets(unit_id, name)
+        file_scope = file_node_id(self.node_file.get(unit_id, ""))
+        scopes = [unit_id]
+        while (above := self.parent.get(scopes[-1])) is not None and above not in scopes:
+            scopes.append(above)
+        for scope in [s for s in scopes if s != file_scope] + [file_scope]:
+            if scope == file_scope and (nets := self._file_nets(unit_id, name)):
+                return nets
+            held = self._imports.get(scope, ())
+            for wanted in (name, "*"):
+                items = {
+                    item.id: item
+                    for package, symbol in held
+                    if symbol == wanted
+                    for item in self._items_of(package, name, unit_id)
+                }
+                if items:
+                    return [n for n in items.values() if n.kind is NodeKind.SIGNAL]
+        return []
+
+    def _used_nets(self, unit_id: str, name: str) -> list[Node]:
+        """The signals called *name* of the packages that the VHDL unit *unit_id*, or
+        its entity, uses; the one that ``work.pk.v`` names."""
+        if name.startswith("work."):
+            _work, package, name = name.split(".")
+            packages = self._filter_library(
+                list(self.definitions.get((NodeKind.VHDL_PACKAGE, package), ())),
+                _VHDL_DEFAULT_LIBRARY,
+                unit_id,
+            )
+        else:
+            packages = self._packages_with(unit_id, name)
+        found = {
+            child.id: child
+            for package in packages
+            for child in self.children.get(package, [])
+            if child.kind is NodeKind.SIGNAL and child.name == name
+        }
+        return list(found.values())
+
+    def warn_missing_packages(self) -> None:
+        """Say which packages ``pk::x`` names that the build does not hold: a variable
+        of one has no net (#573)."""
+        for package, name in sorted(self._missing_packages.items()):
+            self.warnings.append(
+                f"package '{package}' (of `{name}`) is not in the build: a crossing "
+                "through a variable of it is not listed"
+            )
 
     def _resolve_scoped(self, ref: UnresolvedRef) -> None:
         unit_id = self._enclosing_unit_id(ref.src_id)
@@ -1845,11 +2015,7 @@ class _Linker:
         matches = self._scope_index_for(unit_id).get(name)
         if matches:
             return any(n.kind in _SIGNAL_KINDS for n in matches)
-        return any(
-            child.kind is NodeKind.SIGNAL and child.name == name
-            for found in self._packages_with(unit_id, name)
-            for child in self.children.get(found, [])
-        )
+        return bool(self._used_nets(unit_id, name))
 
     # -- cocotb (M8): resolve against the heuristically-chosen DUT module ---------
 
@@ -4413,6 +4579,8 @@ class _Linker:
             return
         vhdl = self._src_language(ref) is Language.VHDL
         lexed = _lex_identifiers(actual_text, vhdl)
+        if vhdl and len(lexed) == 1 and lexed[0] == actual_text.strip():
+            actual_text = lexed[0].rpartition(".")[2]  # ``work.pk.v`` is ``v`` (#573)
         # What the text does not name as such: an escaped name, a net that a
         # function called in it reads (#520).
         facts = ref.attrs.get("expr_facts") or {}
@@ -4527,7 +4695,8 @@ class _Linker:
         variable of an enclosing generate ``for`` (``attrs["genvars"]``, from the
         parser) and ``W`` a constant (a name resolving to no signal) name ``x``.
         A select with any other name in it — a run-time index, or a name the
-        design does not declare — is dynamic: ``None``, as for any expression.
+        design does not declare — is dynamic: ``None``, as for any expression. So is
+        one with a name of a package (``x[pk::K]``), which may not be in the build.
         """
         shape = _select_shape(actual_text)
         if shape is None:
@@ -4536,7 +4705,7 @@ class _Linker:
         genvars = {str(g) for g in ref.attrs.get("genvars") or ()}
         signals = {name: targets for name, targets, _cap in resolved}
         for name in _lex_identifiers(index_text):
-            if name not in genvars and signals.get(name, []):
+            if name not in genvars and ("::" in name or signals.get(name, [])):
                 return None  # a signal (or an undeclared name) in the index
         return base_name if signals.get(base_name) else None
 
@@ -4866,6 +5035,8 @@ def link_graph(
     file_irs = split_header_copies(file_irs)
     linker = _Linker(file_irs, root, hierarchy_separator=hierarchy_separator)
     linker.link(file_irs)
+    linker.warn_missing_packages()
+    _settle_implicit_nets(linker)
     for edge in derive_test_covers(linker.graph):
         # The guarded path, so a derived edge can never reintroduce the
         # attribute-less nodes networkx auto-creates for unknown endpoints.
@@ -4999,7 +5170,7 @@ def link_incremental(
     for node_id, data in prior_graph.nodes(data=True):
         node = _node_from_data(node_id, data)
         linker.node_obj[node_id] = node
-        if not node.attrs.get("unresolved"):
+        if is_named(node.attrs):
             linker.definitions[(node.kind, node.name)].append(node_id)
             linker.definitions_ci[(node.kind, vhdl_name(node.name))].append(node_id)
     for src, dst, data in prior_graph.edges(data=True):
@@ -5052,6 +5223,7 @@ def link_incremental(
         ):
             prior_graph.nodes[src]["attrs"].pop("flat_ambiguous", None)
     linker.note_positional(file_irs)
+    linker.note_packages(file_irs)
     for ir in file_irs:
         live_unit = ir.path in dirty_files
         for ref in ir.unresolved_refs:
@@ -5072,6 +5244,7 @@ def link_incremental(
 
     # 4. Settle the undeclared nets, GC orphaned stubs, then re-derive
     #    TEST_COVERS over the spliced graph.
+    linker.warn_missing_packages()
     _settle_implicit_nets(linker)
     _gc_orphan_stubs(prior_graph)
     for edge in derive_test_covers(linker.graph):
@@ -5164,6 +5337,20 @@ def _remove_unit_edges(graph: nx.MultiDiGraph, src: str, dst: str, kind: EdgeKin
     return bool(keys)
 
 
+def _makes_net(linker: _Linker, src: str, edge: Mapping[str, Any]) -> bool:
+    """Whether the reference *edge* of *src* declares the undeclared net it names (LRM
+    6.10): a connection, that of a gate too, or the target of a continuous assignment."""
+    source = linker.node_obj.get(src)
+    if source is None or source.language is Language.VHDL:
+        return False
+    if edge["attrs"].get("derived") == "connects":
+        return True
+    style = source.attrs.get("style")
+    return style in ("gate", "primitive") or (
+        edge["kind"] is EdgeKind.DRIVES and style == "continuous_assign"
+    )
+
+
 def _settle_implicit_nets(linker: _Linker) -> None:
     """Give each stub of an undeclared net a DECLARES edge from the scopes that
     refer to it, and from no other (#495).
@@ -5172,7 +5359,10 @@ def _settle_implicit_nets(linker: _Linker) -> None:
     files share it, and a reference that goes or comes changes which of them
     declare it. The references of the others are not re-resolved. With one
     declaring scope there is nothing to settle: the stub goes with its last
-    reference (:func:`_gc_orphan_stubs`)."""
+    reference (:func:`_gc_orphan_stubs`).
+
+    One that no reference makes an implicit net, of one bit (LRM 6.10), is
+    ``undeclared``: its width is not known (#573)."""
     graph = linker.graph
     for net, data in list(graph.nodes(data=True)):
         attrs = data.get("attrs", {})
@@ -5183,6 +5373,9 @@ def _settle_implicit_nets(linker: _Linker) -> None:
         ):
             continue
         edges = list(graph.in_edges(net, keys=True, data=True))
+        attrs.pop("undeclared", None)
+        if not any(_makes_net(linker, src, d) for src, _, _, d in edges):
+            attrs["undeclared"] = True
         declared = {src for src, _, _, d in edges if d["kind"] is EdgeKind.DECLARES}
         if len(declared) == 1:
             continue
@@ -5202,13 +5395,14 @@ def _gc_orphan_stubs(graph: nx.MultiDiGraph) -> None:
     incremental re-resolution some prior stubs (e.g. for a module that was just
     re-added, so its instances now resolve to the real node) are left with no
     non-``DECLARES`` edge. Such a stub — and the stub-child subtree it hosts —
-    is dropped so the node set matches a full build exactly.
+    is dropped so the node set matches a full build exactly. So is the net that
+    stands for ``pk::v`` in a unit (#573) with its last reference.
     """
-    stubs = {n for n, d in graph.nodes(data=True) if d["attrs"].get("unresolved")}
+    stubs = {n for n, d in graph.nodes(data=True) if is_placeholder(d["attrs"])}
 
     def _anchored(node_id: str) -> bool:
         return any(
-            d["kind"] is not EdgeKind.DECLARES
+            d["kind"] not in (EdgeKind.DECLARES, EdgeKind.REFERS_TO)
             for _, _, d in (
                 *graph.in_edges(node_id, data=True),
                 *graph.out_edges(node_id, data=True),

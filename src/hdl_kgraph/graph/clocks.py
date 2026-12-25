@@ -197,6 +197,7 @@ from hdl_kgraph.graph.port_expressions import (
     port_expressions,
 )
 from hdl_kgraph.graph.selects import SOME_BIT
+from hdl_kgraph.ids import PACKAGE_NET, is_named
 from hdl_kgraph.names import (
     EXTENDED_ID,
     is_extended,
@@ -346,7 +347,8 @@ class _UnionFind:
         ra, rb = self.find(a), self.find(b)
         if ra != rb:
             # Deterministic root choice: lexicographically smaller id wins.
-            if rb < ra:
+            # What stands for ``pk::v`` in a unit (#573) names no other net.
+            if (PACKAGE_NET in rb, rb) < (PACKAGE_NET in ra, ra):
                 ra, rb = rb, ra
             self._parent[rb] = ra
 
@@ -409,7 +411,8 @@ def alias_bindings(g: nx.MultiDiGraph) -> list[Binding]:
     """:func:`alias_pairs` with the binding instance and edge confidence kept.
 
     The per-instance expansion (#180) needs to know *which* instance bound a
-    formal to an actual — the pair alone cannot say. SQL twin:
+    formal to an actual — the pair alone cannot say. ``""`` is none: a net of the
+    unit that is one of a package, in every instance (#573). SQL twin:
     ``storage.summaries._alias_bindings``.
     """
     bindings: list[Binding] = []
@@ -423,6 +426,8 @@ def alias_bindings(g: nx.MultiDiGraph) -> list[Binding]:
             continue  # an expression actual is not a net alias
         for formal in _formal_ports(g, inst_id, str(attrs.get("via_port", ""))):
             bindings.append((inst_id, formal, actual, data["confidence"]))
+    for net, target, data in _edges(g, EdgeKind.REFERS_TO):
+        bindings.append(("", net, target, data["confidence"]))
     return bindings
 
 
@@ -1128,6 +1133,12 @@ class Hierarchy(Protocol):
 
     def clocks_of(self, net: str) -> list[tuple[str, str]]: ...
 
+    def shared_nets(self) -> set[str]: ...  # declared by a package or by $unit (#573)
+
+
+#: The nodes whose nets are one for all instances of the units that use them.
+SHARED_SCOPES = (NodeKind.PACKAGE, NodeKind.VHDL_PACKAGE, NodeKind.FILE)
+
 
 class GraphHierarchy:
     """:class:`Hierarchy` over a materialised graph."""
@@ -1167,6 +1178,15 @@ class GraphHierarchy:
 
     def implemented(self, ids: Iterable[str]) -> dict[str, list[str]]:
         return self._collect(ids, EdgeKind.IMPLEMENTS, outgoing=True)
+
+    def shared_nets(self) -> set[str]:
+        scopes = [n for n, data in self._g.nodes(data=True) if data["kind"] in SHARED_SCOPES]
+        return {
+            net
+            for nets in self.children(scopes).values()
+            for net in nets
+            if self._g.nodes[net]["kind"] is NodeKind.SIGNAL
+        }
 
     def kinds(self, ids: Iterable[str]) -> dict[str, str]:
         return {n: self._g.nodes[n]["kind"].value for n in ids if n in self._g}
@@ -1346,6 +1366,9 @@ class InstanceContexts:
         """*bindings* re-keyed as in :meth:`pairs`, each with its instance."""
         out: list[Binding] = []
         for inst, formal, actual, conf in bindings:
+            if not inst:
+                out.extend((inst, net, actual, conf) for net in self.copies(formal))
+                continue
             steps = self.steps(inst)
             inst = step_id(inst)
             parent = self.owner.get(inst)
@@ -2224,9 +2247,13 @@ def unbound_formals(
     bindings: Iterable[Binding], hierarchy: Callable[[], Hierarchy]
 ) -> Callable[[list[str]], list[Binding]]:
     """For :func:`reset_data_formals`: a binding to a net of its own for each
-    instance of its module that leaves a formal port open."""
+    instance of its module that leaves a formal port open. A net that stands for
+    one of a package (#573) is no port."""
+    bindings = list(bindings)
+    names = {formal for inst, formal, _actual, _conf in bindings if not inst}
 
     def unbound(formals: list[str]) -> list[Binding]:
+        formals = [formal for formal in formals if formal not in names]
         if not formals:
             return []
         h = hierarchy()
@@ -6699,7 +6726,7 @@ def graph_named(g: nx.MultiDiGraph) -> Callable[[str, str], list[str]]:
         kind = data["kind"]
         attrs = data.get("attrs") or {}
         if kind in (NodeKind.PORT, NodeKind.SIGNAL):
-            if attrs.get("unresolved") or attrs.get("source") == "elaborated":
+            if not is_named(attrs) or attrs.get("source") == "elaborated":
                 continue
             if kind is NodeKind.PORT:
                 by_name[("ports", str(data["name"]))].append(node_id)
@@ -13208,7 +13235,7 @@ def graph_nets_named(g: nx.MultiDiGraph, any_case: bool = True) -> Callable[[str
         if data["kind"] not in (NodeKind.PORT, NodeKind.SIGNAL):
             continue
         attrs = data.get("attrs") or {}
-        if attrs.get("unresolved") or attrs.get("source") == "elaborated":
+        if not is_named(attrs) or attrs.get("source") == "elaborated":
             continue
         if any_case and attrs.get("generate"):
             continue
