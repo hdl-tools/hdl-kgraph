@@ -269,6 +269,13 @@ class GraphQuery:
             self._store._check_version(conn)
             graph = nx.MultiDiGraph()
             sig_ids = self._ids_by_name(conn, (NodeKind.SIGNAL.value, NodeKind.PORT.value), signal)
+            sig_ids = [
+                *sig_ids,
+                *sorted(
+                    self._hydrate_in_edges(graph, conn, sig_ids, (EdgeKind.REFERS_TO,))
+                    - set(sig_ids)
+                ),
+            ]
             self._hydrate_nodes(graph, conn, sig_ids)
             # Each signal's owning unit (reached by climbing reverse DECLARES)
             # must be present before we can scope by module.

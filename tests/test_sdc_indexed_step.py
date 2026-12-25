@@ -330,10 +330,10 @@ def test_a_black_box_cell(tmp_path: Path, fixtures_dir: Path, obj: str, net: str
 @pytest.mark.parametrize(
     ("line", "bound"),
     [
-        # A register's bit, not the instance s_reg0.
-        ("-to [get_cells {s_reg[0]}]", ["top.s"]),
-        ("-to [get_pins {s_reg[0]/D}]", ["top.s"]),
-        ("-to [get_cells {s*_reg[0]}]", ["top.s"]),
+        # A register's bits, not the instance s_reg0.
+        ("-to [get_cells {s_reg[0] s_reg[1]}]", ["top.s", "top.s"]),
+        ("-to [get_pins {s_reg[0]/D s_reg[1]/D}]", ["top.s", "top.s"]),
+        ("-to [get_cells {s*_reg[0] s*_reg[1]}]", ["top.s", "top.s"]),
         ("-to [get_cells s_reg0]", ["top.s_reg0"]),
     ],
 )
@@ -343,7 +343,7 @@ def test_a_register_bit(tmp_path: Path, fixtures_dir: Path, line: str, bound: li
     )
     assert ([net for net, _via in _bound(graph)], warnings) == (bound, [])
     waived = [e["signal_name"] for e in payload["cdc_suppressed"]]
-    assert waived == (["a"] if bound == ["top.s"] else ["x"])
+    assert waived == (["a"] if "top.s" in bound else ["x"])
 
 
 # -- real classes ------------------------------------------------------------------------

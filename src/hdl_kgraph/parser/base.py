@@ -106,8 +106,8 @@ RESET_NAME_RE = re.compile(
 #: A one-bit literal on the other side of a reset comparison: `1'b0`, `'0`, `0`.
 _BIT_LITERAL = r"(?:1?'[bBhHdD]?[01]|[01])"
 _IDENT = r"[A-Za-z_][A-Za-z0-9_$]*"
-#: A net or a part of one, without blanks: ``x``, ``x[0]``, ``x[i[1]]``, ``x.a``.
-_TERM = rf"{_IDENT}(?:\.{_IDENT}|\[(?:[^\[\]]|\[[^\[\]]*\])*\])*"
+#: A net or a part of one, without blanks: ``x``, ``x[0]``, ``x[i[1]]``, ``x.a``, ``pk::x``.
+_TERM = rf"(?:{_IDENT}::)?{_IDENT}(?:\.{_IDENT}|\[(?:[^\[\]]|\[[^\[\]]*\])*\])*"
 _TERM_RE = re.compile(_TERM)
 _RESET_TEST_RES = (
     re.compile(rf"[!~]?(?P<name>{_TERM})"),

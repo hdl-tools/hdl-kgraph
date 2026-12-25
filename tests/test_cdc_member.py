@@ -150,9 +150,10 @@ def test_a_clock_in_parentheses(tmp_path: Path, fixtures_dir: Path) -> None:
         ("n = h.sub.get(x);", {"h", "x"}),
         ("n = qu.pop_front();", {"qu"}),
         ("n = f(x).a;", {"x"}),
+        # A net or a constant of the package: the link knows which (#573).
+        ("n = (pk::K);", {"pk::K"}),
+        ("n = (pk::KP.a);", {"pk::KP"}),
         # A package, a class or an instance is no net.
-        ("n = (pk::K);", set()),
-        ("n = (pk::KP.a);", set()),
         ("n = pk::f(x);", {"x"}),
         ("n = u.get(x);", {"x"}),
         ("n = top.u.get(x);", {"x"}),

@@ -60,6 +60,17 @@ class Shapes:
             self._names.update(self._read_names([net]))
         return self._names.get(net, net)
 
+    def net_name(self, net: str) -> str:
+        return self._name(net)
+
+    def dimensions(self, net: str) -> list[tuple[int | None, int | None]] | None:
+        """:meth:`_dimensions`."""
+        return self._dimensions(net)
+
+    def size(self, dim: tuple[int | None, int | None]) -> int | None:
+        """The number of indexes of a dimension, ``None`` when it is not known."""
+        return self._size(dim)
+
     def _declared(self, net: str) -> Decl | None:
         if net not in self._decl:
             decls = [d for d in self._decls.lookup(self._name(net)) if d.id == net]
