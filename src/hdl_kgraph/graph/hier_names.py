@@ -11,6 +11,9 @@ no instance, like that of ``pk::v`` (#573).
 The edges are bindings of :func:`hdl_kgraph.graph.clocks.alias_bindings`, so the
 analysis per instance and the SDC paths need nothing else.
 
+An external name of VHDL (``<<signal .tb.u.q : std_logic>>``) is the same, but says
+where it starts: at the top level, or so many regions up. Nothing is searched for.
+
 The names are looked up when all else is linked, as they follow the instances. An
 element is not told from the others: ``g[1].p.q`` is ``p.q`` of every ``g``.
 """
@@ -23,7 +26,15 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from hdl_kgraph.ids import is_placeholder, package_net_id
-from hdl_kgraph.names import HierStep, hier_name, hier_steps, vhdl_name
+from hdl_kgraph.names import (
+    ExternalPath,
+    HierStep,
+    external_name,
+    external_path,
+    hier_name,
+    hier_steps,
+    vhdl_name,
+)
 from hdl_kgraph.schema import (
     CONFIDENCE_AMBIGUOUS,
     CONFIDENCE_RESOLVED,
@@ -76,6 +87,11 @@ def _labels(node: Node) -> list[str]:
     return out
 
 
+def _said(name: str) -> str:
+    """*name* as a warning says it: ``<<.tb.u.q>>`` for an external name."""
+    return name if external_path(name) is None else name[1:-1].replace("\\\\", "\\")
+
+
 class HierNames:
     """The hierarchical names of a linked design."""
 
@@ -86,12 +102,15 @@ class HierNames:
         self._instances: dict[str, list[str]] = defaultdict(list)
         self._targets: dict[str, list[str]] = defaultdict(list)
         self._bodies: dict[str, list[str]] = defaultdict(list)
+        #: Architecture -> its entity.
+        self._entities: dict[str, str] = {}
         for src, dst, data in self._graph.edges(data=True):
             if data["kind"] is EdgeKind.INSTANTIATES:
                 self._instances[dst].append(src)
                 self._targets[src].append(dst)
             elif data["kind"] is EdgeKind.IMPLEMENTS:
                 self._bodies[dst].append(src)
+                self._entities.setdefault(src, dst)
         #: ``(unit, name, blocks)`` -> the net that stands for it.
         self._nets: dict[tuple[str, str, tuple[int, ...]], str] = {}
         #: ``(unit, name)`` -> what :meth:`_above` found, and the units it looked into.
@@ -109,17 +128,18 @@ class HierNames:
 
     def _entity(self, unit: str) -> str:
         """What is instantiated of *unit*: the entity of an architecture."""
-        return next((e for e, archs in self._bodies.items() if unit in archs), unit)
+        return self._entities.get(unit, unit)
 
     def _unit_name(self, unit: str) -> str:
         node = self._node(unit)
         return str(node.attrs.get("of_entity") or node.name)
 
     def _children(self, unit: str, name: str) -> list[Node]:
-        """What *unit*, and each architecture of an entity, declares as *name*."""
+        """What *unit*, with each architecture of an entity or the entity of an
+        architecture, declares as *name*."""
         self._through.add(self._unit_name(unit))
         found: dict[str, Node] = {}
-        for body in (unit, *self._bodies.get(unit, ())):
+        for body in dict.fromkeys((unit, self._entity(unit), *self._bodies.get(unit, ()))):
             vhdl = self._node(body).language is Language.VHDL
             wanted = vhdl_name(name) if vhdl else name
             for child in self._linker.children.get(body, ()):
@@ -253,8 +273,9 @@ class HierNames:
         self._through = self._through | outer
         return own, constant
 
-    def _at_top(self, unit: str, steps: Sequence[HierStep]) -> str | None:
-        """The net in *unit* that stands for one of another top level (``glbl.GSR``)."""
+    def _at_top(self, unit: str, steps: Sequence[HierStep], name: str | None = None) -> str | None:
+        """The net in *unit*, called *name* there, that stands for one of another top
+        level (``glbl.GSR``)."""
         self._through.add(steps[0].name)
         for kind in _UNITS:
             for top in self._linker.definitions.get((kind, steps[0].name), ()):
@@ -262,11 +283,78 @@ class HierNames:
                     continue
                 net = self._net(top, steps[1:], [], ())
                 if net is not None:
-                    own = self._make(unit, hier_name(steps), ())
+                    own = self._make(unit, name or hier_name(steps), ())
                     self._tie(own, _Found(net, "", False), down=False, several=False)
                     self._graph.nodes[own]["attrs"]["far"] = True
                     return own
         return None
+
+    # -- external names of VHDL --------------------------------------------------------
+
+    def external(
+        self, unit: str, name: str, path: ExternalPath, src: str
+    ) -> tuple[list[str], float]:
+        """:meth:`resolve` for the external name *name* with *path*."""
+        self._through = {self._unit_name(unit)}
+        node = self._node(src)
+        labels, blocks = _labels(node), tuple(node.attrs.get("blocks") or ())
+        if path.root:
+            blocks = ()  # means the same everywhere in the unit
+        net, constant = self._external(unit, name, path, labels, blocks)
+        if net is None and path.root and not constant:
+            net = self._at_top(unit, path.steps, name)
+        return self._result(unit, name, net, constant)
+
+    def _external(
+        self,
+        unit: str,
+        name: str,
+        path: ExternalPath,
+        labels: list[str],
+        blocks: tuple[int, ...],
+        seen: frozenset[str] = frozenset(),
+    ) -> tuple[str | None, bool]:
+        """The net *name* of *unit* that stands for *path* from the generate statements
+        and blocks *blocks* with the *labels*, and whether it means no net."""
+        key = (unit, f"{name}#{'.'.join(map(str, blocks))}")
+        held = self._up.get(key)
+        if held is not None:
+            self._through |= held[2]
+            return held[0], held[1]
+        if len(seen) > MAX_UP:
+            return None, False
+        outer, self._through = self._through, {self._unit_name(unit)}
+        self._up[key] = (None, False, self._through)  # in a unit that holds itself
+        own: str | None = None
+        hits = _Hits()
+        here = len(blocks) - path.up
+        if path.root and self._unit_name(unit) == path.steps[0].name:
+            hits = self._look(unit, path.steps[1:], [], ())
+        elif not path.root and here >= 0:
+            hits = self._look(unit, path.steps, labels[:here], blocks[:here])
+        constant = hits.constant and not hits.nets
+        for found in hits.nets:
+            own = own or self._make(unit, name, blocks)
+            self._tie(own, found, down=True, several=len(hits.nets) > 1)
+        if not hits.nets and not constant and (path.root or here < 0):
+            for inst in sorted(set(self._instances.get(self._entity(unit), ()))):
+                parent = self._linker._enclosing_unit_id(inst)
+                if parent is None or parent in seen:
+                    continue
+                node = self._node(inst)
+                # The region that holds the instance is one up from the unit's own.
+                above = path if path.root else path._replace(up=-here - 1)
+                around = () if path.root else tuple(node.attrs.get("blocks") or ())
+                net, other = self._external(
+                    parent, external_name(above), above, _labels(node), around, seen | {unit}
+                )
+                constant = constant or other
+                if net is not None:
+                    own = own or self._make(unit, name, blocks)
+                    self._tie(own, _Found(net, inst), down=False, several=False)
+        self._up[key] = (own, constant and own is None, self._through)
+        self._through = self._through | outer
+        return own, constant and own is None
 
     # -- the nets --------------------------------------------------------------------
 
@@ -321,6 +409,13 @@ class HierNames:
             net, constant = self._above(unit, steps)
             if net is None and not constant:
                 net = self._at_top(unit, steps)
+        return self._result(unit, name, net, constant)
+
+    def _result(
+        self, unit: str, name: str, net: str | None, constant: bool
+    ) -> tuple[list[str], float]:
+        """What :meth:`resolve` returns for the *net* that *name* is; a stub for one that
+        is not in the design."""
         if net is None and constant:
             return [], 0.0
         if net is None:
@@ -358,7 +453,7 @@ class HierNames:
         out = []
         for unit, names in sorted(self._lost.items()):
             node = self._node(unit)
-            listed = ", ".join(f"`{name}`" for name in sorted(names)[:MAX_LISTED])
+            listed = ", ".join(f"`{_said(name)}`" for name in sorted(names)[:MAX_LISTED])
             more = len(names) - MAX_LISTED
             out.append(
                 f"{node.file}: {listed}{f' and {more} more' if more > 0 else ''} in "

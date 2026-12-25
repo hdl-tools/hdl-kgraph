@@ -82,7 +82,7 @@ from tree_sitter import Parser as TSParser
 from hdl_kgraph.graph import protocols
 from hdl_kgraph.graph.selects import nets_in, read_net_expr, vhdl_net_text, vhdl_select
 from hdl_kgraph.ids import decl_node_id, file_node_id, unique_node_id
-from hdl_kgraph.names import EXTENDED_ID, vhdl_identifiers, vhdl_name
+from hdl_kgraph.names import EXTENDED_ID, read_external_names, vhdl_identifiers, vhdl_name
 from hdl_kgraph.parser.base import (
     RESET_NAME_RE,
     SCOPED_KINDS,
@@ -1547,7 +1547,7 @@ class VhdlParser:
             attrs={"library": library},
         )
         ir.nodes.append(file_node)
-        source = text.encode()
+        source = read_external_names(text).encode()
         try:
             tree = self._parser.parse(source)
             source, aliases = without_aliases(tree.root_node, source)
