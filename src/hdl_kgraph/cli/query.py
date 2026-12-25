@@ -28,6 +28,7 @@ from hdl_kgraph.graph.clocks import (
     clock_object_hint,
     listed_nets,
     low_object_hint,
+    noted_pins,
     other_top_hint,
     other_top_owner,
     pin_flop_option,
@@ -161,6 +162,10 @@ def _cdc_static_note(payload: dict) -> str:
         return ""
     more = payload.get("static_net_count", len(nets)) - len(nets)
     named = ", ".join(nets) + (f", +{more} more" if more > 0 else "")
+    if carried := payload.get("static_derived", []):  # #428
+        more = payload["static_derived_count"] - len(carried)
+        named += "; and, by plain copies and inversions of them, " + ", ".join(carried)
+        named += f", +{more} more" if more > 0 else ""
     hidden = payload.get("static_suppressed_count", 0)
     if not hidden:
         return (
@@ -348,7 +353,7 @@ def _cdc_unmatched_note(payload: dict) -> str:
         "path startpoint or endpoint, so it is read as a point on the path, not as the flop behind "
         "it: "
         + ", ".join(
-            f"{r['name']} (-{r.get('role')} {r.get('direction')} pin, "
+            f"{r['name']} (-{r.get('role')} {r.get('direction')} pin{noted_pins(r)}, "
             f"{r.get('file')}:{r.get('line')}"
             + (f"; name {pin_flop_option(str(r.get('role')), r['flop'])}" if r.get("flop") else "")
             + ")"

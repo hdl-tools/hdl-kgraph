@@ -98,6 +98,7 @@ from hdl_kgraph.graph.bit_reach import BitReach
 from hdl_kgraph.graph.bits import BitFacts, ClockBits
 from hdl_kgraph.graph.branch_compiles import Compile, NetFlow, same_sources
 from hdl_kgraph.graph.port_expressions import PortExpression
+from hdl_kgraph.graph.tie_copies import carry_ties
 
 #: The reasons a reset-domain crossing is reported, in precedence order.
 RDC_REASONS = (
@@ -384,13 +385,16 @@ def rdc_crossings(
     by_reset = per_reset(groups)
     held = ties.held(view, static_nets)
     tied = held.roots
+    values, reads, _nets = carry_ties(
+        view, held, static_nets, index.reads, index.drives, index.readers, index.drivers, facts
+    )
     drops = clocks.tied_drops(
         index.reads,
         index.readers,
-        tied,
+        values,
         facts,
         index.expressions,
-        held.reads,
+        reads,
         index.proc_domain.keys() | index.ambiguous,
     )
     # The flops on a tied pin (#657), which the reset does not reach.

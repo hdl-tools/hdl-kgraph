@@ -1487,6 +1487,18 @@ database another version of the tool wrote (#526); until then such a register ha
 attr, table or metadata key changes. `clock_domains` can list more modules in
 `instance_contexts`. `update` rebuilds a database another version of the tool wrote (#526).
 
+### Design Compiler's bits of arrays, named types and nets need no bump (#589)
+
+`a_q_reg_3_` and `a_q_3_` get CONSTRAINS edges to nets that they did not name. No attr, table,
+column or IR encoding changes; `update` rebuilds a database another version of the tool wrote
+(#526).
+
+### A reading for each match of a `get_pins` glob needs no bump (#431)
+
+#431 changes how the crossings read a mixed glob, not its CONSTRAINS edges. In `clock_domains`
+an `sdc_pin_direction` entry can have `pins` and `pin_count`, last. No attr, table, column or IR
+encoding changes; `update` rebuilds a database another version of the tool wrote (#526).
+
 ### Paths through configured VHDL instances need no bump (#480)
 
 SDC names get CONSTRAINS edges, with `via`, through the instances that a configuration binds,
@@ -1747,6 +1759,15 @@ since the tool changed
 and `IR_CODEC_VERSION` stay put. The meta key `header_scope` ([#497](#the-module-of-a-shared-header-needs-no-bump-497))
 is still written; it matters for the headers that like-named packages share, whose
 nodes stay stored once.
+
+### Ties behind copies and inversions need no bump (#428)
+
+#428 adds the attr `moves` to a PROCESS that inverts a whole net, or copies one in a
+combinational `always`, and the keys `static_derived_count` and `static_derived`,
+last in the `clock_domains` payload and only when there is such a net. A database from
+before has no such attrs; the first `update` since the tool changed rebuilds it
+([#526](#the-tool-that-wrote-the-database-needs-no-bump-526)). `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put.
 
 ### The order of a filelist needs no bump (#581)
 

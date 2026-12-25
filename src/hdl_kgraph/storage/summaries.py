@@ -74,6 +74,7 @@ from hdl_kgraph.graph.port_expressions import (
     is_expression,
     port_expressions,
 )
+from hdl_kgraph.graph.tie_copies import shape_derived
 from hdl_kgraph.names import vhdl_name
 from hdl_kgraph.schema import CONFIDENCE_RESOLVED, Edge, EdgeKind, Language, NodeKind
 from hdl_kgraph.storage.sqlite_store import (
@@ -261,7 +262,11 @@ def clock_summary_sql(
             index, groups, names.name, rdc_keys.pop("rdc_same_clock_suppressed_count", 0)
         ),
         clocks.shape_unmatched(index),
-        {**shape_compiles(compiles, names.qual), **shape_undecided(analyses, names.qual)},
+        {
+            **shape_compiles(compiles, names.qual),
+            **shape_undecided(analyses, names.qual),
+            **shape_derived(index, names.qual, names.name),
+        },
     )
 
 
@@ -2890,7 +2895,14 @@ def _cdc_suspects(
         clocks.port_direction_applied_notes(constraints, safe.paths.misdirected_applied),
         readings,
         clocks.pin_direction_notes(  # #391
-            constraints, safe.paths.hier_pins, index, names.name, raw, view, resets
+            constraints,
+            safe.paths.hier_pins,
+            index,
+            names.name,
+            raw,
+            view,
+            resets,
+            safe.paths.mixed_pins,
         ),
         _sql_clock_group_misses(conn, inactive),
         clock_notes,

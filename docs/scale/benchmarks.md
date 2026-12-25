@@ -4085,6 +4085,32 @@ Per task, median of 4 repetitions:
   nearly all are in modules analysed per instance already, for their clocks. The clock-domains
   summary takes the same CPU time within the noise (the new code itself about 0.1 s of 4 to 6 s).
 
+  **Ties behind copies and inversions (#428).** No crossing changes in the four runs. The two with
+  the SDC gain `static_derived` with 16 nets, among them the four outputs of `dft_ctrl_ports`
+  (`assign test_en_o = scan_mode_i;`); the nets that `dft_ctrl` makes of them with the TAP's
+  controls (`pin_scan_mode | tap_scan`) are not among them. In 900 small random designs (3554
+  multiplexers, one-bit and vector selects from chains of `assign`, `always_comb`, gates, other
+  logic, second drivers and generate blocks, up to three levels of instances) the crossings that
+  are hidden are those whose select has a tied value by copies and inversions only, 234 of them behind such a
+  chain; without the change 12 of the first 60 designs differ, all with a crossing too many. In 750
+  more with cells that are used on many nets, no crossing is hidden whose own select has
+  no such value; 70 of 226 that have one stay listed, behind an input port that instances of a
+  module connect to different nets.
+
+  **Design Compiler's bits of arrays, named types and nets (#589).** The clock summary is
+  byte-identical in the four runs, as the SDC has no such name. In 600 small random designs (4317
+  crossings, eleven kinds of declaration, up to three levels of instances, some registers in
+  generate blocks) with a false path on one register, cell, pin or net each, the command waives
+  that copy's crossing when the register has more than one bit, and no other; without the change
+  53 of the first 100 designs differ, all with a crossing that stays listed.
+
+  **`get_pins` globs that match pins and nets (#431).** The clock summary is byte-identical in the
+  four runs, as the SDC has no such glob. In 1466 small random designs with 4690 crossings and a
+  random false path each (733 with a glob that matches a pin of an instance and a net in it), the
+  command waives the crossings that the documented reading of each single match gives, and no
+  other; without the change 7 of the first 291 designs differ, 2 of them with a crossing waived
+  that no match names.
+
   **SDC names through VHDL configurations (#480).** The clock summary is byte-identical in the
   four runs, as the design has no configuration; the builds take the same CPU time (16 to 21 s). In
   1482 small random VHDL designs (3281 instances bound by a configuration, half of the designs with

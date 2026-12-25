@@ -29,6 +29,7 @@ from hdl_kgraph.graph.branch_compiles import (
     added_rows,
     shape_compiles,
 )
+from hdl_kgraph.graph.tie_copies import shape_derived
 
 
 def jsonable(value: Any) -> Any:
@@ -1033,7 +1034,11 @@ def clock_summary(
             index, groups, name_of, rdc_keys.pop("rdc_same_clock_suppressed_count", 0)
         ),
         clocks.shape_unmatched(index),
-        {**shape_compiles(compiles, qual_of), **shape_undecided(analyses, qual_of)},
+        {
+            **shape_compiles(compiles, qual_of),
+            **shape_undecided(analyses, qual_of),
+            **shape_derived(index, qual_of, name_of),
+        },
     )
 
 
@@ -1183,7 +1188,8 @@ def assemble_clock_payload(
     # Present only when `ifdef branches connect different clocks or resets to one
     # port (#639, :func:`~hdl_kgraph.graph.branch_compiles.shape_compiles`).
     # And only when it is not known which bit of a net some clock pin is on (#661,
-    # :func:`~hdl_kgraph.graph.bits.shape_undecided`).
+    # :func:`~hdl_kgraph.graph.bits.shape_undecided`). And only when a net has the
+    # value of a tied one (#428, :func:`~hdl_kgraph.graph.tie_copies.shape_derived`).
     payload.update(compiles or {})
     return payload
 
