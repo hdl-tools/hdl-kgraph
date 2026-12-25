@@ -79,6 +79,9 @@ def test_the_nets_of_a_dropped_statement(tmp_path: Path, statement: str, named: 
         "always_ff @(posedge ca) if (a) y <= d; else else y <= b;",
         "sub u (.i(a), .o(y));",
         "logic [1: w; assign y = a;",
+        # No net at all.
+        "assign y = a; assign = ;",
+        "assign y = a; initial begin if (end) else; end",
     ],
 )
 def test_a_statement_that_was_read_is_not_named(tmp_path: Path, statement: str) -> None:
