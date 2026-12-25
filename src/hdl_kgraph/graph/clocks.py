@@ -482,6 +482,9 @@ class Looks(NamedTuple):
     outside: Mapping[str, str] = {}
     #: ``(instance, net)`` of the ports that such a net feeds (``.x(u_dut.q)``).
     ports: frozenset[tuple[str, str]] = frozenset()
+    #: The interfaces that several instances of have nets named through (#572): each
+    #: instance has its own.
+    buses: frozenset[str] = frozenset()
 
 
 NO_LOOKS = Looks()
@@ -498,7 +501,13 @@ def graph_looks(g: nx.MultiDiGraph) -> Looks:
         for inst, _net, d in g.in_edges(net, data=True)
         if d["kind"] is EdgeKind.READS and d["attrs"].get("derived") == "connects"
     }
-    return Looks(frozenset(held), outside, frozenset(ports))
+    buses = {
+        unit
+        for _n, d in g.nodes(data=True)
+        if d["attrs"].get("hier")
+        for unit in d["attrs"].get("buses", ())
+    }
+    return Looks(frozenset(held), outside, frozenset(ports), frozenset(buses))
 
 
 class SplitLooks(NamedTuple):
@@ -2802,6 +2811,7 @@ def alias_view(
     clock_edges = None if clock_edges is None else list(clock_edges)
     split: SplitLooks | None = None
     every = clocked
+    apart = {*apart, *looks.buses}
     if looks.peeks:
         named = bindings
         split = split_looks(bindings, copies, clocked, looks)
@@ -12993,8 +13003,10 @@ def _reader_crossings(
         for sig, rconf in reads_of_proc.get(proc, []):
             strongest[sig] = max(rconf, strongest.get(sig, rconf))
         for sig, rconf in sorted(strongest.items()):
-            if sig in clock_nets:
-                continue  # reading a clock net is not a data crossing
+            if sig in clock_nets or sig == reader_root:
+                # Reading a clock net is not a data crossing. A net named in another
+                # unit is none, but VHDL reads it in ``rising_edge`` all the same (#571).
+                continue
             for root, (conf, driver) in sorted(sig_domain.get(sig, {}).items()):
                 if root == reader_root:
                     continue

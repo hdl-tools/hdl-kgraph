@@ -148,6 +148,7 @@ from hdl_kgraph.ids import (
 )
 from hdl_kgraph.names import (
     EXTENDED_ID,
+    external_path,
     hier_name,
     hier_steps,
     is_extended,
@@ -1843,7 +1844,7 @@ class _Linker:
                 kind=NodeKind.SIGNAL,
                 name=name,
                 qualified_name=f"{self.node_obj[unit_id].qualified_name}.{name}",
-                language=Language.SYSTEMVERILOG,
+                language=self.node_obj[unit_id].language,
                 attrs=attrs,
             )
             _add_node(self.graph, node)
@@ -1853,11 +1854,9 @@ class _Linker:
 
     def _by_path(self, unit_id: str, name: str) -> bool:
         """Whether *name* in *unit_id* names a net by its path (``p.q``, #571)."""
-        return (
-            is_hier_name(name)
-            and self.node_obj[unit_id].language is not Language.VHDL
-            and name not in self._scope_index_for(unit_id)
-        )
+        if self.node_obj[unit_id].language is Language.VHDL:
+            return external_path(name) is not None
+        return is_hier_name(name) and name not in self._scope_index_for(unit_id)
 
     def _wait(self, resolve: Callable[[HierNames], None]) -> None:
         """Have *resolve* called when the instances are linked."""
@@ -1870,6 +1869,8 @@ class _Linker:
     ) -> tuple[list[str], float]:
         """:meth:`_scoped_signal_target` of the net of the path *name*. Its first step
         may be a variable of a package (``s.a``), which is one net."""
+        if (path := external_path(name)) is not None:
+            return names.external(unit_id, name, path, src_id)
         shared = self._shared_items(unit_id, hier_steps(name)[0].name)
         if not shared or names.starts(unit_id, name, src_id):
             return names.resolve(unit_id, name, src_id)
@@ -4697,15 +4698,17 @@ class _Linker:
             return
         vhdl = self._src_language(ref) is Language.VHDL
         lexed = _lex_identifiers(actual_text, vhdl)
-        if vhdl and len(lexed) == 1 and lexed[0] == actual_text.strip():
+        plain = len(lexed) == 1 and lexed[0] == actual_text.strip()
+        if vhdl and plain and not is_extended(lexed[0]):
             actual_text = lexed[0].rpartition(".")[2]  # ``work.pk.v`` is ``v`` (#573)
         # What the text does not name as such: an escaped name, a net that a
         # function called in it reads (#520).
         facts = ref.attrs.get("expr_facts") or {}
         said = {*facts.get("data", ()), *facts.get("index", ())}
-        paths = set() if vhdl else {name for name in said if is_hier_name(name)}
+        by_path = external_path if vhdl else is_hier_name
+        paths = {name for name in (lexed if vhdl else said) if by_path(name)}
         given = actual_text
-        if paths:  # the words of the text are not the names it holds
+        if paths and not vhdl:  # the words of the text are not the names it holds
             lexed = []
             actual_text = _own_path(actual_text, paths)
         implied = said.difference(lexed)
@@ -5634,7 +5637,8 @@ def _settle_implicit_nets(linker: _Linker) -> None:
             continue
         edges = list(graph.in_edges(net, keys=True, data=True))
         attrs.pop("undeclared", None)
-        makes = not is_hier_name(str(data["name"]))  # ``p.q`` is no implicit net (#571)
+        name = str(data["name"])  # ``p.q`` is no implicit net (#571)
+        makes = not is_hier_name(name) and external_path(name) is None
         if not makes or not any(_makes_net(linker, src, d) for src, _, _, d in edges):
             attrs["undeclared"] = True
         declared = {src for src, _, _, d in edges if d["kind"] is EdgeKind.DECLARES}

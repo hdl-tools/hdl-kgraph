@@ -29,6 +29,10 @@ _WORDS_RE = re.compile(
 )
 
 
+#: Reserved since VHDL-2008, and names before it.
+_NEW_WORDS = frozenset({"force", "release"})
+
+
 def is_extended(name: str) -> bool:
     """Whether *name* is one VHDL extended identifier (``\\N\\``)."""
     return _EXTENDED_RE.fullmatch(name) is not None
@@ -37,10 +41,17 @@ def is_extended(name: str) -> bool:
 def vhdl_name(text: str) -> str:
     """The VHDL name *text* as the graph stores it: basic identifiers in
     lower case, extended ones as written. *text* may join several
-    (``rec.\\F\\(3)`` keeps ``\\F\\``)."""
+    (``rec.\\F\\(3)`` keeps ``\\F\\``). ``\\force\\`` is ``force``, the only way to write
+    that name since VHDL-2008 (:func:`read_new_words`)."""
     if "\\" not in text:
         return text.lower()
-    return _FOLD_RE.sub(lambda m: m[0] if len(m[0]) > 2 and m[0][0] == "\\" else m[0].lower(), text)
+    return _FOLD_RE.sub(_folded, text)
+
+
+def _folded(part: re.Match[str]) -> str:
+    if len(part[0]) > 2 and part[0][0] == "\\":
+        return part[0][1:-1] if part[0][1:-1] in _NEW_WORDS else part[0]
+    return part[0].lower()
 
 
 def vhdl_identifiers(text: str) -> list[str]:
@@ -183,3 +194,146 @@ def is_hier_name(name: str) -> bool:
     """Whether the stored *name* of a net has several steps. The dot of an escaped
     name (``\\a.b``) and that of a VHDL one say nothing."""
     return "." in name and len(hier_steps(name)) > 1
+
+
+# -- external names of VHDL (#571) ---------------------------------------------------
+
+
+class ExternalPath(NamedTuple):
+    """The path of an external name."""
+
+    #: From the top level (``.tb.u.q``).
+    root: bool
+    #: How many regions up it starts: the number of ``^.``.
+    up: int
+    steps: tuple[HierStep, ...]
+    #: From the architecture, wherever in it the name is used: that of an alias.
+    unit: bool = False
+
+    def of_alias(self, around: Iterable[str]) -> ExternalPath:
+        """The path as an alias has it that is declared in the generate statements and
+        blocks *around*: it starts there, not where the alias is used."""
+        if self.root or self.unit:
+            return self
+        labels = [HierStep(label) for label in around]
+        out = len(labels) - self.up
+        return ExternalPath(False, max(-out, 0), (*labels[: max(out, 0)], *self.steps), unit=True)
+
+
+_EXTERNAL_RE = re.compile(
+    rf"""--[^\n]*|/\*.*?\*/|"[^"\n]*"|'.'|{EXTENDED_ID}"""
+    rf"""|<<\s*(?P<kind>signal|variable)\b(?P<path>(?:--[^\n]*|/\*.*?\*/|{EXTENDED_ID}|-(?!-)|/(?!\*)|[^\\:>/-])*):"""
+    r"""[^<>"]*>>""",
+    re.IGNORECASE | re.DOTALL,
+)
+_PATH_STEP_RE = re.compile(rf"\s*(?P<name>{EXTENDED_ID}|[A-Za-z]\w*)\s*(?P<index>\([^()]*\)\s*)?")
+_STORED_RE = re.compile(r"\\<<(?:[^\\]|\\\\)+>>\\")
+
+
+def _path_steps(text: str) -> tuple[HierStep, ...]:
+    steps, at = [], 0
+    while (found := _PATH_STEP_RE.match(text, at)) is not None:
+        index = (found["index"] or "").strip()
+        steps.append(
+            HierStep(vhdl_name(found["name"]), f"[{index[1:-1].strip()}]" if index else "")
+        )
+        at = found.end()
+        if at == len(text):
+            return tuple(steps)
+        if text[at] != ".":
+            break
+        at += 1
+    return ()
+
+
+def external_name(path: ExternalPath) -> str:
+    """How the graph stores the external name with *path*: as an extended identifier
+    (``\\<<.tb.u.q>>\\``), so that it is one name to all that reads VHDL. That of an
+    alias starts with a ``~``."""
+    before = "." if path.root else "~" * path.unit + "^." * path.up
+    steps = ".".join(step.name + step.selects for step in path.steps)
+    return "\\<<" + (before + steps).replace("\\", "\\\\") + ">>\\"
+
+
+def external_path(name: str) -> ExternalPath | None:
+    """The path that the stored *name* says, ``None`` if it is no external name."""
+    if not name.startswith("\\<<") or _STORED_RE.fullmatch(name) is None:
+        return None
+    text = name[3:-3].replace("\\\\", "\\")
+    path = _read_path(re.sub(r"\[([^]]*)\]", r"(\1)", text.removeprefix("~")))
+    return path._replace(unit=True) if path is not None and text[0] == "~" else path
+
+
+def _read_path(text: str) -> ExternalPath | None:
+    text, up = text.strip(), 0
+    root = text.startswith(".")
+    if root:
+        text = text[1:]
+    while text.startswith("^"):
+        text, up = text[1:].lstrip().removeprefix(".").lstrip(), up + 1
+    steps = _path_steps(text)
+    return ExternalPath(root, up, steps) if steps else None
+
+
+def read_external_names(source: str) -> str:
+    """The VHDL *source* with each external name of a signal or a variable replaced by
+    its stored form, on the same lines: ``<<signal @work.pk.v : t>>`` by ``work.pk.v``."""
+
+    def stored(found: re.Match[str]) -> str:
+        if not found["kind"]:
+            return found[0]
+        text = re.sub(r"--[^\n]*|/\*.*?\*/", " ", found["path"], flags=re.DOTALL).strip()
+        if text.startswith("@"):
+            names = _path_steps(text[1:])
+            out = ".".join(step.name for step in names)
+        else:
+            path = _read_path(text)
+            out = external_name(path) if path is not None else ""
+        return out + "\n" * found[0].count("\n") if out else found[0]
+
+    return _EXTERNAL_RE.sub(stored, source) if "<<" in source else source
+
+
+_TOKEN_RE = re.compile(
+    rf"""(?P<blank>\s+|--[^\n]*|/\*.*?\*/)|"[^"\n]*"|'.'|{EXTENDED_ID}|(?P<word>[A-Za-z]\w*)"""
+    r"""|<=|>=|/=|=>|:=|\*\*|\?\?|.""",
+    re.DOTALL,
+)
+#: The words that go on with an expression or end it, and start none.
+_BEHIND_A_VALUE = frozenset(
+    {
+        *("after", "downto", "else", "generate", "is", "loop", "mod", "range", "rem", "rol"),
+        *("ror", "sla", "sll", "sra", "srl", "then", "to", "when"),
+    }
+)
+
+
+def read_new_words(source: str) -> str:
+    """The VHDL *source* with its names ``force`` and ``release`` as extended identifiers,
+    which the grammar reads: they are names in a file of VHDL-93, all of them or none.
+    One use where the statements ``a <= force d;`` and ``a <= release;`` have no such word
+    shows it. ``a <= release;`` alone may be either and is taken for the statement."""
+    if re.search(r"\b(?:force|release)\b", source, re.IGNORECASE) is None:
+        return source
+    tokens = [m for m in _TOKEN_RE.finditer(source) if m["blank"] is None]
+    texts = ["", *(m[0].lower() for m in tokens), "", "", ""]
+    found = [i for i, m in enumerate(tokens, 1) if m["word"] and texts[i] in _NEW_WORDS]
+    if all(_is_statement(texts, i) for i in found):
+        return source
+    out, end = [], 0
+    for at in (tokens[i - 1] for i in found):
+        out += [source[end : at.start()], f"\\{at[0].lower()}\\"]
+        end = at.end()
+    return "".join(out) + source[end:]
+
+
+def _is_statement(texts: list[str], at: int) -> bool:
+    """Whether the word *at* may be that of a force or a release assignment."""
+    if texts[at - 1] != "<=":
+        return False
+    behind = texts[at + 1]
+    if texts[at] == "release":
+        return behind == ";" or (behind in ("in", "out") and texts[at + 2] == ";")
+    starts = behind[:1].isalnum() or behind[:1] in ("\\", '"', "(", "+", "-", "?")
+    # ``'1'`` is a value, the tick alone that of an attribute.
+    return (starts or len(behind) == 3) and behind not in _BEHIND_A_VALUE

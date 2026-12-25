@@ -1481,7 +1481,16 @@ def _sql_looks(conn: sqlite3.Connection) -> clocks.Looks:
                 (net, EdgeKind.READS.value),
             )
         )
-    return clocks.Looks(frozenset(held), outside, frozenset(ports))
+    buses = {
+        unit
+        for (units,) in conn.execute(
+            "SELECT json_extract(attrs, '$.buses') FROM nodes "
+            "WHERE kind = ? AND json_extract(attrs, '$.buses') IS NOT NULL",
+            (NodeKind.SIGNAL.value,),
+        )
+        for unit in json.loads(units)
+    }
+    return clocks.Looks(frozenset(held), outside, frozenset(ports), frozenset(buses))
 
 
 def clock_view_sql(

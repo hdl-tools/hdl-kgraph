@@ -83,7 +83,13 @@ from tree_sitter import Parser as TSParser
 from hdl_kgraph.graph import protocols
 from hdl_kgraph.graph.selects import nets_in, read_net_expr, vhdl_net_text, vhdl_select
 from hdl_kgraph.ids import decl_node_id, file_node_id, unique_node_id
-from hdl_kgraph.names import EXTENDED_ID, vhdl_identifiers, vhdl_name
+from hdl_kgraph.names import (
+    EXTENDED_ID,
+    read_external_names,
+    read_new_words,
+    vhdl_identifiers,
+    vhdl_name,
+)
 from hdl_kgraph.parser.base import (
     RESET_NAME_RE,
     SCOPED_KINDS,
@@ -142,12 +148,14 @@ _SCOPE_STOP = frozenset({"architecture_definition", "design_unit"})
 _GENERATE_ARMS = frozenset(
     {"if_generate", "elsif_generate", "else_generate", "case_generate_alternative"}
 )
-#: The signal assignments of a process; a ``force`` belongs to a testbench.
+#: The signal assignments of a process. ``a <= release;`` neither writes nor reads.
 _SEQUENTIAL_ASSIGNMENTS = frozenset(
     {
         "simple_waveform_assignment",
         "conditional_signal_assignment",
         "selected_waveform_assignment",
+        "simple_force_assignment",
+        "selected_force_assignment",
     }
 )
 #: A label or loop parameter, basic or extended.
@@ -190,7 +198,7 @@ _EXTERNAL_NAME_RE = re.compile(r"<<\s*(?:signal|constant|variable)\b([^:>]*)", r
 def _record_external_names(ir: FileIR, text: str) -> None:
     """Record the external names of *text* as ``member_names`` (``u.q`` for
     ``.tb.u.q``) of the file's first declaration (its FILE node, if it has
-    none): the graph has no edge for them (#548)."""
+    none), by which an element counts as read wherever the name stands (#548)."""
     names = set()
     for path in _EXTERNAL_NAME_RE.findall(text):
         before = ""
@@ -261,7 +269,7 @@ class _Walker(_WalkerBase[_Scope]):
         """Create a node (name as :func:`vhdl_name` stores it) in the current
         scope + DECLARES edge."""
         stored = vhdl_name(name)
-        if stored != name:
+        if stored != name and name[1:-1] != stored:
             attrs["original_name"] = name
         qualified = self.scope.child_path(stored)
         node_id = unique_node_id(
@@ -696,15 +704,18 @@ class _Walker(_WalkerBase[_Scope]):
         self, proc: Node, body: TSNode, sensitivity: list[str], variables: set[str]
     ) -> None:
         targets: list[TSNode] = []
+        released: list[TSNode] = []
 
         def find_assignments(n: TSNode) -> None:
             if n.type in _SEQUENTIAL_ASSIGNMENTS:
                 targets.extend(self._targets(n))
+            elif n.type == "simple_release_assignment":
+                released.extend(self._targets(n))
             for child in n.children:
                 find_assignments(child)
 
         find_assignments(body)
-        target_ids = {t.id for t in targets}
+        target_ids = {t.id for t in (*targets, *released)}
         names: list[tuple[str, TSNode]] = []
         self._collect_names(body, names)
 
@@ -1575,7 +1586,7 @@ class VhdlParser:
             attrs={"library": library},
         )
         ir.nodes.append(file_node)
-        source = text.encode()
+        source = read_new_words(read_external_names(text)).encode()
         try:
             tree = self._parser.parse(source)
             source, aliases = without_aliases(tree.root_node, source)

@@ -4164,6 +4164,18 @@ Per task, median of 4 repetitions:
   24.4 s from the graph (22.3 to 27.7 s before) and 21.7 to 23.6 s from the database (18.8 to 24.4 s before; 3
   alternating runs on a busy machine).
 
+  **Interface ports (#572).** Base: the change for the external names of VHDL (#571). The clock summary and
+  the RDC entries are the same in the four runs, and there is no new warning. The design has no
+  interface, so it shows only that other designs are as before. The build takes 29.9 to 40.6 s of
+  CPU time (31.0 to 34.5 s before), the clock summary 19.3 to 22.1 s from the graph (19.0 to 21.2 s
+  before) and 17.7 to 18.9 s from the database (16.5 to 21.8 s before; 3 alternating runs on a busy
+  machine). Small random designs of interfaces list the crossings that their own elaboration gives.
+
+  **External names of VHDL, and `force` (#571).** Base 0f5400a: the clock summary and the RDC entries
+  are the same in the four runs, and there is no new warning. The design has no VHDL file, so it
+  tells nothing about external names. Small random VHDL designs list the crossings that their own
+  elaboration gives, and no other.
+
   **SystemVerilog hierarchical names (#571).** Base d39d0b0 (#573): the clock summary and the RDC
   entries are the same in the four runs, and there is no new warning. The design has 19 such nets, in
   the clock switch, the FIFO and testbenches. The build takes 36.4 to 43.0 s of CPU time (35.0 to 46.2 s

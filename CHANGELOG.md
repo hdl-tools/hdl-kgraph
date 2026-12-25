@@ -444,6 +444,32 @@ the major version, and schema changes ship with a migration.
   of a process. **More crossings are listed.** Arguments, locals and
   constants of that name are no variables. No schema or IR version change.
 
+- **A crossing through an interface port is listed (#572).** `b.q` of a port `bif b`, `bif.m b` or
+  `interface b` lost the `q`, and a connection `.b(bus)` said nothing about what is behind it, so
+  a crossing between two modules on one interface was hidden without a warning. `b.q` now is a port
+  of its own, connected to `bus.q` in each instance: as an operand, a target, a clock, a reset or
+  the actual of a port, through a modport and its expressions (`.x(q)`), an array, and a port that
+  is handed on. Each instance of an interface has nets of its own. **More crossings are listed**, and a
+  synchronizer on `b.q` is recognised. An instance in an interface is now in the graph. A name that
+  the interface does not have gives a warning. No schema or IR version change. See
+  [the rules](docs/usage/analyses.md#interface-ports).
+
+- **Whoever forces a net is no longer listed as its reader (#571).** `a <= force d;` and
+  `a <= release;` in VHDL, `force u.a = d;`, `release u.a;` and the `assign` and `deassign` of a process
+  in SystemVerilog counted as reads of `a`, so a testbench that forces a register of another
+  clock had a row for it. A force now writes its target and reads its value; a release does neither.
+  **Such rows go; a crossing from a forced net to its readers can appear.** A VHDL-93 file with a
+  signal or port called `force` or `release` gave syntax errors and is now read.
+
+- **A crossing through an external name of VHDL is listed (#571).** `<<signal .tb.u.q :
+  std_logic>>`, `<<signal u.q : ...>>`, `<<signal ^.u.q : ...>>` and `<<signal @work.pk.v : ...>>`,
+  also by an alias, had no net, so a crossing through one was hidden without a warning. It now
+  counts as a SystemVerilog hierarchical name does, as an operand, a target, a clock, a reset or the
+  actual of a port, with the same rules for testbenches. **More crossings are listed.** A name
+  that leads to no signal gives a warning. A process that waits for an edge of a net it names in another unit does not
+  cross to its own clock. No schema or IR version change. See
+  [the rules](docs/usage/analyses.md#external-names).
+
 - **A crossing through a SystemVerilog hierarchical name is listed (#571).** `u.q`, `g.q` of a
   generate block, `top.a_q` from a unit below, `$root.top.u.q` and `b.q` of an interface
   that the unit holds had no net, so a crossing through one was hidden without a warning. Such a
@@ -453,8 +479,7 @@ the major version, and schema changes ship with a migration.
   a synchronizer does not break it: the entry names the testbench in `read_by_name`, and only
   a unit in `[build] top` counts as a reader. A name that leads to no net gives a warning. An
   `update` after an edit of a file with such a name, or of a unit that one leads through, links
-  the whole design; other files are not parsed again. No schema or IR version change. Not yet
-  followed: a net of an interface port (#572) and VHDL external names. See
+  the whole design; other files are not parsed again. No schema or IR version change. See
   [the rules](docs/usage/analyses.md#hierarchical-names).
 - **An element of an instance array or a generate loop is no longer reported as unresolved in
   `query power-domains` (#528).** `create_power_domain PD -elements {u1[0]}` found the array and still

@@ -1713,7 +1713,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     all of the object;
   - an alias used where another net has the name of its object.
 
-  An alias of an external name (`<<signal ...>>`) is not read. `work.pk.x`, an alias with its
+  An alias of an external name (`<<signal ...>>`) [is that name](#external-names). `work.pk.x`, an alias with its
   package in front, is read if the same file holds the package.
 - **A crossing is found whatever the depth of the logic in front of it
   (#213).** A net driven by combinational processes (no clock) takes the
@@ -2090,7 +2090,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     a procedural loop, a member of a `union`, a sum that may wrap (`v[1'b1 + 1'b1]`), a net
     with several declarations, and a port with other dimensions than the net on it.
   - **A bit without a writer in the graph keeps its rows.** Something may write it in a way
-    that the graph does not record: a black box, a VHDL external name. A constant
+    that the graph does not record: a black box. A constant
     (`assign v[1] = 1'b0;`) looks the same and keeps them, too. A value in the
     declaration (`logic [1:0] v = 0;`) or in an `initial` block is no writer.
   - Not told apart yet (#664): VHDL, `assign v = {b, a};`, `assign v = x;` and `assign v[1:0] =
@@ -2309,7 +2309,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   hierarchy). `lint` says nothing of such a variable, as classes use them, too. If two
   testbenches that are never run together use one variable, a crossing between them is
   listed.
-- <a id="hierarchical-names"></a>**SystemVerilog hierarchical names (#571).** A name that
+- <a id="hierarchical-names"></a>**Hierarchical names (#571).** A name that
   leads to a net of another unit is read as a port that the unit does not declare:
   downwards (`u.q`, `u.v.q`, `g[0].u.q`), upwards (`top.a_q`, or `p.q` of an instance `p`
   beside the unit or further up), from the top (`$root.top.u.q`, `glbl.g`), into a generate
@@ -2325,13 +2325,34 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     `query cdc` says `[first stage also read by tb by name]`. Within the design such a read
     counts as any other. A flop of the testbench that reads a net of another clock by name has
     a row of its own.
+  - A `force` writes its target and reads its value, as an assignment does, and a `release` does
+    neither, so a testbench that forces a register of another clock is not its reader. A forced
+    net is no stage of a synchronizer. The same holds for `<= force` and `<= release` in VHDL. A
+    VHDL file that uses `force` or `release` as a name anywhere uses it as one everywhere;
+    `a <= release;` on its own is taken for the statement.
   - A net that somebody waits for by name (`@(posedge u_dut.q)`) or puts on a clock pin of a
     testbench is a clock there; that does not make it a clock of the design.
   - A name that leads to no net gives one warning per unit (`` `p.zz` in `top`: no such net in
     the design; a crossing through it is not listed ``): a typing error, a black box, a file
     that is not in the build. Parameters and functions are no nets, and give none.
-  - Not followed: a net of an interface *port* (`bus.q`, #572), a VHDL external name, and a name
-    through a class or a `virtual interface`. An SDC object names the net of the instance
+  - <a id="external-names"></a>**An external name of VHDL** follows the same rules:
+    `<<signal .tb.u_dut.q : std_logic>>` from the top level, `<<signal u.q : std_logic>>` in the
+    architecture, generate statement or block that holds it, and one of these further out for each `^.`
+    in front. `@work.pk.v` is the signal of the package. As in the language, nothing is searched for:
+    a name with one `^.` too few leads to no net, and gives the warning. An alias of such a name counts
+    as the name, from where the alias is declared, also in the package or entity of another file. The
+    graph calls the net `\<<u.q>>\`; a crossing is listed under the name of the signal it leads to.
+    An `<<variable ...>>` gives the warning, as the graph has no variables.
+  - <a id="interface-ports"></a>**A net of an interface port (#572)**, `b.q` of `bif b`, `bif.m b`
+    or `interface b`, is a port, too, connected to `bus.q` where an instance has `.b(bus)` or
+    `.b(bus.m)`. It is part of the design and counts as any port does, also as a clock or a reset, or
+    where a unit hands `b` on to one below. `.x(q)` of a modport makes `b.x` the net `q`, and
+    `.y(w[2])` a part of `w`, whose synchronizer reads `multi_bit_n_flop`. Two instances of an interface have nets of
+    their own; the elements of an array of them are not told apart, so `bus[0]` and `bus[1]` on
+    different clocks can give a row too many. Not followed: a clocking block of the interface
+    (`b.cb.q`), and what its tasks read and write (`b.send(d)`). If the build does not hold the
+    interface, nothing is known of its nets, and there is no warning.
+  - Not followed: a name through a class or a `virtual interface`. An SDC object names the net of the instance
     (`u/q`), not the name in the code. One bit of a wide register that is read by name
     (`u.w[3]`) counts as the whole register, so its synchronizer reads `multi_bit_n_flop`.
 - **A synchronizer in a package task of another file (#284).** The same
