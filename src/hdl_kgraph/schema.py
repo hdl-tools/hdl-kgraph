@@ -159,6 +159,7 @@ class EdgeKind(enum.Enum):
     CONSTRAINS = "constrains"  # timing constraint/clock/power domain -> design object (M10)
     REFERENCES_FILE = "references_file"  # script -> design file (M10; attrs: read/write/compile)
     INVOKES = "invokes"  # SLN/PSS action -> sub-action it does (same-file, M10)
+    REFERS_TO = "refers_to"  # net that stands for ``pk::v`` in a unit -> the net (#573)
     SPEAKS_PROTOCOL = "speaks_protocol"  # module/entity/interface -> PROTOCOL (#170)
 
 

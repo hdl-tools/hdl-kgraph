@@ -1636,6 +1636,21 @@ and `instance`, and the attrs and edges of the same code by hand. It is on the g
 only, not in the stored parse results. No table, column or metadata key changes;
 `update` rebuilds a database another version of the tool wrote (#526).
 
+### Variables of a package need no bump (#573)
+
+#573 stores a `SIGNAL` for each variable of an SV package and of `$unit`, with
+`attrs["shared"]` (`"package"` or `"unit"`), a child of the `PACKAGE` or `FILE` node. A
+`PACKAGE` that exports gets `exports` (`[[package, name or "*"], ...]`). For `pk::v` in a unit the link adds a `SIGNAL` without a file: its id is
+`~net:<unit id>.pk::v`, its name `pk::v`, and `attrs["refers_to"]` the qualified name of the
+variable. The new edge kind `refers_to` goes from it to the variable. The stub of an undeclared net
+that no reference makes an implicit net (LRM 6.10) has `attrs["undeclared"]`. All of this
+is added, so `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put, and the first `update` after
+an upgrade is a full build anyway (#526).
+
+An `update` that changes a file with such a package, or with one that exports, links the
+design as a whole (the parse stays incremental): the units that use it may mean another
+net now, and `ref_index` does not tell which they are.
+
 ### The branches of ports and connections need no bump (#579)
 
 #579 binds a positional connection of a skipped `` `ifdef `` branch to its port in

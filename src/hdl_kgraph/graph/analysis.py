@@ -381,13 +381,22 @@ def signal_drivers(
     name (VHDL names match case-insensitively, as everywhere else).
     """
     kind = EdgeKind.READS if readers else EdgeKind.DRIVES
-    records: list[dict[str, Any]] = []
+    found: list[str] = []
     for node_id, data in g.nodes(data=True):
         if data["kind"] not in (NodeKind.SIGNAL, NodeKind.PORT):
             continue
         is_vhdl = data["language"] is Language.VHDL
         if data["name"] != (vhdl_name(signal) if is_vhdl else signal):
             continue
+        found.append(node_id)
+        # A package's ``v`` is ``pk::v`` in the units that name it so (#573).
+        found += [
+            u for u, _, e in g.in_edges(node_id, data=True) if e["kind"] is EdgeKind.REFERS_TO
+        ]
+    records: list[dict[str, Any]] = []
+    for node_id in dict.fromkeys(found):
+        data = g.nodes[node_id]
+        is_vhdl = data["language"] is Language.VHDL
         unit_name, unit_names = _signal_unit_names(g, node_id)
         if module is not None and (vhdl_name(module) if is_vhdl else module) not in unit_names:
             continue

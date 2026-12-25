@@ -14478,3 +14478,160 @@ def test_the_writer_of_a_bit_edited(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     SqliteStore(default_db_path(tmp_path)).set_meta(TOOL_META, "other sources")
     assert "the tool" in (_update_report(tmp_path).full_rebuild_reason or "")
     assert _listed_pairs(tmp_path) == []
+
+
+# -- #573: variables of a package and of $unit --------------------------------
+
+_PACKAGE_FILES = {
+    "pk.sv": "package pk;\n  logic v;\n  logic [7:0] w;\n  localparam K = 2;\nendpackage\n",
+    "outer.sv": "package outer;\n  import pk::*;\n  export pk::*;\nendpackage\n",
+    "unit.svh": "logic u;\n",
+    "wr.sv": (
+        "module wr(input logic c, d);\n"
+        "  always_ff @(posedge c) begin pk::v <= d; pk::w <= {8{d}}; end\nendmodule\n"
+    ),
+    "rd.sv": (
+        '`include "unit.svh"\n'
+        "module rd(input logic c, e, d, output logic q, s, output logic [7:0] r);\n"
+        "  import outer::*;\n  logic m;\n  logic [7:0] n;\n"
+        "  always_ff @(posedge e) u <= d;\n"
+        "  always_ff @(posedge c) begin m <= v; q <= m; n <= w; r <= n; s <= u; end\nendmodule\n"
+    ),
+    "sink.sv": (
+        "module sink(input logic c, d, output logic q);\n"
+        "  always_ff @(posedge c) q <= d;\nendmodule\n"
+    ),
+    "top.sv": (
+        "module top(input logic ca, cb, d, output logic q, p, s, output logic [7:0] r);\n"
+        "  wr u_w(.c(ca), .d);\n  rd u_r(.c(cb), .e(ca), .d, .q, .s, .r);\n"
+        "  sink u_f(.c(cb), .d(pk::v), .q(p));\nendmodule\n"
+    ),
+}
+
+
+def _write_package_files(root: Path) -> None:
+    for name, text in _PACKAGE_FILES.items():
+        (root / name).write_text(text)
+
+
+def _package_crossings(root: Path) -> list[tuple[str, str]]:
+    payload = json.loads(_clock_summary(root) or "{}")
+    return sorted(
+        (e["signal_name"], e["synchronizer"]["kind"] if e["synchronizer"] else e["why"])
+        for e in payload["cdc_suspects"]
+    )
+
+
+_ALL = [
+    ("u", "no_synchronizer"),
+    ("v", "n_flop"),
+    ("v", "no_synchronizer"),
+    ("w", "multi_bit_n_flop"),
+]
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["there", "back"])
+@pytest.mark.parametrize(
+    ("file", "old", "new", "without"),
+    [
+        ("pk.sv", "logic v;", "logic [3:0] v;", [("v", "n_flop")]),  # wider
+        ("pk.sv", "logic v;", "logic z;", [("v", "n_flop"), ("v", "no_synchronizer")]),
+        ("pk.sv", "logic v;", "localparam v = 1;", [("v", "n_flop"), ("v", "no_synchronizer")]),
+        ("pk.sv", "logic v;", "const logic v = 1;", [("v", "n_flop"), ("v", "no_synchronizer")]),
+        ("pk.sv", "logic v;", "// moved\n\n  logic v;", []),
+        ("pk.sv", "package pk;", "package pq;", _ALL[1:]),
+        ("pk.sv", None, None, _ALL[1:]),
+        ("outer.sv", "  export pk::*;\n", "", [("v", "n_flop"), _ALL[3]]),
+        ("outer.sv", None, None, [("v", "n_flop"), _ALL[3]]),
+        ("outer.sv", "export pk::*;", "export pk::v;", [_ALL[3]]),
+        ("wr.sv", "pk::v <= d;", "", [("v", "n_flop"), ("v", "no_synchronizer")]),
+        ("wr.sv", None, None, _ALL[1:]),
+        ("rd.sv", "m <= v;", "m <= pk::v;", []),
+        ("rd.sv", "  import outer::*;\n", "", [("v", "n_flop"), _ALL[3]]),
+        ("rd.sv", "logic m;", "logic m, v;", [("v", "n_flop")]),
+        ("top.sv", ".d(pk::v)", ".d(pk::w[pk::K])", [("v", "no_synchronizer")]),
+        ("unit.svh", "logic u;", "logic u2;", []),
+        ("sink.sv", "endmodule", "endmodule // same", []),
+    ],
+)
+def test_incremental_matches_full_package_variables(
+    tmp_path: Path, file: str, old: str | None, new: str | None, without: list, back: bool
+) -> None:
+    """The units that use a package mean other nets once its file is edited, comes or
+    goes, and none of them is parsed again."""
+    _write_package_files(tmp_path)
+    path, text = tmp_path / file, _PACKAGE_FILES[file]
+
+    def edit() -> None:
+        if old is None:
+            path.unlink()
+        else:
+            assert text.count(old) == 1
+            path.write_text(text.replace(old, new or ""))
+
+    if back:
+        edit()
+        run_build(tmp_path)
+        path.write_text(text)
+    else:
+        run_build(tmp_path)
+        edit()
+    _update(tmp_path)
+    updated, listed = _tables(tmp_path), _package_crossings(tmp_path)
+    if back:
+        assert listed == _ALL
+    else:
+        assert not set(without) & set(listed)
+        assert without or listed == _ALL
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
+def test_only_an_edit_of_the_package_links_the_design_as_a_whole(tmp_path: Path) -> None:
+    _write_package_files(tmp_path)
+    run_build(tmp_path)
+    options = BuildOptions(bounded_link=_BOUNDED_LINK)
+    for file, whole in [("rd.sv", False), ("top.sv", False), ("pk.sv", True), ("wr.sv", False)]:
+        path = tmp_path / file
+        path.write_text(path.read_text() + "// edited\n")
+        report = run_update(tmp_path, options=options)
+        assert report.build is not None
+        assert report.build.incremental_link is not whole, file
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_random_edits_of_package_variables(tmp_path: Path, seed: int) -> None:
+    """Each update of a random sequence of edits is as a fresh build."""
+    rng = random.Random(573 + seed)
+    _write_package_files(tmp_path)
+    run_build(tmp_path)
+    names = ["pk::v", "v", "pk::w", "w", "u", "$unit::u", "outer::v", "pk::K", "gone::v", "m"]
+    kinds = ["logic {};", "logic [3:0] {};", "localparam {} = 1;", "const logic {} = 0;", ""]
+    for step in range(5):
+        file = rng.choice(sorted(_PACKAGE_FILES))
+        path = tmp_path / file
+        if path.exists() and rng.random() < 0.2:
+            path.unlink()
+        elif file == "pk.sv":
+            rows = [rng.choice(kinds).format(n) for n in ("v", "w")]
+            path.write_text(f"package pk; {' '.join(rows)} localparam K = 2; endpackage\n")
+        elif file in ("rd.sv", "wr.sv", "top.sv"):
+            text = _PACKAGE_FILES[file]
+            for name in ("pk::v", "m <= v", "n <= w", "u <="):
+                if name in text and rng.random() < 0.5:
+                    head = name.rpartition("<= ")[0]
+                    other = rng.choice(names)
+                    text = text.replace(
+                        name, "u <=" if name == "u <=" else head + "<= " * bool(head) + other
+                    )
+            if rng.random() < 0.3:
+                text = text.replace(
+                    "import outer::*;", rng.choice(["import pk::*;", "import pk::v;"])
+                )
+            path.write_text(text)
+        else:
+            path.write_text(_PACKAGE_FILES[file] + f"// {step}\n")
+        _update(tmp_path)
+        updated = _tables(tmp_path)
+        run_build(tmp_path)
+        assert updated == _tables(tmp_path), (seed, step, file)

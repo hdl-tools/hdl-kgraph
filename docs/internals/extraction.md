@@ -32,6 +32,10 @@
 - **Perl codegen scripts (M10):** `open()` of an HDL path → `REFERENCES_FILE`
   (read/write); a Verilog-emitting generator → `GENERATED_FROM` from the file it
   writes (see below)
+- **Package and `$unit` variables (#573):** a `SIGNAL` each, a child of the `PACKAGE` or
+  the `FILE` (`attrs["shared"]`: `package` or `unit`). `pk::v` in a unit is a `SIGNAL` of
+  that name without a file, a child of the unit, with a `REFERS_TO` edge to the
+  variable; a bare `v` that an import brings is the variable itself
 - **Interfaces / protocols (#170):** SV `modport`s → `MODPORT` nodes
   (`attrs["ports"]`: name + direction); per-unit port groups matching the
   `axi`/`axi-lite`/`apb`/`ahb`/`valid-ready` name families → `PROTOCOL` nodes

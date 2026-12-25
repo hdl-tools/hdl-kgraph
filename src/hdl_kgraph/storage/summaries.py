@@ -589,8 +589,13 @@ def _alias_bindings(conn: sqlite3.Connection) -> list[clocks.Binding]:
     """``(instance, formal, actual, confidence)``: SQL twin of ``clocks.alias_bindings``."""
     conn.create_function("strip", 1, lambda s: s.strip() if s else None)
     conn.create_function("vhdl_name", 1, lambda s: vhdl_name(s) if s else None)
-    return conn.execute(
-        """
+    names = conn.execute(
+        "SELECT '', src, dst, confidence FROM edges WHERE kind = ?", (EdgeKind.REFERS_TO.value,)
+    ).fetchall()
+    return (
+        names
+        + conn.execute(
+            """
         WITH a AS (
           SELECT e.src inst, e.dst actual, e.confidence conf,
                  json_extract(e.attrs,'$.expr_text') expr,
@@ -610,14 +615,15 @@ def _alias_bindings(conn: sqlite3.Connection) -> list[clocks.Binding]:
         JOIN edges d ON d.src=i.dst AND d.kind=?
         JOIN nodes p ON p.id=d.dst AND p.kind=? AND p.name=m.via
         """,
-        (
-            EdgeKind.READS.value,
-            EdgeKind.DRIVES.value,
-            EdgeKind.INSTANTIATES.value,
-            EdgeKind.DECLARES.value,
-            NodeKind.PORT.value,
-        ),
-    ).fetchall()
+            (
+                EdgeKind.READS.value,
+                EdgeKind.DRIVES.value,
+                EdgeKind.INSTANTIATES.value,
+                EdgeKind.DECLARES.value,
+                NodeKind.PORT.value,
+            ),
+        ).fetchall()
+    )
 
 
 def _select_bindings(conn: sqlite3.Connection) -> list[clocks.SelectBinding]:
@@ -829,6 +835,21 @@ class _SqlHierarchy:
 
     def implemented(self, ids: Iterable[str]) -> dict[str, list[str]]:
         return self._collect(ids, EdgeKind.IMPLEMENTS, outgoing=True)
+
+    def shared_nets(self) -> set[str]:
+        marks = ", ".join("?" for _ in clocks.SHARED_SCOPES)
+        return {
+            net
+            for (net,) in self._conn.execute(
+                "SELECT n.id FROM nodes s JOIN edges e ON e.src = s.id AND e.kind = ? "
+                f"JOIN nodes n ON n.id = e.dst AND n.kind = ? WHERE s.kind IN ({marks})",
+                (
+                    EdgeKind.DECLARES.value,
+                    NodeKind.SIGNAL.value,
+                    *(kind.value for kind in clocks.SHARED_SCOPES),
+                ),
+            )
+        }
 
     def kinds(self, ids: Iterable[str]) -> dict[str, str]:
         return _kinds_of(self._conn, set(ids))
@@ -1960,6 +1981,11 @@ def _sql_generated_misses(
     )
 
 
+#: SQL twin of :func:`hdl_kgraph.ids.is_named`.
+_NAMED = (
+    "COALESCE(json_extract(attrs, '$.unresolved'), 0) = 0 "
+    "AND json_extract(attrs, '$.refers_to') IS NULL AND json_extract(attrs, '$.shared') IS NULL"
+)
 #: A node that no generate block declares (#476).
 _OUTSIDE_BLOCKS = "COALESCE(json_array_length(attrs, '$.generate'), 0) = 0"
 
@@ -1967,10 +1993,7 @@ _OUTSIDE_BLOCKS = "COALESCE(json_array_length(attrs, '$.generate'), 0) = 0"
 def _sql_named(conn: sqlite3.Connection) -> Callable[[str, str], list[str]]:
     """The *named* lookup of :func:`hdl_kgraph.graph.clocks.sdc_inactive`
     (#283, #295), mirroring :func:`hdl_kgraph.graph.clocks.graph_named`."""
-    parsed = (
-        "COALESCE(json_extract(attrs, '$.unresolved'), 0) = 0 "
-        "AND COALESCE(json_extract(attrs, '$.source'), '') != 'elaborated'"
-    )
+    parsed = f"{_NAMED} AND COALESCE(json_extract(attrs, '$.source'), '') != 'elaborated'"
 
     def named(query: str, name: str) -> list[str]:
         if query == "ports":
@@ -2271,10 +2294,9 @@ def _sql_nets_named(
     leaf is one indexed lookup (and, with *any_case*, one for the VHDL nets
     it names in any case, #423); a glob scans the PORT/SIGNAL names."""
     kinds = (NodeKind.PORT.value, NodeKind.SIGNAL.value)
-    parsed = (
-        "COALESCE(json_extract(attrs, '$.unresolved'), 0) = 0 "
-        "AND COALESCE(json_extract(attrs, '$.source'), '') != 'elaborated'"
-    ) + (f" AND {_OUTSIDE_BLOCKS}" if any_case else "")
+    parsed = (f"{_NAMED} AND COALESCE(json_extract(attrs, '$.source'), '') != 'elaborated'") + (
+        f" AND {_OUTSIDE_BLOCKS}" if any_case else ""
+    )
     vhdl = Language.VHDL.value
 
     def nets_named(leaf: str, glob: bool) -> list[str]:
