@@ -106,7 +106,9 @@ Implementation notes:
     ``mem[addr] <= w`` drives ``mem`` and reads ``addr``/``w``;
     ``top.sub.sig`` reads ``top``. Subroutine callee names, ``pkg::`` scope
     prefixes, system tasks, and macro usages are excluded; names declared
-    inside the block (for-loop variables, automatic locals) are too. These
+    inside the block (for-loop variables, automatic locals) are too. A read has
+    ``role: "loop"`` for a variable of the unit that the process only reads behind
+    a loop of its own that sets it (#750). These
     refs resolve in pass 2 against the *enclosing unit's* PORT/SIGNAL
     children (see graph/builder.py), never by global name.
   - CLOCKED_BY/RESETS: one edge term in the event control → CLOCKED_BY at
@@ -392,6 +394,24 @@ _STEP_RE = re.compile(r"\+\+|--")
 
 #: What makes a process wait in its body (#631), as a testbench does.
 _WAIT_TYPES = frozenset({"event_control", "wait_statement", "procedural_timing_control_statement"})
+#: What lets another process run before the rest of this one does (#750).
+_PAUSE_TYPES = frozenset(
+    {"event_control", "delay_control", "cycle_delay", "wait_statement", "par_block"}
+)
+#: A ``for`` loop that sets a variable it does not declare.
+_SHARED_LOOP_RE = re.compile(r"\bfor\s*\(\s*\w+\s*=")
+#: Nodes that hold their statements in the order they run in.
+_SEQUENCE_TYPES = frozenset({"seq_block", "function_body_declaration", "task_body_declaration"})
+#: Nodes around one statement.
+_STATEMENT_TYPES = frozenset(
+    {
+        "statement_or_null",
+        "statement",
+        "statement_item",
+        "function_statement_or_null",
+        "function_statement",
+    }
+)
 #: A net name with the word for a clock in it (`core_clk`, `ck_i`, `clkdiv2`).
 _CLOCK_WORD_RE = re.compile(r"(?:^|_)(?:clk|clock|ck)|(?:clk|clock|ck)(?:$|_)", re.IGNORECASE)
 #: One bit of a net, by its number.
@@ -670,6 +690,9 @@ class _Effects(NamedTuple):
     writes: frozenset[str] = frozenset()
     sure_reads: frozenset[str] = frozenset()
     sure_writes: frozenset[str] = frozenset()
+    #: Those that it reads only behind a loop that sets them, not among ``reads``
+    #: (:meth:`_Walker._loop_variables`).
+    loops: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -1020,6 +1043,8 @@ class _Walker(_WalkerBase[_Scope]):
         #: mean several has each; None for one that is not inlined (#575).
         self._inlines: dict[int, list[_Inline | None]] = {}
         self._inline_frame: _Inline | None = None
+        #: The :meth:`_loop_variables` of the process in hand.
+        self._own_loops: frozenset[str] = frozenset()
         self._inline_blocking: set[str] = set()
         #: Package subroutines of other files (``pkg.name`` -> its declarations)
         #: a process may call (#284, #576), parsed on first use.
@@ -2870,10 +2895,15 @@ class _Walker(_WalkerBase[_Scope]):
             all_writes = writes.union(
                 map(self._root_name, sites.skipped_drives), *(c[2].effects.writes for c in calls)
             )
+            # What only its own loops give it is nothing it reads (#750).
+            loops = self._loop_variables(body, calls, own)
+            all_loops = loops.union(*(c[2].effects.loops for c in calls))
+            all_reads -= loops
+            reads -= loops
             effects = _Effects(
                 *(
                     frozenset(self._seen_in(sub, names, own))
-                    for names in (all_reads, all_writes, reads, writes)
+                    for names in (all_reads, all_writes, reads, writes, all_loops - all_reads)
                 )
             )
             sub.wanted = frozenset(self._wanted)
@@ -4706,28 +4736,132 @@ class _Walker(_WalkerBase[_Scope]):
         return [node for node in found if self._is_assignment(node)]
 
     def _is_assignment(self, node: TSNode) -> bool:
-        """Whether *node*, of :data:`_ASSIGNMENT_TYPES`, writes a design signal:
-        not the start of a ``for`` loop, nor the ``i++`` of its variable."""
+        """Whether *node*, of :data:`_ASSIGNMENT_TYPES`, writes a design signal: not
+        the start of a ``for`` loop, whose step or body writes its variable, too."""
         parent = node.parent
-        if node.type == "variable_assignment":
-            return (
-                parent is not None
-                and parent.parent is not None
-                and (parent.type == _FORCE_TYPE or parent.parent.type == "continuous_assign")
-            )
-        if node.type != "inc_or_dec_expression" or parent is None or parent.type != "for_step":
-            return True
-        loop = parent.parent
-        start = self._child(loop, "for_initialization") if loop is not None else None
-        if start is None:
-            return True
-        begun: list[TSNode] = []
-        self._find_all(start, frozenset({"variable_assignment"}), begun)
-        variables, stepped = (
-            {name for a in group if (to := self._target(a)) for name in self._whole_targets(to)}
-            for group in (begun, [node])
+        return node.type != "variable_assignment" or (
+            parent is not None
+            and parent.parent is not None
+            and (parent.type == _FORCE_TYPE or parent.parent.type == "continuous_assign")
         )
-        return variables.isdisjoint(stepped)
+
+    # -- variables that the loops of several processes share (#750) ---------
+
+    def _loop_variables(
+        self, body: TSNode, calls: Sequence[tuple[TSNode, _Callee, _CallFlow]], own: set[str]
+    ) -> frozenset[str]:
+        """The variables declared outside of *body*, a process or the body of a
+        subroutine, that a ``for`` loop in it always sets before *body* reads them
+        (``integer i;`` of the module). It sees no value of another process in them.
+
+        That holds where each mention of the name is in the loop (behind its
+        initialization), or behind it in the same block, in the compiles that have
+        the loop. Not where *body* may wait in between or its *calls* use the
+        variable, too, nor for a non-blocking write or a ``force``. *own* are the names
+        that *body* declares.
+        """
+        if _SHARED_LOOP_RE.search(self._text(body)) is None or body.has_error:
+            return frozenset()
+        found: list[TSNode] = []
+        self._find_all(body, frozenset({"loop_statement"}), found)
+        loops: dict[str, set[int]] = {}
+        begins: set[int] = set()
+        for loop in found:
+            begun: list[TSNode] = []
+            if (start := self._child(loop, "for_initialization")) is not None:
+                self._find_all(start, frozenset({"variable_assignment"}), begun)
+            for assignment in begun:
+                lvalue = self._target(assignment)
+                for name in self._whole_targets(lvalue) if lvalue is not None else ():
+                    loops.setdefault(name, set()).add(loop.id)
+                    self._note_idents(lvalue, begins)
+        taken = set(own)
+        for _call, _callee, flow in calls:
+            taken |= flow.effects.reads | flow.effects.writes
+            taken.update(map(self._root_name, flow.driven))
+        for name in taken.intersection(loops):
+            del loops[name]
+        if not loops or self._may_pause(body, calls):
+            return frozenset()
+        others: list[TSNode] = []
+        self._find_all(body, frozenset({"nonblocking_assignment"}), others)
+        for name in {self._root_name(n) for n in self._only_written(others)[0]} & loops.keys():
+            del loops[name]
+        mentions: list[TSNode] = []
+        self._find_all(body, frozenset(_IDENTIFIER_TYPES), mentions)
+        for mention in mentions:
+            name = self._text(mention)
+            if (
+                name in loops
+                and mention.id not in begins
+                and not self._behind_loop(mention, body, loops[name])
+            ):
+                del loops[name]
+        return frozenset(loops)
+
+    def _note_idents(self, node: TSNode | None, out: set[int]) -> None:
+        idents: list[TSNode] = []
+        if node is not None:
+            self._find_all(node, frozenset(_IDENTIFIER_TYPES), idents)
+        out.update(ident.id for ident in idents)
+
+    def _behind_loop(self, mention: TSNode, body: TSNode, loops: set[int]) -> bool:
+        """Whether one of *loops* has always begun when *body* comes to *mention*."""
+        inner = mention
+        while inner.id != body.id and (outer := inner.parent) is not None:
+            if outer.type == _FORCE_TYPE:
+                return False
+            before = [outer] if inner.type != "for_initialization" else []
+            if outer.type in _SEQUENCE_TYPES:
+                for statement in outer.children:
+                    if statement.id == inner.id:
+                        break
+                    while statement.type in _STATEMENT_TYPES and statement.named_child_count == 1:
+                        statement = statement.named_children[0]
+                    before.append(statement)
+            for loop in before:
+                if loop.id in loops:
+                    here = self._branches(mention)
+                    if all(test in here for test in self._branches(loop)):
+                        return True
+            inner = outer
+        return False
+
+    def _may_pause(self, body: TSNode, calls: Sequence[tuple[TSNode, _Callee, _CallFlow]]) -> bool:
+        """Whether another process may run while *body* does: at a wait, or in a task
+        that is not known to have none. The event control that starts an ``always``
+        is no such wait, nor is the delay of a non-blocking assignment."""
+        known: dict[int, list[_Subroutine]] = {}
+        for call, callee, _flow in calls:
+            known.setdefault(call.id, []).append(callee.sub)
+        start = None
+        if body.type == "always_construct":
+            start = self._find_first(body, "event_control", max_depth=4)
+        todo = [body]
+        while todo:
+            node = todo.pop()
+            if node.type == "nonblocking_assignment" or node == start:
+                continue
+            if node.type in _PAUSE_TYPES:
+                return True
+            if node.type == "subroutine_call_statement":
+                called: list[TSNode] = []
+                self._find_all(node, frozenset({"tf_call", "method_call_body"}), called)
+                for call in called:
+                    if not all(map(self._never_pauses, known.get(call.id, [None]))):
+                        return True
+            todo += node.children
+        return False
+
+    def _never_pauses(self, sub: _Subroutine | None) -> bool:
+        """Whether *sub* is a function, or a task that neither waits nor calls one."""
+        if sub is None or sub.source is None or sub.skipped:
+            return False
+        if sub.source.type == "function_declaration":
+            return True
+        held: list[TSNode] = []
+        self._find_all(sub.source, _PAUSE_TYPES | {"tf_call", "method_call_body"}, held)
+        return not held
 
     def _target(self, assignment: TSNode) -> TSNode | None:
         return self._child(assignment, "variable_lvalue", "net_lvalue")
@@ -4804,6 +4938,7 @@ class _Walker(_WalkerBase[_Scope]):
             proc.attrs["task_calls"] = sorted(self._wanted)
         sites = self._sites(body, calls)
         locals_ = self._local_decl_names(body)
+        self._own_loops = self._loop_variables(body, calls, locals_)
 
         emitted: set[tuple[EdgeKind, str, tuple[int, ...] | None]] = set()
 
@@ -4832,7 +4967,8 @@ class _Walker(_WalkerBase[_Scope]):
         for node in sites.drives:
             emit(EdgeKind.DRIVES, self._root_name(node), node, "lhs")
         for node in sites.reads:
-            emit(EdgeKind.READS, self._hier_root(node), node, "rhs")
+            name = self._hier_root(node)
+            emit(EdgeKind.READS, name, node, "loop" if name in self._own_loops else "rhs")
         for call, callee, flow in calls:
             if not callee.skipped:
                 emit_effects(EdgeKind.DRIVES, flow.effects.sure_writes, call, callee.sub, None)
@@ -4846,6 +4982,12 @@ class _Walker(_WalkerBase[_Scope]):
         for call, callee, flow in calls:
             emit_effects(EdgeKind.DRIVES, flow.effects.writes, call, callee.sub, maybe)
             emit_effects(EdgeKind.READS, flow.effects.reads, call, callee.sub, maybe)
+        for call, callee, flow in calls:
+            for name in sorted(flow.effects.loops):
+                for where in self._lookups(name, [callee.sub], body):
+                    emit(EdgeKind.READS, name, call, "loop", callee=True, where=where)
+        # From here on they are like the variables that the loops declare (#750).
+        locals_ |= self._own_loops
         words = set(_WORD_RE.findall(self._text(body)))
         if "loops" not in proc.attrs and not words.isdisjoint(self._loop_genvars(body)):
             proc.attrs["index_loops"] = self._loop_facts(body, " ".join(words))
@@ -4943,6 +5085,7 @@ class _Walker(_WalkerBase[_Scope]):
         idents: list[TSNode] = []
         self._collect_signal_idents(body, idents, skip=frozenset({"event_control"}))
         cond = {self._hier_root(n) for n in idents if n.id not in in_assign} - locals_
+        cond |= self._loop_sources(assignments) - locals_
         for inline in inlines:
             cond |= self._inline_cond_reads(inline) - locals_
         # What a callee reads in a condition (``if (f())``) is a condition read.
@@ -4973,6 +5116,20 @@ class _Walker(_WalkerBase[_Scope]):
         self._record_select_drops(proc, picks, sites.reads, set(), locals_ | called | only_other)
         self._record_elements(proc, body, reads - called, locals_)
         return reads
+
+    def _loop_sources(self, assignments: Iterable[TSNode]) -> set[str]:
+        """What *assignments* give to the :meth:`_loop_variables` of a process: all
+        that it does may depend on it, as on a condition."""
+        out: set[str] = set()
+        for assignment in assignments:
+            roots = self._only_written([assignment])[0]
+            if self._own_loops.isdisjoint(map(self._root_name, roots)):
+                continue
+            idents: list[TSNode] = []
+            self._collect_signal_idents(assignment, idents)
+            out.update(map(self._hier_root, idents))
+            out |= self._call_reads(assignment)
+        return out
 
     # -- the parts of nets a process names (#632) ---------------------------
 
@@ -5335,7 +5492,8 @@ class _Walker(_WalkerBase[_Scope]):
         roots: list[TSNode] = []
         self._lvalue_roots(lvalue, roots)
         root_ids = {n.id for n in roots}
-        lhs_names = sorted({self._root_name(n) for n in roots} - locals_)
+        # A reader elsewhere may see a loop variable of the module (#750).
+        lhs_names = sorted({self._root_name(n) for n in roots} - (locals_ - self._own_loops))
         if not lhs_names:
             return []
         index: set[str] = set()
@@ -5349,7 +5507,10 @@ class _Walker(_WalkerBase[_Scope]):
         if expr is None:
             held = assignment.type == "inc_or_dec_expression"  # ``s++`` loads what ``s`` holds
             idx = tuple(sorted(index - locals_))
-            return [(lhs, "logic", (lhs,) if held else (), idx) for lhs in lhs_names]
+            return [
+                (lhs, "logic", (lhs,) if held and lhs not in locals_ else (), idx)
+                for lhs in lhs_names
+            ]
         op, data_t, index_t = self._rhs_facts(expr)
         op_node = self._child(assignment, "assignment_operator")
         if op_node is not None and self._text(op_node).strip() != "=":
