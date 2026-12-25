@@ -144,6 +144,44 @@ def test_other_logic_does_not(body: str, tmp_path: Path) -> None:
         assert "static_suppressed_count" not in payload
 
 
+@pytest.mark.parametrize(
+    ("body", "carried"),
+    [
+        ("buffer g (.i(e), .o(sel));", True),
+        ("buffer g (.i(e), .o(sel)); nosource n (.i(sel & d));", True),
+        ("buffer g (.i(e), .o(sel)); nosource n (.i(v[sel]));", True),
+        ("buffer g (.i(e), .o(sel)); nosource n (.i());", True),
+        ("if (P) begin buffer g (.i(e), .o(sel)); end else begin nosource g (.o(sel)); end", False),
+        ("assign sel = e; nosource n (.o(sel));", False),
+        ("assign sel = e; nosource n [1:0] (.o(sel));", False),
+        ("assign sel = e; nosource n (sel);", False),
+        ("assign sel = e; nosource n (.sel);", False),
+        ("assign sel = e; nosource n (.*);", False),
+        ("assign sel = e; nosource n (.o({t, sel}));", False),
+        ("buffer g (.i(e), .o(sel)); empty n (.i(d), .o(sel));", False),
+        ("buffer g (.i(e), .o(sel)); pad n (.io(sel));", False),
+        ("buffer g (.i(e), .o(sel)); around n (.o(sel));", False),
+        ("around n (.o(t)); buffer g (.i(e), .o(sel));", True),
+    ],
+)
+def test_a_net_that_may_have_a_driver_without_source(
+    body: str, carried: bool, tmp_path: Path
+) -> None:
+    body = f"parameter P = 1; {body}"
+    more = """
+module empty(input logic i, output logic o); endmodule
+module pad(inout wire io); endmodule
+module around(output logic o); logic sel; nosource n (.o(o), .p(sel)); endmodule
+"""
+    left = 0
+    for value in (0, 1):
+        root = tmp_path / str(value)
+        root.mkdir()
+        (root / "more.sv").write_text(more)
+        left += _tied(root, body, f"set_case_analysis {value} [get_ports e]")["cdc_suspect_count"]
+    assert left == (1 if carried else 2)
+
+
 @pytest.mark.parametrize("name", ["get_nets {u/v}", "get_nets {u/v[3]}", "get_pins u/v_reg_3_/Q"])
 @pytest.mark.parametrize(
     "body",

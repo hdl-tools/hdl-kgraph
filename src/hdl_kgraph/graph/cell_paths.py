@@ -45,6 +45,7 @@ from hdl_kgraph.graph.clocks import (
     split_sdc_path,
 )
 from hdl_kgraph.graph.provenance import declaring_scope
+from hdl_kgraph.ids import is_named
 from hdl_kgraph.names import vhdl_name
 from hdl_kgraph.parser.base import UnresolvedRef
 from hdl_kgraph.schema import EdgeKind, Node, NodeKind
@@ -254,7 +255,7 @@ def graph_cell_paths(g: nx.MultiDiGraph) -> CellPaths:
             attrs=data["attrs"],
         )
         linker.node_obj[node_id] = node
-        if not node.attrs.get("unresolved"):  # as link_incremental seeds them
+        if is_named(node.attrs):  # as link_incremental seeds them
             linker.definitions[(node.kind, node.name)].append(node_id)
             linker.definitions_ci[(node.kind, vhdl_name(node.name))].append(node_id)
     scopes: defaultdict[str, list[tuple[str, str]]] = defaultdict(list)

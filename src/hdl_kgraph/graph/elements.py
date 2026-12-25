@@ -260,14 +260,15 @@ _VHDL_VECTOR_RE = re.compile(
 
 
 def bit_dimensions(type_text: str, unpacked: str) -> tuple[list[str], str] | None:
-    """The dimensions of a declaration, and the type name they multiply
-    (``""`` when that is a single bit); ``None`` for a type not understood."""
+    """The dimensions of a declaration in the order in which a select gives them
+    (the unpacked ones first), and the type name they multiply (``""`` when that is a
+    single bit); ``None`` for a type not understood."""
     if vector := _VHDL_VECTOR_RE.fullmatch(type_text.strip()):  # #574
         return [f"{vector['left']}:{vector['right']}"], ""
     at = type_text.find("[")
     words = (type_text if at < 0 else type_text[:at]).split()
     dims: list[str] = []
-    for text in (type_text[at:] if at >= 0 else "", unpacked):
+    for text in (unpacked, type_text[at:] if at >= 0 else ""):
         if text.strip():
             parts = split_array_dims(text)
             if parts is None:
@@ -279,7 +280,7 @@ def bit_dimensions(type_text: str, unpacked: str) -> tuple[list[str], str] | Non
     if len(words) > 1:
         return None
     if words[0] in _VECTORS:
-        return ["31:0", *dims], ""
+        return [*dims, "31:0"], ""
     return dims, words[0]
 
 

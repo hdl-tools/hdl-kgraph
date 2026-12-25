@@ -360,9 +360,9 @@ def test_a_multi_bit_crossing_through_a_2_flop_is_unsynchronized(
 def test_a_register_bit_name_waives_the_crossing(
     tmp_path: Path, fixtures_dir: Path, form: str
 ) -> None:
-    graph = _multibit(
-        tmp_path, fixtures_dir, form, sdc="set_false_path -from [get_cells q_reg_3_]\n"
-    )
+    bits = " ".join(f"q_reg_{bit}_" for bit in range(8))  # one is not enough (#692)
+    sdc = f"set_false_path -from [get_cells {{{bits}}}]\n"
+    graph = _multibit(tmp_path, fixtures_dir, form, sdc=sdc)
     assert ("m.v::port:m.q", 1.0) in _constrained(graph)
     payload = summary.clock_summary(graph)
     assert payload["cdc_suspects"] == []

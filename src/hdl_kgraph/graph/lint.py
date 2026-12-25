@@ -36,6 +36,7 @@ import networkx as nx
 
 from hdl_kgraph.config import LintWaiver
 from hdl_kgraph.graph.analysis import find_top_modules
+from hdl_kgraph.ids import is_named
 from hdl_kgraph.schema import (
     CONFIDENCE_HEURISTIC,
     CONFIDENCE_RESOLVED,
@@ -152,8 +153,8 @@ def undriven_signals(
     for node_id, data in g.nodes(data=True):
         kind = data["kind"]
         if kind is NodeKind.SIGNAL:
-            if _is_stub(g, node_id):
-                continue  # implicit nets are reported as stubs, not lint
+            if not is_named(data["attrs"]):
+                continue  # implicit nets are reported as stubs; #573: see below
         elif kind is NodeKind.PORT:
             if str(data["attrs"].get("direction", "")) not in _OUTPUT_DIRECTIONS:
                 continue
@@ -189,7 +190,9 @@ def unread_signals(
 ) -> list[LintFinding]:
     findings: list[LintFinding] = []
     for node_id, data in g.nodes(data=True):
-        if data["kind"] is not NodeKind.SIGNAL or _is_stub(g, node_id):
+        # A class or a subroutine may use a variable of a package or of $unit (#573),
+        # which gives no edge.
+        if data["kind"] is not NodeKind.SIGNAL or not is_named(data["attrs"]):
             continue
         if data["file"] in error_files:
             continue
