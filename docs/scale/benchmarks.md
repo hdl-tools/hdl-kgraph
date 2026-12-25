@@ -4226,6 +4226,16 @@ Per task, median of 4 repetitions:
   instead of 6.7 s. One cell used 2000 times takes 1.4 s instead of 0.4 s, 4000 times 3 to 4 s
   instead of 0.6 s.
 
+  **Clock nets that `` `ifdef `` branches drive (#687, #689).** Base 2e1c2ba (with #705), the
+  whole clone with its SDC files and library stubs: all summaries are byte-identical without and
+  with `SYNTHESIS` (417 and 303 crossings, 10 and 11 reset crossings), and in a copy without any
+  SDC file (1 469 and 963, 15 each). The clock gate and the clock mux of the SoC are written once
+  per library, and give the same clock in each branch, so no further compile is analysed. The
+  build takes 58.7 and 50.6 s of processor time, before 58.5 and 52.4 s, and 38.8 and 28.4 s
+  without SDC, before 36.1 and 29.8 s. The library cells have an empty stub in one file and a
+  model in another. If each stub counted as a clock of its own, there would be five further
+  compiles, 74 rows more, which are false, and 217 s.
+
   **The clock bits of a register (#688).** Base 5cdb34c (with #685): the clock summary and all
   rows are byte-identical in the four runs. No clock pin of the design is on a bit of a vector.
   There is no further pass: the bits that are clocks are known since #661.

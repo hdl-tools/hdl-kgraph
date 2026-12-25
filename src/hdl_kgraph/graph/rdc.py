@@ -97,7 +97,7 @@ from typing import Any
 from hdl_kgraph.graph import clocks, synchronizers, ties
 from hdl_kgraph.graph.bit_reach import BitReach
 from hdl_kgraph.graph.bits import BitFacts, ClockBits
-from hdl_kgraph.graph.branch_compiles import Compile, NetFlow, same_sources
+from hdl_kgraph.graph.branch_compiles import ClockSource, Compile, NetFlow, covers, same_clock
 from hdl_kgraph.graph.port_expressions import PortExpression
 from hdl_kgraph.graph.shapes import Shapes
 from hdl_kgraph.graph.tie_bits import constant_reads
@@ -147,14 +147,23 @@ def added_crossings(
     those that only the *others* have (#639), their clocks as in *view* where it has
     them. *flow* is :func:`clocks.net_flow`."""
     base = clocks.base_id
-    same = cache(same_sources)
+    same = cache(same_clock)
     default = view.sources(flow)
     # (launcher, reason, flop), without instance paths -> (launch clock, clock, flop)
-    held: dict[tuple[str, str, str], list[tuple[frozenset[str], frozenset[str], str]]]
+    held: dict[tuple[str, str, str], list[tuple[ClockSource, ClockSource, str]]]
     held = defaultdict(list)
+    ctx = view.contexts
+
+    def each(flop: str) -> list[str]:
+        """The copies of *flop*, of another compile, that *view* tells apart (#687)."""
+        path = clocks.ctx_path(flop)
+        paths = () if ctx is None else ctx.paths.get(ctx.owner.get(base(flop), ""), ())
+        inside = [p for p in paths if covers(path, p)]
+        return [clocks.ctx_id(base(flop), p) for p in inside if not covers(p, path)] or [flop]
+
     for c in crossings:
-        launch = default.beside(c.launcher, c.launch_root)
-        domain = default.beside(c.launcher, c.domain_root)
+        launch = default.clock(c.launcher, c.launch_root)
+        domain = default.clock(c.launcher, c.domain_root)
         for flop in c.flops:
             held[base(c.launcher), c.why, base(flop)].append((launch, domain, flop))
     out = list(crossings)
@@ -162,13 +171,15 @@ def added_crossings(
         sources = other.sources(flow)
         fresh = []
         for c in found:
-            launch = sources.beside(c.launcher, c.launch_root)
-            domain = sources.beside(c.launcher, c.domain_root)
+            launch = sources.clock(c.launcher, c.launch_root)
+            domain = sources.clock(c.launcher, c.domain_root)
             new = tuple(
                 flop
-                for flop in c.flops
+                for flop in dict.fromkeys(copy for flop in c.flops for copy in each(flop))
                 if not any(
-                    _same_flop(old, flop) and same(old_launch, launch) and same(old_domain, domain)
+                    covers(clocks.ctx_path(old), clocks.ctx_path(flop))
+                    and same(old_launch, launch)
+                    and same(old_domain, domain)
                     for old_launch, old_domain, old in held[base(c.launcher), c.why, base(flop)]
                 )
             )
@@ -177,8 +188,8 @@ def added_crossings(
                     replace(
                         c,
                         flops=new,
-                        launch_root=default.named(launch) or c.launch_root,
-                        domain_root=default.named(domain) or c.domain_root,
+                        launch_root=(launch[0] and default.named(launch[1])) or c.launch_root,
+                        domain_root=(domain[0] and default.named(domain[1])) or c.domain_root,
                         only_with=label,
                     )
                 )
@@ -186,12 +197,6 @@ def added_crossings(
         for c, launch, domain, flop in fresh:
             held[base(c.launcher), c.why, base(flop)].append((launch, domain, flop))
     return out
-
-
-def _same_flop(one: str, other: str) -> bool:
-    """Whether two copies of one flop can be the same: a real id stands for the flop
-    of every instance."""
-    return one == other or None in (clocks.ctx_path(one), clocks.ctx_path(other))
 
 
 def rdc_view(
@@ -900,16 +905,16 @@ def graph_rdc_keys(
         taken.bindings(clocks.alias_bindings(g)),
         [(u, v) for u, v, _d in edges(EdgeKind.CLOCKED_BY)],
         [(u, v) for u, v, _d in resets],
-        lambda: clocks.GraphHierarchy(g),
-        clocks.assign_copies(g),
-        clocks.assign_gates(g),
-        lambda: process_edges(EdgeKind.DRIVES),
+        lambda: clocks.GraphHierarchy(g, taken.present),
+        taken.copies(clocks.assign_copies(g), clocks.assign_copies(g, skipped=True)),
+        taken.driving(clocks.assign_gates(g)),
+        lambda: taken.driving(process_edges(EdgeKind.DRIVES)),
         taken.bindings(clocks.select_bindings(g)),
         clocks.graph_sdc_paths(g, sdc_inactive),
         taken.expressions(clocks.expression_bindings(g)),
         lambda: [*process_edges(EdgeKind.READS), *process_edges(EdgeKind.RESETS)],
         clocks.graph_clock_bits(g, taken),
-        ties.modules_of(static_nets),
+        [*ties.modules_of(static_nets), *taken.apart],
         clocks.graph_looks(g),
     )
     view.has = taken.has

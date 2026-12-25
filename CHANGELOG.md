@@ -29,6 +29,21 @@ the major version, and schema changes ship with a migration.
   in the compiles without it, and the crossings of each are listed (`only_with`). No schema or IR
   version change.
 
+- **A clock net that `` `ifdef `` branches drive differently is analysed in each choice
+  (#689). More crossings are listed.** With `assign k = ca;` in a branch that the build
+  skips and `assign k = cb;` in the other, a crossing from `k` to `cb` was not listed, with no
+  warning. It is listed with `only_with`, as for branches of an instance port, also over
+  gates, dividers, buffers in branches, bits of a vector, and for resets. Two buffers in
+  two branches that put different clocks on one net made one clock of them, and hid every
+  crossing between the two in the whole design, and so did a gate in one branch and an
+  assign in the other. Branches that give the net the same clock, such as a clock gate per
+  library, cost no second analysis; nor does a cell without contents (a stub with ports
+  only) that gets the clock of the other branch. No schema version change; needs a rebuild, which
+  `update` does.
+
+- **A crossing that an instance has only with a define is listed beside the one that
+  another instance always has (#687).** It was left out. The entry names the instances.
+
 - **A glob behind or in the `_reg` of a register name, or in its bits, names the flops that it
   fits (#705). More crossings can be waived.** `get_cells ab_reg*`, `{v_reg[?]}`, `v_reg_*_` and
   `u/a*` matched no net and said so. A pattern now counts as the list of the flop names that it

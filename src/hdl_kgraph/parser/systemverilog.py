@@ -1109,7 +1109,7 @@ class _Walker(_WalkerBase[_Scope]):
             self._add_scope(ts_node, attrs)
             if attrs.get("blocks") and kind is NodeKind.SIGNAL:
                 attrs["branch_only"] = self._branches_in_block(ts_node) or None
-            elif attrs.get("blocks"):
+            elif attrs.get("blocks") or kind in (NodeKind.PROCESS, NodeKind.INSTANCE):  # #689
                 attrs["in_branches"] = self._own_branches(ts_node, self.scope.branches) or None
         node = Node(
             id=node_id,

@@ -2250,13 +2250,14 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   name that no file of the build declares drives nothing: add the package's
   file to the build.
 - **A clock or reset that depends on an `` `ifdef `` (#639).** Without defines, an
-  instance whose branches connect different clocks, resets or signals (#640) is
-  analysed once per choice. A crossing that the compile without defines does not have carries
+  instance whose branches connect different clocks, resets or signals (#640), or a clock
+  or reset net that branches drive differently (#689), is analysed once per choice. A crossing that the compile without defines does not have carries
   `only_with`, the defines it needs (`"X"`, `"X, !Y"`), last in its entry, in
   `cdc_suspects` and in `rdc_crossings`; its confidence is 0.6 at most, and it counts
   in every count. `ifdef_compiles` lists the choices that were analysed, and
   `ifdef_compiles_left_out` (`count`, `with`, `instances`, `instance_count`) those past
-  the limit; both are present only when there are some. See
+  the limit; both are present only when there are some. `instances` names a net that
+  branches drive by its own name. See
   [build inputs](build-inputs.md#ifdef-clocks).
 - **User-defined primitives are gates, flops and latches (#629).** The table of a
   `primitive` is read for what it does at each change of an input, not for how it is

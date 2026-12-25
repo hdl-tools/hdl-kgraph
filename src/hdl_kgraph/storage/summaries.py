@@ -52,12 +52,15 @@ from hdl_kgraph.graph.bits import (
 from hdl_kgraph.graph.branch_compiles import (
     Compile,
     Compiles,
+    Connection,
     NetFlow,
     OtherRows,
     added_rows,
     branch_compiles,
+    driver_branches,
     shape_compiles,
 )
+from hdl_kgraph.graph.branch_drivers import Writer, is_target
 from hdl_kgraph.graph.cell_paths import sql_cell_paths
 from hdl_kgraph.graph.elements import (
     UNSEEN_ATTRS,
@@ -80,6 +83,7 @@ from hdl_kgraph.graph.shapes import Shapes
 from hdl_kgraph.graph.tie_bits import tie_bits
 from hdl_kgraph.graph.tie_copies import OpenNets, shape_derived
 from hdl_kgraph.names import vhdl_name
+from hdl_kgraph.parser.positional import Branches
 from hdl_kgraph.schema import CONFIDENCE_RESOLVED, Edge, EdgeKind, Language, NodeKind
 from hdl_kgraph.storage.sqlite_store import (
     EDGE_COLUMNS,
@@ -141,6 +145,7 @@ def clock_summary_sql(
     inactive = _sql_sdc_inactive(conn, tops)
     compiles = views.compiles  # #639
     view = views.clock_view(inactive)
+    others = compiles.beside(view)
     names = _Names(conn)
     names.seed({dst: name for _s, dst, _c, name in clocked})
     suspects, index = _cdc_suspects(
@@ -171,13 +176,13 @@ def clock_summary_sql(
             views.bindings,
             views.selects,
             views.expressions,
-            views.copies,
+            compiles.copies(views.copies, views.skipped_copies),
             views.gates,
             views.directions,
             _SqlHierarchy(conn),
         )
     analyses = [view.bits]
-    for taken in compiles.others:
+    for taken in others:
         other_view = views.clock_view(inactive, taken)
         if other_view.contexts is not None:
             names.prefetch(other_view.contexts.instance_ids() | set(other_view.contexts.roots))
@@ -576,7 +581,7 @@ def sdc_backed_clocks_sql(
         _alias_bindings(conn),
         clocked,
         lambda: _SqlHierarchy(conn),
-        _assign_copies(conn),
+        _assign_copies(conn)[0],
         *clocks.clock_object_split(sorted(objects), _Names(conn).name, elements),
         black_box=black_box,
     )
@@ -725,17 +730,20 @@ def _alias_uf(conn: sqlite3.Connection) -> clocks._UnionFind:
     return uf
 
 
-def _assign_copies(conn: sqlite3.Connection) -> list[clocks.Copy]:
-    """SQL twin of ``clocks.assign_copies``: whole-net continuous assigns (#198).
+def _assign_copies(conn: sqlite3.Connection) -> tuple[list[clocks.Copy], list[clocks.Copy]]:
+    """SQL twin of ``clocks.assign_copies``: whole-net continuous assigns (#198),
+    and those in skipped `` `ifdef `` branches (#689), in one read.
 
     Bounded: only PROCESS rows carrying ``net_aliases`` and their own
     DRIVES / READS edges are read.
     """
     procs, refs = _fact_processes(conn, "net_aliases")
     out: list[clocks.Copy] = []
+    skipped: list[clocks.Copy] = []
     for pid, attrs in procs.items():
         out.extend(clocks.copies_of(pid, attrs, refs.get(pid, [])))
-    return sorted(out)
+        skipped.extend(clocks.copies_of(pid, attrs, refs.get(pid, []), True))
+    return sorted(out), sorted(skipped)
 
 
 def _assign_gates(conn: sqlite3.Connection) -> list[clocks.Gate]:
@@ -746,6 +754,87 @@ def _assign_gates(conn: sqlite3.Connection) -> list[clocks.Gate]:
     for pid, attrs in procs.items():
         out.extend(clocks.gates_of(pid, attrs, refs.get(pid, [])))
     return sorted(out)
+
+
+def _branch_drivers(
+    conn: sqlite3.Connection,
+) -> list[tuple[Connection, list[Branches]]]:
+    """SQL twin of ``clocks._branch_drivers`` (#689)."""
+    process, instance = NodeKind.PROCESS.value, NodeKind.INSTANCE.value
+    drives = conn.execute(
+        """
+        WITH nets AS MATERIALIZED (
+          SELECT DISTINCT e.dst FROM nodes n CROSS JOIN edges e ON e.src=n.id AND e.kind=?
+          WHERE n.kind IN (?, ?) AND json_extract(n.attrs,'$.in_branches') IS NOT NULL
+        )
+        SELECT n.id, n.kind, json_extract(n.attrs,'$.in_branches'), e.dst,
+               COALESCE(json_extract(e.attrs,'$.via_port'), ''),
+               json_extract(e.attrs,'$.branches'), m.name, json_extract(e.attrs,'$.expr_text')
+        FROM nets
+        JOIN nodes m ON m.id=nets.dst
+        JOIN edges e ON e.dst=nets.dst AND e.kind=?
+        JOIN nodes n ON n.id=e.src AND n.kind IN (?, ?)
+        """,
+        (EdgeKind.DRIVES.value, process, instance, EdgeKind.DRIVES.value, process, instance),
+    ).fetchall()
+    drives = [row[:6] for row in drives if is_target(str(row[6]), row[7])]
+    formals: dict[tuple[str, str], list[str]] = {}
+    for inst, port in sorted(
+        {(node, via) for node, kind, _b, _n, via, _w in drives if kind == instance}
+    ):
+        formals[inst, port] = [
+            formal
+            for (formal,) in conn.execute(
+                """
+                SELECT p.id FROM edges i
+                JOIN edges d ON d.src=i.dst AND d.kind=?
+                JOIN nodes p ON p.id=d.dst AND p.kind=? AND p.name=?
+                WHERE i.src=? AND i.kind=?
+                """,
+                (
+                    EdgeKind.DECLARES.value,
+                    NodeKind.PORT.value,
+                    port,
+                    inst,
+                    EdgeKind.INSTANTIATES.value,
+                ),
+            )
+        ] or [port]
+    return [
+        (
+            (node, formal, net),
+            driver_branches(
+                json.loads(around) if around else None, json.loads(ways) if ways else None
+            ),
+        )
+        for node, kind, around, net, via, ways in drives
+        for formal in (formals[node, via] if kind == instance else [""])
+    ]
+
+
+def _net_writers(conn: sqlite3.Connection, net: str) -> list[Writer]:
+    """SQL twin of ``clocks._net_writers`` (#689)."""
+    drives, reads = EdgeKind.DRIVES.value, EdgeKind.READS.value
+    procs = conn.execute(
+        "SELECT DISTINCT n.id, n.attrs FROM edges e JOIN nodes n ON n.id = e.src "
+        "WHERE e.dst = ? AND e.kind = ? AND n.kind = ? ORDER BY n.id",
+        (net, drives, NodeKind.PROCESS.value),
+    ).fetchall()
+    return [
+        (
+            proc,
+            json.loads(attrs),
+            [
+                (EdgeKind(kind), dst, name, conf)
+                for kind, dst, name, conf in conn.execute(
+                    "SELECT e.kind, e.dst, n.name, e.confidence FROM edges e "
+                    "JOIN nodes n ON n.id = e.dst WHERE e.src = ? AND e.kind IN (?, ?)",
+                    (proc, drives, reads),
+                )
+            ],
+        )
+        for proc, attrs in procs
+    ]
 
 
 def _fact_processes(
@@ -818,9 +907,14 @@ class _SqlHierarchy:
     """
 
     def __init__(
-        self, conn: sqlite3.Connection, inactive: clocks.SdcInactive = clocks.NO_INACTIVE
+        self,
+        conn: sqlite3.Connection,
+        inactive: clocks.SdcInactive = clocks.NO_INACTIVE,
+        present: Container[str] = (),
     ) -> None:
         self._conn = conn
+        #: Instances in `` `ifdef `` branches that the compile analysed has (#689).
+        self._present = present
         #: The SDC objects are read without these facts and edges.
         self._inactive = inactive
 
@@ -878,12 +972,13 @@ class _SqlHierarchy:
             placeholders = ", ".join("?" for _ in chunk)
             out.update(
                 node
-                for (node,) in self._conn.execute(
-                    f"SELECT id FROM nodes WHERE id IN ({placeholders}) "
-                    "AND (json_extract(attrs, '$.cond_generate') "
+                for node, generate in self._conn.execute(
+                    "SELECT id, json_extract(attrs, '$.cond_generate') FROM nodes "
+                    f"WHERE id IN ({placeholders}) AND (json_extract(attrs, '$.cond_generate') "
                     "OR json_extract(attrs, '$.conditional'))",
                     chunk,
                 )
+                if generate or node not in self._present
             )
         return out
 
@@ -1250,16 +1345,16 @@ def _rdc_keys(
         taken.bindings(views.bindings),
         [(src, dst) for src, dst, _c, _n in clocked],
         [(src, dst) for src, dst, *_rest in resets],
-        lambda: _SqlHierarchy(conn),
-        views.copies,
-        views.gates,
-        lambda: _process_edges(conn, EdgeKind.DRIVES),
+        lambda: _SqlHierarchy(conn, present=taken.present),
+        taken.copies(views.copies, views.skipped_copies),
+        taken.driving(views.gates),
+        lambda: taken.driving(_process_edges(conn, EdgeKind.DRIVES)),
         taken.bindings(views.selects),
         views.sdc_paths(sdc_inactive),
         taken.expressions(views.expressions),
         lambda: _net_reads(conn),
         views.clock_bits(taken),
-        ties.modules_of(static_nets),
+        [*ties.modules_of(static_nets), *taken.apart],
         views.looks,
     )
     view.has = taken.has
@@ -1430,7 +1525,15 @@ class SharedViews:
 
     @functools.cached_property
     def copies(self) -> list[clocks.Copy]:
+        return self._copies[0]
+
+    @functools.cached_property
+    def _copies(self) -> tuple[list[clocks.Copy], list[clocks.Copy]]:
         return _assign_copies(self._conn)
+
+    @functools.cached_property
+    def skipped_copies(self) -> list[clocks.Copy]:
+        return self._copies[1]
 
     @functools.cached_property
     def gates(self) -> list[clocks.Gate]:
@@ -1478,8 +1581,8 @@ class SharedViews:
         ).fetchall()
         return branch_compiles(
             [(i, f, a, json.loads(held) if held else None, text) for i, f, a, held, text in rows],
-            lambda formals: clocks.on_clock(
-                formals,
+            lambda nets, behind=False: clocks.on_clock(
+                nets,
                 self.bindings,
                 self.selects,
                 self.expressions,
@@ -1487,6 +1590,7 @@ class SharedViews:
                 _edge_pairs(conn, EdgeKind.RESETS),
                 [(p, n) for p, n, _c in _process_edges(conn, EdgeKind.READS)],
                 [(p, n) for p, n, _c in _process_edges(conn, EdgeKind.DRIVES)],
+                behind,
             ),
             lambda: clocks.process_flows(
                 self.bindings,
@@ -1496,6 +1600,20 @@ class SharedViews:
                 _edge_pairs(conn, EdgeKind.CLOCKED_BY),
                 [(p, n) for p, n, _c in _process_edges(conn, EdgeKind.READS)],
                 [(p, n) for p, n, _c in _process_edges(conn, EdgeKind.DRIVES)],
+            ),
+            _branch_drivers(conn),
+            lambda: clocks.net_drivers(
+                self.bindings,
+                self.selects,
+                self.expressions,
+                self.directions,
+                functools.partial(_net_writers, conn),
+                [(p, n) for p, n, _c in _process_edges(conn, EdgeKind.CLOCKED_BY)],
+                [
+                    *_edge_pairs(conn, EdgeKind.CLOCKED_BY),
+                    *_edge_pairs(conn, EdgeKind.RESETS),
+                ],
+                [*self.copies, *self.skipped_copies],
             ),
         )
 
@@ -1533,10 +1651,10 @@ class SharedViews:
             view = self._clock_views[key] = clocks.alias_view(
                 taken.bindings(self.bindings),
                 _edge_pairs(conn, EdgeKind.CLOCKED_BY),
-                lambda: _SqlHierarchy(conn),
-                self.copies,
-                self.gates,
-                lambda: _process_edges(conn, EdgeKind.DRIVES),
+                lambda: _SqlHierarchy(conn, present=taken.present),
+                taken.copies(self.copies, self.skipped_copies),
+                taken.driving(self.gates),
+                lambda: taken.driving(_process_edges(conn, EdgeKind.DRIVES)),
                 taken.bindings(self.selects),
                 self.sdc_paths(inactive),
                 taken.expressions(self.expressions),
@@ -1545,7 +1663,7 @@ class SharedViews:
                 resets=[
                     (src, dst) for src, dst, _c in _process_edges(conn, EdgeKind.RESETS, whole=True)
                 ],
-                apart=apart,
+                apart=[*apart, *taken.apart],
                 looks=self.looks,
             )
             view.join(taken.joined)
@@ -1566,6 +1684,7 @@ class SharedViews:
                 ],
                 lambda: [net for _p, net, _c in _process_edges(conn, EdgeKind.DRIVES)],
                 lambda row: taken.has(row.inst, row.formal, row.net, row.expr),
+                taken.runs,
             )
         return self._clock_bits[taken]
 
@@ -3108,6 +3227,7 @@ def _cdc_suspects(
             ),
             "cell": cell,
             "roots": (root, reader_root, sig),
+            "paths": (clocks.ctx_path(driver), clocks.ctx_path(proc)),
         }
         for (
             (sig, driver, root, proc, reader_root, conf),

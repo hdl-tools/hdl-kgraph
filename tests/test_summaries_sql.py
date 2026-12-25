@@ -347,6 +347,7 @@ _FIXTURE_SETS = [
     ["primitives/cells.v", "primitives/top.v"],
     # #639: `ifdef branches that connect another clock or reset to an instance.
     ["branch_clocks/top.sv"],
+    ["branch_clock_nets/top.sv"],
     ["branch_signals/top.sv"],
     # #720: `.*` beside connections by name.
     ["wildcard_named/top.sv"],
