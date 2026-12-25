@@ -882,7 +882,8 @@ def step_labels(paths: Iterable[InstancePath], infos: Mapping[str, StepInfo]) ->
     as node ids are: each but the first (by line, then file) appends
     ``@<line>``, or ``@<file name>:<line>`` when it is in another file than
     the first: the two sides of an `` `ifdef `` (``u``, ``u@12``), or two
-    definitions of one module (``u_core``, ``u_core@b.sv:24``). An element
+    definitions of one module (``u_core``, ``u_core@b.sv:24``); of several on
+    one line, as its node id ends (``u@8``, ``u@8:94``, #420). An element
     step (#349) keeps its label unless told apart that way. Shared by both
     builders; empty when *infos* is."""
     if not infos:
@@ -926,6 +927,7 @@ def step_labels(paths: Iterable[InstancePath], infos: Mapping[str, StepInfo]) ->
                 key=lambda st: (infos.get(step_id(st), ("", "", "", 0, ()))[3], step_id(st), st),
             )
             first = infos.get(step_id(steps[0]))
+            lines = set() if first is None else {first[2:4]}
             for step in steps[1:]:
                 if step in told:
                     continue  # already told apart (by another clash this round)
@@ -935,10 +937,18 @@ def step_labels(paths: Iterable[InstancePath], infos: Mapping[str, StepInfo]) ->
                     out[step] = f"{shown(step)}@{step_id(step)}"
                     continue
                 where = str(info[3])
-                if info[2] != first[2] or info[3] == first[3]:
-                    where = f"{info[2].rsplit('/', 1)[-1]}:{info[3]}"
+                if info[2:4] in lines:
+                    where = _id_suffix(step) or where
+                lines.add(info[2:4])
+                if info[2] != first[2]:
+                    where = f"{info[2].rsplit('/', 1)[-1]}:{where}"
                 out[step] = f"{shown(step)}@{where}"
     return {step: label for step, label in out.items() if label != shown_name(step, infos)}
+
+
+def _id_suffix(step: str) -> str:
+    """``8:94`` of the instance id ``t.sv::instance:top.u@8:94``, ``""`` without one."""
+    return step_id(step).rsplit("::", 1)[-1].partition("@")[2]
 
 
 def shown_name(step: str, infos: Mapping[str, StepInfo]) -> str:
@@ -1055,22 +1065,29 @@ def path_labels(view: AliasView) -> Mapping[str, str]:
     return view.contexts.labels if view.contexts is not None else {}
 
 
-def display_name(node_id: str, name_of: Callable[[str], str]) -> str:
-    """A node's name, prefixed by its instance path for a copy (``u_fwd.wr_clk_i``)."""
+def display_name(
+    node_id: str, name_of: Callable[[str], str], labels: Mapping[str, str] | None = None
+) -> str:
+    """A node's name, prefixed by its instance path for a copy (``u_fwd.wr_clk_i``),
+    with *labels* (:func:`path_labels`) as :func:`context_label` has it: ``g1.u.ck``."""
     path = ctx_path(node_id)
     if path is None:
         return net_name(node_id, name_of)
-    return ".".join([*(step_name(i, name_of) for i in path), net_name(node_id, name_of)])
+    return ".".join([*(step_name(i, name_of, labels) for i in path), net_name(node_id, name_of)])
 
 
 def qualified_label(
-    node_id: str, qual_of: Callable[[str], str], name_of: Callable[[str], str]
+    node_id: str,
+    qual_of: Callable[[str], str],
+    name_of: Callable[[str], str],
+    labels: Mapping[str, str] | None = None,
 ) -> str:
-    """A node's qualified name; a copy reads ``async_axi_fifo.u_fwd.wr_clk_i``."""
+    """A node's qualified name; a copy reads ``async_axi_fifo.u_fwd.wr_clk_i``, with
+    *labels* as :func:`context_label` has it."""
     path = ctx_path(node_id)
     if path is None:
         return qual_of(base_id(node_id)) + bit_label(node_id)
-    return f"{context_label(path, qual_of, name_of)}.{net_name(node_id, name_of)}"
+    return f"{context_label(path, qual_of, name_of, labels)}.{net_name(node_id, name_of)}"
 
 
 #: The instance chains (:func:`register_via`) the SDC objects that name one net
@@ -12786,12 +12803,16 @@ MAX_STATIC_NAMES = 5
 
 
 def shape_static(
-    index: CdcIndex, qual_of: Callable[[str], str], name_of: Callable[[str], str]
+    index: CdcIndex,
+    qual_of: Callable[[str], str],
+    name_of: Callable[[str], str],
+    labels: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """The case-analysis keys of the clock payload (#222), each present only
     when non-empty: ``static_net_count`` and ``static_nets``, the nets an SDC
     ``set_case_analysis`` ties (qualified names; a copy tied on its own,
-    #296, reads ``top.u0.sel``); ``static_suppressed_count``,
+    #296, reads ``top.u0.sel``, in a generate block ``top.g1.u.sel``, #420, from
+    *labels*; two that still read alike are counted, too); ``static_suppressed_count``,
     the crossings those ties hide (:attr:`CdcIndex.static`), counted per
     instance path like ``cdc_suspect_count``, so that the two add up to the
     count without the ties (unlike :func:`capped_count`); and
@@ -12799,9 +12820,9 @@ def shape_static(
     are on, most crossings first, then by name. Lists are capped at
     :data:`MAX_STATIC_NAMES`. Shared by both builders."""
     out: dict[str, Any] = {}
-    nets = sorted({qualified_label(n, qual_of, name_of) for n in index.static_nets})
+    nets = sorted({qualified_label(n, qual_of, name_of, labels) for n in index.static_nets})
     if nets:
-        out["static_net_count"] = len(nets)
+        out["static_net_count"] = len(set(index.static_nets))
         out["static_nets"] = nets[:MAX_STATIC_NAMES]
     if index.static:
         per_net: dict[str, int] = defaultdict(int)
@@ -13622,6 +13643,7 @@ def shape_same_clock(
     groups: SameClock,
     name_of: Callable[[str], str],
     rdc_hidden: int = 0,
+    labels: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """The ``[cdc] same_clock`` keys of the clock payload (#248), each present
     only when non-empty, appended last: ``same_clock_suppressed_count``, the
@@ -13648,8 +13670,8 @@ def shape_same_clock(
         rows: list[dict[str, Any]] = []
         for i, group in enumerate(every):
             roots = index.same_clock_roots[i] if i < len(index.same_clock_roots) else []
-            names = sorted({display_name(r, name_of) for r in roots})
-            row: dict[str, Any] = {"clocks": group, "domain_count": len(names)}
+            names = sorted({display_name(r, name_of, labels) for r in roots})
+            row: dict[str, Any] = {"clocks": group, "domain_count": len(set(roots))}
             if names:
                 row["domains"] = names[:MAX_SAME_CLOCK_DOMAINS]
             if i >= len(groups):
@@ -14230,9 +14252,9 @@ def cdc_report(
                 file=node["file"],
                 line=node["line_span"][0],
                 driver_id=base_id(driver),
-                driver_domain=display_name(root, name_of),
+                driver_domain=display_name(root, name_of, labels),
                 reader_id=base_id(proc),
-                reader_domain=display_name(reader_root, name_of),
+                reader_domain=display_name(reader_root, name_of, labels),
                 confidence=conf,
                 declared_safe=declared_safe,
                 driver_instance=instance(driver),

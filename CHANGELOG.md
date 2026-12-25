@@ -303,6 +303,14 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **The names of tied nets and clock domains tell copies in generate blocks apart (#420).** With
+  `g2.u/sel` and `g3.u/sel` tied, `static_nets` said `["top.u.sel"]` and `static_net_count` 1; now
+  it says `["top.g2.u.sel", "top.g3.u.sel"]` and 2. The same goes for `static_derived`, the
+  `domains` of `same_clock`, `driver_domain` / `reader_domain` and the domains of reset-domain
+  crossings: a clock `div` of the copy `g1.u` reads `g1.u.div`, not `u.div`. Three instances with
+  one name on one source line (`` `ifdef `` alternatives) no longer share a label. What is tied,
+  merged or waived is unchanged. No schema or IR version change.
+
 - **A name in a generate block means the innermost net of that name around it (#476);
   false crossings are gone and hidden ones are listed.** A reference stood for every
   net of its name in the module. With `logic a_q;` in the module and in `begin : gg`,

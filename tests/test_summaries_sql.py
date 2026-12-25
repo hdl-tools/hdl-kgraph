@@ -1322,6 +1322,10 @@ _FIXTURE_SETS = [
     ["sdc_indexed_step/classes.sv", "sdc_indexed_step/classes.sdc"],
     ["sdc_indexed_step/registers.sv", "sdc_indexed_step/registers.sdc"],
     ["sdc_indexed_step/cells.sv", "sdc_indexed_step/cells.sdc"],
+    # #420: tied nets and clocks of copies in generate blocks, and three on one line.
+    ["cdc_copy_labels/ties.sv", "cdc_copy_labels/ties.sdc"],
+    ["cdc_copy_labels/domains.sv", "cdc_copy_labels/domains.sdc"],
+    ["cdc_copy_labels/sameline.sv", "cdc_copy_labels/ties.sdc"],
     # #513: Quartus's entity:instance in front of the last step of a path.
     ["sdc_quartus_entity_mid/base.sv", "sdc_quartus_entity_mid/objects.sdc"],
     ["sdc_quartus_entity_mid/base.vhd", "sdc_quartus_entity_mid/objects.sdc"],

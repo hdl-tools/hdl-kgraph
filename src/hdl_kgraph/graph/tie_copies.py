@@ -120,16 +120,20 @@ def _only(values: Iterable[set[str]]) -> str:
 
 
 def shape_derived(
-    index: CdcIndex, qual_of: Callable[[str], str], name_of: Callable[[str], str]
+    index: CdcIndex,
+    qual_of: Callable[[str], str],
+    name_of: Callable[[str], str],
+    labels: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """The nets of :func:`carry_ties` in the clock payload, as ``static_derived``
     (as ``static_nets`` is), and their number; nothing if there is none."""
     from hdl_kgraph.graph.clocks import MAX_STATIC_NAMES, qualified_label
 
-    nets = sorted({qualified_label(net, qual_of, name_of) for net in index.static_derived})
+    derived = set(index.static_derived)
+    nets = sorted({qualified_label(net, qual_of, name_of, labels) for net in derived})
     if not nets:
         return {}
-    return {"static_derived_count": len(nets), "static_derived": nets[:MAX_STATIC_NAMES]}
+    return {"static_derived_count": len(derived), "static_derived": nets[:MAX_STATIC_NAMES]}
 
 
 def _one_bit(facts: Facts, net: str) -> bool:
