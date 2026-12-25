@@ -42,6 +42,9 @@
   whether it leads into it (`down`) or out of it. `b.q` of an interface port `b` is one, tied
   to `bus.q` for each instance with `.b(bus)` (#572). An external name of VHDL is one, too: before the
   file is parsed, `<<signal .tb.u.q : t>>` becomes the extended identifier `\<<.tb.u.q>>\`
+- **`bind` (#578):** the instance of the directive is an `INSTANCE` like others, `DECLARE`d by the unit
+  it is bound to. Pass 1 stores it without a parent, with a `BINDS` ref (`role: bind`) that has the
+  target; `graph/bound_instances.py` finds the unit before the link
 - **Interfaces / protocols (#170):** SV `modport`s → `MODPORT` nodes
   (`attrs["ports"]`: name + direction, and `nets` of an expression); per-unit port groups matching the
   `axi`/`axi-lite`/`apb`/`ahb`/`valid-ready` name families → `PROTOCOL` nodes

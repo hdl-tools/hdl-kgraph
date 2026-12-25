@@ -293,17 +293,32 @@ def test_a_second_read_through_a_port(tmp_path: Path, text: str) -> None:
         _top(f"{_W} box u(cb, q[2], o[0]);"),
         _top(f"{_W} box u(.*);"),
         _KID + _top(f"{_W} kid u(.clk(cb), .no_such_port(q[2]), .o(o[0]));"),
-        _OTHER + _top(_W) + "bind top other u(.clk(cb), .q(q), .o());\n",
-        _OTHER + _top(_W) + "bind top other u(.*);\n",
-        _OTHER + _top(_W) + "module tb; bind top other u(.clk(cb), .q(q), .o()); endmodule\n",
-        _OTHER + _top(_W) + "module tb; bind top other u(.*); endmodule\n",
         _top(_W) + "bind top box u(.*);\n",
     ],
-    ids=["black_box", "by_position", "wildcard", "no_such_port", "bind", "bind_wildcard",
-         "bind_in_a_module", "bind_wildcard_in_a_module", "bind_black_box"],
+    ids=["black_box", "by_position", "wildcard", "no_such_port", "bind_black_box"],
 )  # fmt: skip
 def test_a_reader_the_graph_does_not_follow(tmp_path: Path, text: str) -> None:
     assert _build(tmp_path, text) == {_MANY}
+
+
+@pytest.mark.parametrize(
+    ("instance", "kind"),
+    [
+        ("other u(.clk(cb), .q(q), .o());", _MANY),
+        ("other u(.*);", _ONE),  # its clock is another one, `clk`
+        ("other u(.clk(cb), .q(d), .o());", _ONE),
+    ],
+)
+@pytest.mark.parametrize("form", ["body", "file", "module"])
+def test_a_second_read_through_a_bound_instance(
+    tmp_path: Path, instance: str, kind: str, form: str
+) -> None:
+    """It counts as the same instance in the body of the module does (#578)."""
+    bind = {"body": "", "file": f"bind top {instance}\n"}.get(
+        form, f"module tb; bind top {instance} endmodule\n"
+    )
+    top = _top(f"{_W} {instance}") if form == "body" else _top(_W)
+    assert _build(tmp_path, _OTHER + top + bind) == {kind}
 
 
 def test_references_from_other_modules_and_vhdl(tmp_path: Path, fixtures_dir: Path) -> None:

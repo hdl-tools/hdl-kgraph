@@ -177,6 +177,73 @@ def test_which_bits_cross(tmp_path: Path, fixtures_dir: Path, text: str, expecte
     assert _kinds(_entries(tmp_path)) == {expected}
 
 
+_GRAY = "logic [3:0] b, q; always_ff @(posedge ca) begin b <= b + 1; q <= b ^ (b >> 1); end"
+_BIND = "bind top sync1 b{0} (.clk(cb), .d(q[{0}]), .q(r[{0}]));\n"
+_CHECKER = (
+    "module chk (input logic clk, input logic [3:0] q); logic [3:0] r;"
+    f" {_LOOP.format(4).replace('cb', 'clk')} endmodule\n"
+    "bind top chk c (.clk(cb), .q(q));\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("reg", "body", "after", "expected"),
+    [
+        (_REG, "", _BIND.format(0) + _BIND.format(1), _MANY),
+        (_REG, "", "bind top sync1 b [3:0] (.clk(cb), .d(q), .q(r));\n", _MANY),
+        (_REG, "", _CHECKER, _MANY),
+        (_GRAY, "", _CHECKER, "gray"),
+        (_REG, "", _BIND.format(0), _ONE),
+        # The bound one and one that the module has itself.
+        (_REG, "sync1 u (.clk(cb), .d(q[0]), .q(r[1]));", _BIND.format(0), _ONE),
+        (_REG, "sync1 u (.clk(cb), .d(q[1]), .q(r[1]));", _BIND.format(0), _MANY),
+    ],
+    ids=["two", "array", "loop", "loop_gray", "one", "one_twice", "one_and_another"],
+)
+def test_synchronizers_that_a_bind_places(
+    tmp_path: Path, fixtures_dir: Path, reg: str, body: str, after: str, expected: str
+) -> None:
+    """#578: a bound synchronizer takes its bit as one in the module does."""
+    shutil.copy(fixtures_dir / _DIR / "cells.sv", tmp_path)
+    (tmp_path / "t.sv").write_text(_top(f"{reg} {body}") + after)
+    assert _kinds(_entries(tmp_path)) == {expected}
+
+
+#: Reads the register of the module above it, for a synchronizer or in its own flops.
+_READS_UP = (
+    "module up (input logic clk, output logic [3:0] r); "
+    + _LOOP.format(4).replace("cb", "clk").replace("q[g]", "top.q[g]")
+    + " endmodule\n"
+)
+_SYNC_UP = (
+    "module up #(parameter G = 0) (input logic clk, output logic o); logic m;"
+    " always_ff @(posedge clk) begin m <= top.q[G]; o <= m; end endmodule\n"
+)
+_UP_LOOP = "for (genvar g = 0; g < 4; g++) begin : g_up up #(g) u (.clk(cb), .o(r[g])); end"
+
+
+@pytest.mark.parametrize(
+    ("reg", "body", "module", "expected"),
+    [
+        (_REG, "up u (.clk(cb), .r);", _READS_UP, _MANY),
+        (_GRAY, "up u (.clk(cb), .r);", _READS_UP, "gray"),
+        (_REG, "up u (.clk(cb), .r);", _READS_UP.replace("q[g]", "q[2]"), _ONE),
+        (_REG, _UP_LOOP, _SYNC_UP, _MANY),
+        (_GRAY, _UP_LOOP, _SYNC_UP, "gray"),
+        # Bound and by name at once.
+        (_REG, "", _READS_UP + "bind top up u (.clk(cb), .r(r));\n", _MANY),
+    ],
+    ids=["port", "port_gray", "port_one_bit", "flop", "flop_gray", "bound"],
+)
+def test_synchronizers_that_read_the_bit_by_its_path(
+    tmp_path: Path, fixtures_dir: Path, reg: str, body: str, module: str, expected: str
+) -> None:
+    """#571: `top.q[g]` in a module below is a read of that bit of `q`."""
+    shutil.copy(fixtures_dir / _DIR / "cells.sv", tmp_path)
+    (tmp_path / "t.sv").write_text(_top(f"{reg} {body}") + module)
+    assert _kinds(_entries(tmp_path)) == {expected}
+
+
 def test_a_module_per_instance_with_a_register_of_its_own(
     tmp_path: Path, fixtures_dir: Path
 ) -> None:

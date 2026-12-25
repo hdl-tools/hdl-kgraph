@@ -4174,6 +4174,17 @@ Per task, median of 4 repetitions:
   RDC counts are the same. The build with `SYNTHESIS` takes 25.0 to 30.0 s of CPU time (26.9 to 34.9 s before; 3 alternating runs on a busy
   machine). 1500 loops of eight one-bit synchronizers take 12.0 s (18.2 s before).
 
+  **Bound instances (#578).** Base: the change for like-named declarations. The SoC has no `bind`; the
+  clock summary and the RDC entries are the same in the four runs, and there is no new warning. 2,744
+  small random designs with 9,253 instances moved out of their modules into `bind` directives (by
+  module, by path, by list, from other files) list the 4,467 crossings that an elaboration of their
+  own expects, none missing and none too many.
+
+  **Like-named declarations (follow-up to #571 and #572).** Base: the change for interface ports. The
+  clock summary and the RDC entries are the same in the four runs, and there is no new warning.
+  Small random designs that use the names of instances and interface ports again (as members,
+  arguments, locals, genvars, parameters) list the same crossings as without that.
+
   **Interface ports (#572).** Base: the change for the external names of VHDL (#571). The clock summary and
   the RDC entries are the same in the four runs, and there is no new warning. The design has no
   interface, so it shows only that other designs are as before. The build takes 29.9 to 40.6 s of

@@ -98,6 +98,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 
 import networkx as nx
 
+from hdl_kgraph.graph.bound_instances import place_bound
 from hdl_kgraph.graph.clocks import (
     MAX_ELEMENT_STEPS,
     MAX_FLAT_LISTED,
@@ -1253,6 +1254,8 @@ class _Linker:
                 if ref.edge_kind is not EdgeKind.BINDS:
                     deferred.append(ref)
                     continue
+                if ref.attrs.get("role") == "bind":
+                    continue  # its instance is in its unit already (#578)
                 self._resolve(ref)
                 if ref.attrs.get("role") == "binding":
                     if "outer" in ref.attrs:
@@ -4831,6 +4834,8 @@ class _Linker:
             if vhdl or static_base is not None
             else self._array_sliced_base(ref, port, unit_id, actual_text, resolved)
         )
+        if paths and not vhdl and actual_text not in paths and not (static_base or array_sliced):
+            actual_text = given  # ``top.p.q[i]``: the facts are found by the written text
         # The `ifdef branches that make the connection, any of them (#639).
         branches = [ref.attrs["branches"]] if ref.attrs.get("branches") else []
         if branches and self._last_match is not None:
@@ -5371,8 +5376,9 @@ def link_graph(
     nodes in each of them (#512). The incremental links below take IRs with those
     copies made (:mod:`hdl_kgraph.graph.header_copies`).
     """
-    file_irs = split_header_copies(file_irs)
+    file_irs, unplaced = place_bound(split_header_copies(file_irs))
     linker = _Linker(file_irs, root, hierarchy_separator=hierarchy_separator)
+    linker.warnings.extend(unplaced)
     linker.link(file_irs)
     linker.warn_missing_packages()
     _settle_implicit_nets(linker)

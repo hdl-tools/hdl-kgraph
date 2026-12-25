@@ -328,6 +328,7 @@ _FIXTURE_SETS = [
     ["hier_names/design.sv"],
     ["external_names/design.vhd"],
     ["interface_ports/design.sv"],
+    ["bind/design.sv"],
     # #658: one buffer module on a clock and on data, without a plain net there.
     ["cdc_shared_clock_buffer/top.sv"],
     ["cdc_shared_clock_buffer/top.vhd"],

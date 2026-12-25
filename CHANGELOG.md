@@ -449,6 +449,25 @@ the major version, and schema changes ship with a migration.
   of a process. **More crossings are listed.** Arguments, locals and
   constants of that name are no variables. No schema or IR version change.
 
+- **An instance that a `bind` adds is in the module it is bound to (#578).** `bind top mon u
+  (.c(cb), .d(a_q));` left `u` in the scope of the directive, so its connections led nowhere, and a
+  crossing into or out of the bound module was hidden without a warning. `u` is now in `top`, as if it
+  were written there: in the clock and reset summaries, `tree`, `lint` and the rest. The target is a
+  module, an interface, a VHDL entity or a path (`bind top.i1 …`, `bind core : top.i1 …`), in any file.
+  **More crossings are listed.** The graph has the body of a module once, so a directive for some
+  of the instances of a module counts for all of them, with a warning; an unknown target gives one, too.
+  An `update` of a design with a `bind` links it as a whole. No schema or IR version change.
+
+- **A hierarchical name is no longer lost to a like-named declaration elsewhere (follow-up to #571
+  and #572).** `p.q` of an instance, a generate block or an interface port `p` was taken for a
+  variable `p` as soon as anything in the module was called `p`: a member of a struct, an
+  argument or local of a function, a loop variable, a parameter of another block. The crossing was
+  hidden without a warning. Now the innermost declaration that the reference sees decides, and
+  `top.p.q` leads past those of the blocks around it. An index that begins with the name of the
+  module itself is read, too, also of a target and with a select: `w[top.a_q]`, `w[top.a_q[0]]`,
+  `mem[$root.top.a_q[0]].x`. So are `w[p.q[0]]`, and `.d(top.p.q[i])` on a port. **More crossings are listed.** No schema or IR
+  version change.
+
 - **A crossing through an interface port is listed (#572).** `b.q` of a port `bif b`, `bif.m b` or
   `interface b` lost the `q`, and a connection `.b(bus)` said nothing about what is behind it, so
   a crossing between two modules on one interface was hidden without a warning. `b.q` now is a port
