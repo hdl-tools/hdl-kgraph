@@ -4158,6 +4158,10 @@ Per task, median of 4 repetitions:
   nested, list the same crossings as the same design with ports or nets of one module in
   place of the variables, and call the same ones synchronized.
 
+  **Branches inside a statement (#737).** Base 694e0ac, on the whole repository of the design: every
+  summary is the same with and without `SYNTHESIS`, as no statement of the design has a branch inside. A
+  build takes 56.9 and 55.1 s of CPU time (60.6 and 55.7 s before, side by side on a busy machine).
+
   **Branches of a list without a comma between them (#735).** Base 7b3a41d, on the whole repository of the
   design: the clock summary is the same with and without `SYNTHESIS`. Without it, one file less is read
   with the branches of a compile without defines only. A build takes 68.6 and 56.9 s of CPU time on a busy

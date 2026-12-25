@@ -198,21 +198,44 @@ def test_no_crossing_between_branches_that_exclude_each_other(tmp_path: Path) ->
         assert _crossings(tmp_path / name, f"{head}{body}endmodule\n") == []
 
 
-def test_no_reset_crossing_between_branches_that_exclude_each_other(tmp_path: Path) -> None:
-    clock = _either("cb", "ca")
-    launch = "always_ff @(posedge {}) rst_q <= rst_n;\n"
-    use = "always_ff @(posedge {} or negedge rst_q) if (!rst_q) q <= 0; else q <= d;\n"
-    both = [launch, use]
-    bodies = {
-        "events": ("".join(p.format(clock) for p in both), None),
-        "whole": ("".join(_either(p.format("cb"), p.format("ca")) for p in both), None),
-        "changed": ("".join(p.format(clock) for p in both) + "`undef X\n", 2),
-        "real": (launch.format("ca") + use.format(clock), 1),
-    }
+_LAUNCH = "always_ff @(posedge {}) rst_q <= rst_n;\n"
+_USE = "always_ff @(posedge {} or negedge rst_q) if (!rst_q) q <= 0; else q <= d;\n"
+_CLOCK = _either("cb", "ca")
+_EVENTS = _LAUNCH.format(_CLOCK) + _USE.format(_CLOCK)
+_WHOLE = "".join(_either(p.format("cb"), p.format("ca")) for p in (_LAUNCH, _USE))
+#: A launcher that is in every compile, beside one that is excluded.
+_ALWAYS = (
+    "logic r0, r1;\nassign rst_q = r0 & r1;\n"
+    + _LAUNCH.format(_CLOCK).replace("rst_q", "r0")
+    + _LAUNCH.format("ca").replace("rst_q", "r1")
+    + _either(_USE.format("cb"), "")
+)
+
+
+@pytest.mark.parametrize(
+    ("body", "behind", "count"),
+    [
+        (_EVENTS, "", None),
+        (_WHOLE, "", None),
+        (_EVENTS, "`define Z\n", None),
+        (_EVENTS, "`define X\n", 2),
+        (_WHOLE, "`undef X\n", 2),
+        (_EVENTS, "`undefineall\n", 2),
+        (_EVENTS, '`include "gone.svh"\n', 2),
+        (_ALWAYS, "", 1),
+        (_LAUNCH.format("ca") + _USE.format(_CLOCK), "", 1),
+    ],
+)
+def test_a_reset_crossing_between_branches_that_exclude_each_other(
+    tmp_path: Path, body: str, behind: str, count: int | None
+) -> None:
+    """The same rule and conditions as for the clock crossings."""
     head = "module top(input logic ca, cb, d, rst_n, output logic q);\n  logic rst_q;\n"
-    for name, (body, count) in bodies.items():
-        _report, found = _build(tmp_path / name, {"t.sv": f"{head}{body}endmodule\n"})
-        assert found.get("rdc_count") == count, name
+    _report, found = _build(tmp_path, {"t.sv": f"{head}{body}endmodule\n{behind}"})
+    assert found.get("rdc_count") == count
+    if body == _ALWAYS:
+        (row,) = found["rdc_crossings"]
+        assert row["launch_domains"] == ["ca"]
 
 
 _M0 = "module m0(input logic ca, cb, d, output logic q);\n{}endmodule\n".format(
