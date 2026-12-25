@@ -157,7 +157,8 @@ def _reads(body: str, imports: str = "") -> set[str]:
         ("assign s[i].a[j] = x;", {"i", "j", "x"}),
         ("assign w[s[i].a] = x;", {"s", "i", "x"}),
         ("assign w[f(i)] = x;", {"i", "x"}),
-        ("assign w[p::K] = x;", {"x"}),
+        # A net or a constant of the package: the link knows which (#573).
+        ("assign w[p::K] = x;", {"p::K", "x"}),
         ("assign w[i+:K] = x;", {"i", "x"}),
         ("assign w[i:j] = x;", {"x"}),
         ("assign x = s[i].a;", {"s", "i"}),

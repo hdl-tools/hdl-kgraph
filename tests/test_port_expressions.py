@@ -169,7 +169,8 @@ def test_a_member_in_parentheses_is_a_read(tmp_path: Path, fixtures_dir: Path) -
         ("{v[1], ~v[2]}", "multi_bit_n_flop/2"),
         ("~v[2:1]", "multi_bit_n_flop/2"),
         ("v[sel_pkg::BIT+:2]", "multi_bit_n_flop/2"),
-        ("{sel_pkg::BIT, a_q}", "logic_before_sync"),
+        # A constant in front of the bit, as in ``{K, a_q}`` (#573).
+        ("{sel_pkg::BIT, a_q}", "n_flop/2"),
         ("v[i+:2]", "logic_before_sync"),
     ],
 )

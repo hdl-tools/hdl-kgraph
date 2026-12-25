@@ -112,6 +112,7 @@ from hdl_kgraph.incremental import (
     dirty_closure,
     incremental_link_safe,
     newly_resolvable_includes,
+    package_nets_edited,
     shared_ref_srcs,
 )
 from hdl_kgraph.parser import fallback, reparse
@@ -1231,7 +1232,8 @@ def _link_pass2(
 
     An incremental ``update`` re-resolves only the dirty closure plus its
     resolution neighborhood and reuses the prior graph's edges for the rest;
-    anything the SV MVP doesn't model (VHDL, binds/config, enrichment) falls
+    anything the SV MVP doesn't model (VHDL, binds/config, enrichment, an edit of a
+    package with variables, #573) falls
     back to a full ``link_graph`` over the same (parse-incremental) IRs. So does a
     filelist that compiles the files in another order (*reordered*, #581), as the
     first or the last of several like-named things counts in many places. *root*
@@ -1257,7 +1259,12 @@ def _link_pass2(
         irs = split_header_copies(irs)
         if any(r.edge_kind is EdgeKind.BINDS for r in prior_ref_index):
             reason = "bind/configuration directives not supported yet"
-        elif options.bounded_link:
+        else:
+            with store._connect() as conn:
+                if package_nets_edited(conn, irs, dirty_files):
+                    reason = "a changed file declares variables of a package"
+    if reason is None:
+        if options.bounded_link:
             with store._connect() as conn:
                 stale = stale_units(
                     irs, dirty_files, stored_modules(conn), functools.partial(stored_ids, conn)
@@ -1452,7 +1459,8 @@ def _selective_link(
     """Bounded re-link for the selective-decode path: decode only the *affected*
     clean units' IRs (the rest were macro-replayed only), then re-resolve the
     dirty closure straight from SQLite. Raises :class:`_SelectiveLinkUnavailable`
-    when bind/configuration directives force a full re-link (which would need
+    when bind/configuration directives, or an edit of a package with variables
+    (#573), force a full re-link (which would need
     every unit's IR). *included* lists the headers each clean unit splices,
     for the #446 provenance plan, and *udps* the design's primitives (#629)."""
     store = SqliteStore(db_path)
@@ -1461,6 +1469,9 @@ def _selective_link(
         ref.edge_kind is EdgeKind.BINDS for ir in irs for ref in ir.unresolved_refs
     ):
         raise _SelectiveLinkUnavailable
+    with store._connect() as conn:
+        if package_nets_edited(conn, irs, dirty_files):
+            raise _SelectiveLinkUnavailable
 
     @functools.cache
     def decode(relpath: str) -> FileIR | None:
@@ -1754,6 +1765,7 @@ def _execute(
             units[found.relpath] = StoredUnit(
                 ir=ir_codec.ir_to_json(ir), macro_events="[]", included="[]"
             )
+            file_warnings = list(ir.warnings)  # an object alias it cannot follow (#691)
         elif found.language in (
             Language.C,
             Language.CPP,

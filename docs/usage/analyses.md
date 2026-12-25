@@ -1536,7 +1536,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   attribute (`(* ASYNC_REG = "TRUE" *)`, any `*sync*`/`*cdc*` attribute) on
   a first-stage register, else a `*sync*` / `*meta*` / `*_ffN` name — are
   used only when the structure is *inconclusive* (a first stage fanning out
-  to several flops; a VHDL process, for which no register-transfer facts are
+  to several flops, none of which uses it in logic (#685); a VHDL process, for which no register-transfer facts are
   recorded), never against a disqualifying structure, and are capped at
   **0.6** with `stages: null`. Not recognized: a FIFO memory whose pointers
   are not both `gray` (binary pointers synchronized bit by bit stay
@@ -1545,6 +1545,15 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   pointer belongs to, is `null` too), pulse/toggle synchronizers as such
   (their single-bit leg is an `n_flop`), and a negedge/posedge pair of one
   clock is treated as one domain.
+
+  <a id="cdc-synchronizer-bits"></a>**A synchronizer on one bit of a vector (#685).** With
+  `at u(.d(a), .q(ov[0])); at u2(.d(b), .q(ov[1]));` only what reads `ov[0]` is behind `u`,
+  so each bit has the verdict it has on a net of its own. A bit is known as
+  [below](#vector-bits). If it is not (`ov[i]` with a run-time index), or if one process
+  reads both bits, the readers of all of them count: logic behind any gives
+  `logic_in_chain`, and no attribute or name overrides it. For a `handshake`, too, the
+  enable has to read a synchronized bit: `ov[1]` with one flop is no request because
+  `ov[0]` has two, and `ov[i]` is one only if both have.
 
   **One constant bit of a wide net (#548).** `q[1]`, `q[K]` or `q[1][2]` through
   two flops is an `n_flop` when it is certain that one bit crosses: every read
@@ -1591,7 +1600,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
 
   | `why` (reason) | case |
   |---|---|
-  | `logic_in_chain` | the reader uses the crossing net in logic, a mux select or a condition; or a register before the second stage feeds logic, or fans out to several processes with no attribute/name hint to rescue it |
+  | `logic_in_chain` | the reader uses the crossing net in logic, a mux select or a condition; or a register before the second stage feeds logic, or fans out to several processes with no attribute/name hint to rescue it (none does if one of them uses it in logic) |
   | `logic_before_sync` | the capture side may be fine, but the crossing net is not a plain copy of the launching register: logic, a mux or a second register drives it, and that can glitch (`assign irq_o = en & pend;` in front of a 2-flop synchronizer; registering `irq_o` gives `n_flop`). [An inverter alone](#cdc-inverters) is not such logic. `via` is that process's qualified name (`timer.assign@230`) |
   | `no_synchronizer` | no second register stage follows the capture (a single flop, or the net is not registered at all) |
   | `unknown` | the walk reached a process without register-transfer facts (an IR built before #190, or VHDL with no hint), so no verdict can be given; rebuild, or read the RTL |
@@ -1677,6 +1686,41 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   (`ieee.std_logic_1164.rising_edge(clk)`). `with sel select m <= a when '1', b when others;` drives
   `m` from `sel`, the values and the choices, and `(a, b) <= ...` drives both. Such assignments
   record no facts, so a crossing through them is `unknown`, as through a process.
+- <a id="vhdl-component-bindings"></a>**VHDL component bindings (#418, #686).** An instance of a
+  component is one of the entity that binds it, in this order:
+  1. a component configuration in a configuration declaration, in the block configuration of
+     its own block (`for rtl`, `for g`, `for g(0 to 3)`, `for g(alt)`), also in that of an
+     instance around it (`for u : mid_c use entity work.mid; for rtl ...`);
+  2. a configuration specification among the declarations of its own architecture, block or
+     generate statement;
+  3. the entity, or the SystemVerilog module, that has the name of the component;
+  4. a binding of 1 or 2 in a block around its own. The language leaves such an instance
+     unbound; its crossings are listed all the same.
+
+  In 1 and 2 a label comes before `all` before `others`. `use entity`, `use configuration` and
+  `use open` are read, and `port map` where it renames ports. Every configuration declaration of
+  the design counts, whichever is elaborated. Where two of them, or the iterations of a loop
+  (`for g(0)`), bind one instance to different entities, it has an edge to each at confidence
+  0.6, and crossings of all of them are listed, in every iteration. An index that is no number
+  (`for g(k)`) may leave iterations out, unless it is the range of the loop as written there.
+  An instance that nothing binds, or `use open` leaves open, is a black box, as an
+  instance of a SystemVerilog module without a source: the build counts it, its unit and ports,
+  under `unresolved`, and `hdl-kgraph query unresolved` lists it. A connection by position goes
+  by the order of the component's ports, then by name or by the `port map` of the binding
+  (#696); by the order of the entity's if the build does not hold the component. A `generic map`
+  in a binding is not read.
+- <a id="vhdl-object-aliases"></a>**VHDL object aliases (#691).** With `alias x : std_logic is
+  q;`, `x` is read as `q`: a crossing, a clock and an SDC path have the name `q`, and no net `x`
+  is listed. An alias of a part is that part, in its own numbering: with `alias x :
+  std_logic_vector(1 to 4) is v(6 downto 3)`, `x(2)` is `v(5)`. The build warns where it cannot
+  tell what an alias stands for:
+  - the elements of an alias of a whole object that another file declares with another range;
+  - a bit of an alias used as a clock, where the alias has a type such as `byte_t`: it is read as
+    all of the object;
+  - an alias used where another net has the name of its object.
+
+  An alias of an external name (`<<signal ...>>`) is not read. `work.pk.x`, an alias with its
+  package in front, is read if the same file holds the package.
 - **A crossing is found whatever the depth of the logic in front of it
   (#213).** A net driven by combinational processes (no clock) takes the
   domains of every register reaching it through them, to a fixpoint: `assign
@@ -2233,6 +2277,27 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   function it calls reads), neither gets a synchronizer from it. All nets of
   the name count in a module with a syntax error, and for a name that no block
   around it declares. A hierarchical name (`gg.a_q`) is not followed.
+- **Variables of a package and of `$unit` (#573).** `logic v;` in a package, or
+  outside of any module, is one net for the whole design. A crossing through it is
+  listed whether the units say `pk::v`, `v` after an `import` (`pk::*` or `pk::v`, in
+  the unit, its header or the file), `v` or `$unit::v`, and as an operand, a target, a
+  clock, a reset or the actual of a port. So is one through a signal of a VHDL package
+  (`use work.pk.all;`, or `work.pk.v`). A unit's own `v` hides the others, an import of
+  the name comes before one of the whole package, and a package hands on what it
+  imports only with an `export`. Two packages that a unit imports whole and that both have a
+  `v` are both meant, at 0.6. Parameters, `const`s, enum members and functions of a
+  package are no nets. `$unit` ends with the file (and what it includes). A width counts as
+  declared: two flops do not synchronize a `logic [7:0]`. A package that is not in the build
+  gives a warning (`package 'pk' (of `pk::v`) is not in the build`), and a crossing
+  through `pk::v` is not listed; a bare `v` imported from it is an undeclared net,
+  whose width is not known, so two flops on it read `multi_bit_n_flop` (an implicit
+  net of a connection or an `assign` has one bit). Not followed: a bare `v` in the body of
+  a function or task, or any variable that a subroutine of a package uses (`pk::v` in a
+  subroutine of the module itself is followed), a static
+  member of a class (`cls::v`), and an SDC object (`get_nets v` names a net of the
+  hierarchy). `lint` says nothing of such a variable, as classes use them, too. If two
+  testbenches that are never run together use one variable, a crossing between them is
+  listed.
 - **A synchronizer in a package task of another file (#284).** The same
   inlining covers a package task called as `pkg::t()` or by the name an
   `import pkg::*` / `import pkg::t` (in the module or at file scope)
