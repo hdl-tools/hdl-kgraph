@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable
+from functools import partial
 from itertools import product
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -56,6 +57,7 @@ from hdl_kgraph.graph.clocks import (
     sdc_step_matches,
     split_sdc_path,
 )
+from hdl_kgraph.graph.name_globs import register_glob
 from hdl_kgraph.names import vhdl_name
 from hdl_kgraph.parser.base import UnresolvedRef
 from hdl_kgraph.schema import Node
@@ -64,6 +66,7 @@ if TYPE_CHECKING:
     import re
 
     from hdl_kgraph.graph.builder import _Linker
+    from hdl_kgraph.graph.name_globs import CellGlob
 
 #: The steps of a path, as :func:`_cell_steps` reads them.
 _Steps = list[tuple[str, str]]
@@ -95,6 +98,8 @@ class _Object(NamedTuple):
     rest: str
     #: Its :func:`register_role`.
     role: str | None = None
+    #: The register cell, where that is a glob (#705).
+    glob: CellGlob | None = None
 
 
 class BlockPaths:
@@ -132,9 +137,13 @@ class BlockPaths:
             if pairs:
                 outside = self._outside(obj, obj.path, query)
                 globs = any(_is_glob_step(name) for name, _selects in obj.path)
+                if globs and outside and obj.glob is not None:
+                    continue
                 if globs and outside:
                     return False  # the nets outside blocks are what a glob means
                 self._emit(ref, obj, pairs, obj.path)
+                if obj.glob is not None:
+                    continue  # it names instances too
                 return not outside  # both, of two units: see `low_objects`
             if done := self._flattened(ref, obj, query, sep):
                 return done
@@ -169,6 +178,10 @@ class BlockPaths:
                 pin = f"/{''.join(steps[-1])}" if query == "pins" else ""
                 rest = cell[len(match["stem"]) :] + pin
                 out.append(_Object(steps[:at], match["stem"], match, rest, role))
+        elif role is not None and (glob := register_glob(query, plain, role)) is not None:
+            at = len(steps) - (1 if query == "cells" else 2)
+            if at >= 0:
+                out.append(_Object(steps[:at], "".join(steps[at]), None, "", role, glob))
         if query != "cells":
             kinds = _CONSTRAINS_QUERY_KINDS[query]
             if "." not in last or not (linker._defined(kinds, last) or self._escaped(last)):
@@ -183,6 +196,12 @@ class BlockPaths:
 
     def _nets(self, block: _Block, obj: _Object, leaf: str) -> list[str]:
         """The nets of *block* the *leaf* of *obj* names."""
+        if (glob := obj.glob) is not None:
+            return [
+                net.id
+                for net in block.nets
+                if glob.may_fit(net.name, block.vhdl, partial(_is_vector, net.attrs))
+            ]
         if obj.cell is not None and register_any_case(obj.cell) and not block.vhdl:
             return []  # as :meth:`_Linker._register_signals`
         return [
@@ -227,7 +246,10 @@ class BlockPaths:
         does, names, each with the instances above it."""
         linker = self._linker
         kinds = _CONSTRAINS_QUERY_KINDS["pins" if query == "cells" else query]
-        signals = linker._leaf_signals(kinds, obj.leaf if leaf is None else leaf)
+        if obj.glob is not None:
+            signals = linker._unscoped(linker._registers_fitting(obj.glob))
+        else:
+            signals = linker._leaf_signals(kinds, obj.leaf if leaf is None else leaf)
         pairs = linker._bind_register_chains(linker._path_chains(steps), signals)
         return [(net, (*via, inst)) for net, inst, via, _selects in pairs]
 
@@ -290,7 +312,7 @@ class BlockPaths:
         for net, via, selects in pairs:
             extra: dict[str, Any] = {}
             if via:
-                if obj.cell is not None:
+                if obj.cell is not None or obj.glob is not None:
                     extra["query"] = REGISTER_QUERY
                 extra["via"] = list(via)
                 extra.update(_element_attrs(selects))
@@ -298,7 +320,8 @@ class BlockPaths:
                 if glob and not _every_copy(steps[:-instances]):
                     extra["leaf_glob"] = True  # one instance, of which it may name more nets
             else:
-                extra["query"] = BLOCK_NET_QUERY if obj.cell is None else BLOCK_REGISTER_QUERY
+                net_only = obj.cell is None and obj.glob is None
+                extra["query"] = BLOCK_NET_QUERY if net_only else BLOCK_REGISTER_QUERY
             self._linker._emit(ref, net, confidence, extra=extra)
 
 

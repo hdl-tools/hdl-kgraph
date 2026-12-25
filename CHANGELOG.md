@@ -11,6 +11,15 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **A glob behind or in the `_reg` of a register name, or in its bits, names the flops that it
+  fits (#705). More crossings can be waived.** `get_cells ab_reg*`, `{v_reg[?]}`, `v_reg_*_` and
+  `u/a*` matched no net and said so. A pattern now counts as the list of the flop names that it
+  fits (`v_reg`, or `v_reg[3]` and `v_reg_3_` for a vector), also for `get_pins {v_reg*/Q}` and
+  for `set_case_analysis`: `{w_reg[1?]}` names the bits 10 to 19 only, `ab_reg*` a register
+  `ab_reg2` as well. So do the bits of a net (`get_nets {v[?]}`). A cell glob (`u/a*`) still
+  names the instances that it fits, too. A clock takes only a glob for a whole register. No schema
+  or IR version change.
+
 - **A `set_false_path` on some bits of a vector waives those bits only (#692). Crossings that were
   hidden come back.** `-through [get_nets {w[0]}]`, `-from [get_cells {w_reg[0]}]` and the
   synthesis names `w_reg_0_` and `w_0_` waived the crossings of every bit of `w`, with no note.
