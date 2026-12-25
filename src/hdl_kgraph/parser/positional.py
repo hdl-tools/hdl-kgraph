@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from itertools import product
 from typing import Any
 
 from hdl_kgraph.parser.base import match_positional
@@ -17,6 +18,8 @@ from hdl_kgraph.parser.preprocessor import BranchTest, same_compile
 #: The `` `ifdef `` branches a connection or port is in, inside its instance or
 #: design unit, outermost first. Empty: every compile that reads that reads it.
 Branches = tuple[BranchTest, ...]
+#: The conditions of an `` `ifdef `` tree of which each combination is looked at.
+_MAX_CONDITIONS = 6
 
 
 def own_branches(outer: Sequence[BranchTest], branches: Sequence[BranchTest]) -> Branches:
@@ -70,6 +73,27 @@ def declared_copies(ports: Iterable[Mapping[str, Any]]) -> list[list[Copy]]:
 def is_skipped(branches: Sequence[BranchTest]) -> bool:
     """Whether a compile without defines does not read *branches*."""
     return not same_compile((), branches)
+
+
+def covers_every_compile(each: Sequence[Sequence[BranchTest]]) -> bool:
+    """Whether every compile reads one of the branches *each* (``()``: all of them do):
+    those of an `` `ifdef `` and its `` `else ``. False with more than six conditions."""
+    names = sorted({test.condition for here in each for test in here if test.condition})
+    if len(names) > _MAX_CONDITIONS:
+        return False
+    return all(
+        any(
+            all(
+                (defined[test.condition] if test.condition else test.default) == test.holds
+                for test in here
+            )
+            for here in each
+        )
+        for defined in (
+            dict(zip(names, values, strict=True))
+            for values in product((False, True), repeat=len(names))
+        )
+    )
 
 
 def bind_positional(

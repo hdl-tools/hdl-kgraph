@@ -2059,6 +2059,19 @@ one by position has in the INSTANCE attr `param_overrides`: its branches
 table, column, metadata key or IR encoding changes. `update` rebuilds a database another
 version of the tool wrote (#526); until then both overrides stay at 1.0.
 
+### Overrides that differ per branch need no bump (#760)
+
+#760 lists crossings again that #539 dropped, so the stored `clock_domains` payload may have more
+rows, and a hierarchical name with an index that differs per branch may have more READS edges. No
+attr, table, column, metadata key or IR encoding changes. `update` rebuilds a database another version
+of the tool wrote (#526); until then these rows are missing.
+
+### Bits that a parameter selects need no bump (#753)
+
+#753 reads `w[K]` as the bits that the instances of the module select, so the stored
+`clock_domains` payload has fewer rows. No attr, table, column, metadata key or IR encoding changes.
+`update` rebuilds a database another version of the tool wrote (#526).
+
 ### Shared loop variables need no bump (#750)
 
 #750 gives the READS edge from a process to a variable that its own loop always sets first the
