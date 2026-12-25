@@ -2336,6 +2336,10 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   the unit or of `$unit`, and lead into a VHDL entity. Each instance has a net of its own, and an upward
   name means the net of the parent that the instance has. The indices of a path are not told
   apart: `g[1].q` is `q` of every `g`.
+  - If something else has the first name, too, the innermost declaration that the reference sees
+    decides: `p.q` is a member of a struct `p` of its own block, before it is a net of the instance
+    `p` of the module. A `p` in another block, function or struct says nothing. `top.p.q` in `top` skips
+    what the blocks around it declare.
   - **A testbench leaves the rows of the design alone.** What only looks is no part of the
     design: an `always`, an `assign` or a monitor on `u_dut.u_sync.m`, in a unit that nothing
     instantiates and that is not in `[build] top`, does not break the synchronizer. The row

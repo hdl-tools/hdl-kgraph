@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import random
+import re
 from pathlib import Path
 from typing import Any
 
@@ -178,6 +179,12 @@ def test_the_steps_of_a_name() -> None:
             + _top("bif b(); always_ff @(posedge ca) b.m.q <= d;\n" + _TWO % "b.q"),
             [("q", "n_flop")],
         ),
+        # In an index, with the name of the module itself before it.
+        (_PR + _top(_P + _ONE % "n[p.q]"), [("q", _CHAIN)]),
+        (
+            _top("logic a_q; always_ff @(posedge ca) a_q <= d;\n" + _ONE % "n[top.a_q]"),
+            [("a_q", _CHAIN)],
+        ),
         # In a function.
         (
             _PR + _top(_P + "function logic f(); return p.q; endfunction\n" + _ONE % "f()"),
@@ -189,6 +196,180 @@ def test_a_name_downwards(tmp_path: Path, text: str, rows: list[tuple[str, str]]
     _graph, payload, lost = _payload(tmp_path, text)
     assert _rows(payload) == rows
     assert not lost
+
+
+#: Each declares another `p` that code outside of it does not see.
+_OTHERS = {
+    "member": "struct packed {logic p, q;} v;",
+    "member_of_a_type": "typedef struct packed {struct packed {logic q;} p;} s_t;",
+    "argument": "function logic f(input logic p); return p; endfunction",
+    "argument_of_a_task": "task f; input p; m = p; endtask",
+    "local": "function logic f(); logic p; return p; endfunction",
+    "enum_literal": "function logic f(); enum {p, x} v; return 0; endfunction",
+    "typedef": "function logic f(); typedef logic p; return 0; endfunction",
+    "parameter": "function logic f(); localparam p = 1; return p; endfunction",
+    "parameter_of_a_block": "if (1) begin : g localparam p = 1; end",
+    "parameter_of_a_class": "class k #(parameter p = 1); endclass",
+    "net_of_a_block": "if (1) begin : g logic p; end",
+    "genvar": "for (genvar p = 0; p < 2; p++) begin : g logic x; end",
+    "loop_variable": "always_comb for (int p = 0; p < 2; p++) n[p] = d;",
+    "foreach_variable": "always_comb foreach (n[p]) n[p] = d;",
+    "variable_of_a_block": "always_comb begin struct packed {logic q;} p; p.q = d; m = p.q; end",
+    "block": "always_comb begin begin : p logic q; q = d; m = q; end end",
+    "property": "property x(p); @(posedge cb) p; endproperty",
+    "covergroup": "covergroup x(int p); endgroup",
+    "imported_parameter": "import pp::*;",
+    "imported_struct": "import ps::*;",
+}
+_PKGS = (
+    "package pp; parameter p = 1; endpackage\npackage ps; struct packed {logic q;} p; endpackage\n"
+)
+_BIF = "interface bif; logic q; modport p(output q); endinterface\n"
+
+
+@pytest.mark.parametrize("other", _OTHERS)
+@pytest.mark.parametrize(
+    "name", ["p.q", "top.p.q", "$root.top.p.q", "n[p.q]", "interface", "port", "loop"]
+)
+def test_the_first_name_means_something_else_elsewhere(
+    tmp_path: Path, other: str, name: str
+) -> None:
+    text = _OTHERS[other]
+    if name == "interface":
+        body = "bif p(); always_ff @(posedge ca) p.q <= d;\n" + _ONE % "p.q"
+        design = _BIF + _top(f"{text}\n{body}")
+    elif name == "port":
+        reader = f"always_ff @(posedge c) o <= p.q;\n{text}".replace("cb", "c")
+        design = (
+            _BIF
+            + "module rd(input logic c, d, bif p, output logic o); logic m; logic [7:0] n;\n"
+            + f"{reader}\nendmodule\n"
+            + _top("bif b(); always_ff @(posedge ca) b.q <= d; rd z(.c(cb), .d, .p(b), .o(s));\n")
+        )
+    elif name == "loop":
+        body = "for (genvar i = 0; i < 2; i++) begin : p logic q; always_ff @(posedge ca) q <= d;"
+        design = _top(f"{text}\n{body} end\n" + _ONE % "p[1].q")
+    else:
+        design = _PR + _top(f"{text}\n{_P}" + _ONE % name)
+    _graph, payload, lost = _payload(tmp_path, _PKGS + design)
+    assert _rows(payload) == [("q", _CHAIN if "[" in name else _NONE)]
+    assert not lost
+
+
+_AT = "always_ff @(posedge %s) "
+_ST = "struct packed {logic q;} %s;"
+
+
+@pytest.mark.parametrize(
+    ("body", "rows"),
+    [
+        # A variable `p` that the reference sees goes before the instance around it.
+        (_P + f"{_AT % 'cb'}begin {_ST % 'p'} p.q = d; s <= p.q; end\n", []),
+        (
+            _P + f"if (1) begin : g {_ST % 'p'} {_AT % 'cb'}p.q <= d; {_ONE % 'p.q'} end\n",
+            [],
+        ),
+        (
+            _P + "typedef struct packed {logic q;} s_t; s_t v; always_ff @(posedge cb) v.q <= d;\n"
+            "function logic f(input s_t p); return p.q; endfunction\n" + _ONE % "f(v)",
+            [],
+        ),
+        (f"{_ST % 'p'} {_AT % 'ca'}p.q <= d;\n" + _ONE % "p.q", ["p"]),
+        (f"import ps::p; {_AT % 'ca'}p.q <= d;\n" + _ONE % "p.q", ["p"]),
+        # The instance is the inner one.
+        (f"{_ST % 'p'} if (1) begin : g {_P} {_ONE % 'p.q'} end\n", ["q"]),
+        (f"localparam p = 1; if (1) begin : g {_P} {_ONE % 'p.q'} end\n", ["q"]),
+        # `top.` leads past what the blocks around declare.
+        (
+            _P + f"{_AT % 'cb'}begin {_ST % 'p'} p.q = d; s <= top.p.q & p.q; end\n",
+            ["q"],
+        ),
+        (
+            f"logic q; {_AT % 'ca'}q <= d;\n"
+            f"if (1) begin : g logic q; {_AT % 'cb'}q <= d; {_ONE % 'top.q'} end\n",
+            ["q"],
+        ),
+        (
+            f"logic q; {_AT % 'cb'}q <= d;\n"
+            f"if (1) begin : g logic q; {_AT % 'ca'}q <= d; {_ONE % 'top.q'} end\n",
+            [],
+        ),
+        # Something else called `top`, not seen or seen.
+        (_P + "function logic f(input logic top); return top; endfunction\n" + _ONE % "top.p.q",
+         ["q"]),
+        (_P + "struct packed {logic top;} v;\n" + _ONE % "top.p.q", ["q"]),
+        (_P + f"{_AT % 'cb'}begin struct packed {{{_ST % 'p'}}} top; top.p.q = d;"
+         " s <= top.p.q; end\n", []),
+    ],
+)  # fmt: skip
+def test_the_innermost_declaration_decides(tmp_path: Path, body: str, rows: list[str]) -> None:
+    _graph, payload, lost = _payload(tmp_path, _PKGS + _PR + _top(body))
+    assert [name for name, _why in _rows(payload)] == rows
+    assert not lost
+
+
+@pytest.mark.parametrize("own", ["", "if (1) begin : g localparam %s = 1; end"])
+@pytest.mark.parametrize("name", ["top", "p"])
+def test_a_name_upwards_past_a_parameter_of_a_block(tmp_path: Path, name: str, own: str) -> None:
+    """The graph has the parameter without its block: it is not taken for the scope."""
+    child = "module ch(input logic c, output logic r); %s\nalways_ff @(posedge c) r <= %s;"
+    net = "top.p.q" if name == "top" else "p.q"
+    text = own % name if own else ""
+    design = child % (text, net) + " endmodule\n" + _PR
+    _graph, payload, lost = _payload(tmp_path, design + _top(f"{text}\n{_P}ch u(.c(cb), .r(s));\n"))
+    assert _rows(payload) == [("q", _NONE)]
+    assert not lost
+
+
+#: What uses a net in an index, or a part of one: ``%s`` is the reference.
+_USES = [
+    "always_ff @(posedge cb) s <= w[%s];",
+    "always_ff @(posedge cb) s <= b_q[w[%s]];",
+    "always_ff @(posedge cb) s <= w[%s + b_q];",
+    "always_ff @(posedge cb) s <= w[{b_q[0], %s}];",
+    "always_ff @(posedge cb) s <= top.w[%s];",
+    "always_ff @(posedge cb) s <= w[%s+:1];",
+    "always_ff @(posedge cb) s <= |mem[%s].x;",
+    "always_ff @(posedge cb) s <= |top.mem[%s].x;",
+    "always_ff @(posedge cb) if (w[%s]) s <= 1'b1;",
+    "always_ff @(posedge cb) w2[%s] <= d;",
+    "always_ff @(posedge cb) top.w2[%s] <= d;",
+    "always_ff @(posedge cb) w2[b_q[%s]] <= d;",
+    "always_ff @(posedge cb) mem[%s].x <= {d, d};",
+    "assign n[%s] = d; always_ff @(posedge cb) s <= n[0];",
+    "assign n = w[%s]; always_ff @(posedge cb) s <= n[0];",
+    "buf (n[0], w[%s]); always_ff @(posedge cb) s <= n[0];",
+    "function logic f(); return w[%s]; endfunction always_ff @(posedge cb) s <= f();",
+    "snk z(.c(cb), .d(w[%s]));",
+    "snk z(.c(cb), .d(%s));",
+]
+
+
+@pytest.mark.parametrize("part", ["", "[0]", "[1:0]", "[b_q]", "[b_q[0]]"])
+@pytest.mark.parametrize("use", _USES)
+def test_a_name_in_an_index_and_with_a_select(tmp_path: Path, use: str, part: str) -> None:
+    """``w[top.a_q[0]]`` is ``w[a_q[0]]``, and so with the register of an instance."""
+    text = (
+        "module pr(input logic c, input logic [1:0] d, output logic [1:0] a_q);\n"
+        "always_ff @(posedge c) a_q <= d; endmodule\n"
+        "module snk(input logic c, input logic [1:0] d); logic r;\n"
+        "always_ff @(posedge c) r <= ^d; endmodule\n"
+    ) + _top(
+        "logic [1:0] a_q, b_q; logic [3:0] w, w2, n; struct packed {logic [1:0] x;} mem [4];\n"
+        "pr p(.c(ca), .d({d, d}), .a_q()); always_ff @(posedge ca) a_q <= {d, d};\n"
+        "always_ff @(posedge cb) begin w <= {4{d}}; b_q <= {d, d}; end\n" + use + "\n"
+    )
+    found = {}
+    for number, name in enumerate(("a_q", "top.a_q", "$root.top.a_q", "p.a_q", "top.p.a_q")):
+        if name[0] == "$" and part and "mem[%s].x <=" in use:
+            continue  # no target for the grammar, which gives a syntax error
+        root = tmp_path / str(number)
+        root.mkdir()
+        _graph, payload, lost = _payload(root, text.replace("%s", name + part))
+        assert not lost
+        found[name] = [net for net, _why in _rows(payload)]
+    assert found["a_q"]
+    assert all(rows == found["a_q"] for rows in found.values()), found
 
 
 _CH = "module ch(input logic c, output logic r); always_ff @(posedge c) r <= %s; endmodule\n"
@@ -501,12 +682,41 @@ def _design(rng: random.Random, how: str) -> str:
     )
 
 
+def _reused(rng: random.Random, text: str) -> str:
+    """*text* with declarations in its modules that use the names of its instances and
+    modules once more, where they mean nothing to the rest of the module."""
+    names = ["top", "q", *sorted(set(re.findall(r"^  (?:logic w\d; )?\w+ (\w+)\(", text, re.M)))]
+
+    def more(head: re.Match[str]) -> str:
+        out = head[0]
+        for number in range(rng.randint(0, 3)):
+            name = rng.choice(names)
+            out += "\n" + rng.choice(
+                [
+                    "struct packed {{logic {0};}} z{1};",
+                    "function logic z{1}(input logic {0}); return {0}; endfunction",
+                    "function logic z{1}(); struct packed {{logic q;}} {0}; {0}.q = 0;"
+                    " return {0}.q; endfunction",
+                    "always_comb begin : z{1} logic {0}; {0} = 0; end",
+                    "for (genvar {0} = 0; {0} < 2; {0}++) begin : z{1} end",
+                    "if (1) begin : z{1} localparam {0} = 1; end",
+                ]
+            ).format(name, number)
+        return out + "\n"
+
+    return re.sub(r"^module .*\);$", more, text, flags=re.M)
+
+
 @pytest.mark.parametrize("seed", range(12))
-def test_names_and_ports_give_the_same_crossings(tmp_path: Path, seed: int) -> None:
+@pytest.mark.parametrize("reuse", [False, True])
+def test_names_and_ports_give_the_same_crossings(tmp_path: Path, reuse: bool, seed: int) -> None:
     found = {}
     for how in ("port", "down", "up"):
         (tmp_path / how).mkdir()
-        payload = _payload(tmp_path / how, _design(random.Random(seed), how))[1]
+        text = _design(random.Random(seed), how)
+        if reuse:
+            text = _reused(random.Random(seed), text)
+        payload = _payload(tmp_path / how, text)[1]
         found[how] = sorted(
             (
                 e["reader_id"].rpartition(":")[2].partition("@")[0],

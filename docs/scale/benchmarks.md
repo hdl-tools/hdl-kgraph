@@ -4164,6 +4164,11 @@ Per task, median of 4 repetitions:
   24.4 s from the graph (22.3 to 27.7 s before) and 21.7 to 23.6 s from the database (18.8 to 24.4 s before; 3
   alternating runs on a busy machine).
 
+  **Like-named declarations (follow-up to #571 and #572).** Base: the change for interface ports. The
+  clock summary and the RDC entries are the same in the four runs, and there is no new warning.
+  Small random designs that use the names of instances and interface ports again (as members,
+  arguments, locals, genvars, parameters) list the same crossings as without that.
+
   **Interface ports (#572).** Base: the change for the external names of VHDL (#571). The clock summary and
   the RDC entries are the same in the four runs, and there is no new warning. The design has no
   interface, so it shows only that other designs are as before. The build takes 29.9 to 40.6 s of
