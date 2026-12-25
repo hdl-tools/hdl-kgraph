@@ -3291,8 +3291,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     so is any module whose instances share a net with a register that reaches the crossing
     in none of them (#723): it would go in by a port of one instance and out by that of another,
     stand for the register that a hierarchical name (`u0.rb`) means in another instance, or
-    drive an input of the design that goes into the same port. No other
-    module is: a cell stays one whose uses differ only where no verdict looks,
+    drive an input of the design that goes into the same port. A constant, an open port, an input
+    of the design, a register on the reader's clock, or one that reaches the crossing on another
+    way, too, is no reason. No other module is: a cell stays one whose uses differ only where no verdict looks,
     or where none has a second flop, so that each is unsafe whatever drives it
     (`why` is then the reason of any of them). The report has
     - **one entry for the equal safe uses**: same process, clocks, kind and
