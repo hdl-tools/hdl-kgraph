@@ -958,6 +958,8 @@ _FIXTURE_SETS = [
     ["tie_bits/top.sv", "tie_bits/ties.sdc"],
     # #692: false paths on some bits of a vector.
     ["false_path_bits/top.sv", "false_path_bits/paths.sdc"],
+    # #705: globs in the bits, and in or behind the `_reg`, of register names.
+    ["sdc_name_globs/top.sv", "sdc_name_globs/paths.sdc"],
     # #531: a clock name in braces, in quotes, with an index and escaped; a
     # set_clock_groups object that names no clock, or is a glob.
     ["sdc_braced_clock_name/base.sv", "sdc_braced_clock_name/groups.sdc"],
