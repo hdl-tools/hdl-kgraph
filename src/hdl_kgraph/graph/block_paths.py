@@ -23,7 +23,6 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable
-from functools import partial
 from itertools import product
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -200,7 +199,8 @@ class BlockPaths:
             return [
                 net.id
                 for net in block.nets
-                if glob.may_fit(net.name, block.vhdl, partial(_is_vector, net.attrs))
+                if glob.fits(f"{net.name}_reg", block.vhdl)
+                or (glob.may_fit_bits(net.name, block.vhdl) and _is_vector(net.attrs))
             ]
         if obj.cell is not None and register_any_case(obj.cell) and not block.vhdl:
             return []  # as :meth:`_Linker._register_signals`

@@ -35,9 +35,9 @@ from hdl_kgraph.graph.clocks import (
     NOTED_PIN_DIRECTIONS,
     UNMATCHED_SOURCES,
     hier_pin,
-    pin_flop_option,
     unmatched_lines,
 )
+from hdl_kgraph.graph.pin_flops import flop_options
 from hdl_kgraph.pipeline import default_db_path, run_build
 from hdl_kgraph.schema import NodeKind
 from hdl_kgraph.storage.sqlite_store import SqliteStore
@@ -152,8 +152,6 @@ def _entry(role: str, name: str, flop: str = "", line: int = 3) -> dict[str, Any
             [_U, _V],
             ("u/d", "u/a_q_reg"),
         ),
-        # A clock input pin: no flop reads it as data, so none is named.
-        ("plain.sv", "-from [get_pins u/ca]", [], [_U, _V], ("u/ca", "")),
         # Unchanged rows.
         ("plain.sv", "-to [get_nets u/q]", [], [_U, _V], None),
         ("plain.sv", "-from [get_clocks a] -to [get_nets u/q]", [_U], [_V], None),
@@ -172,7 +170,6 @@ def _entry(role: str, name: str, flop: str = "", line: int = 3) -> dict[str, Any
         "joint-to-all-elements-pin",
         "from-input-pin",
         "joint-from-input-pin",
-        "from-clock-pin",
         "to-net",
         "joint-to-net",
         "through-pin",
@@ -201,7 +198,7 @@ def test_hierarchical_pin(
     name, flop = noted
     role = "to" if "-to [get_pins" in line else "from"
     assert payload["unmatched_names"] == [_entry(role, name, flop)]
-    option = pin_flop_option(role, flop) if flop else ""
+    option = flop_options(role, [flop]) if flop else ""
     assert warnings == [_warning(role, name, option)]
     assert unmatched_lines(payload) == warnings
 

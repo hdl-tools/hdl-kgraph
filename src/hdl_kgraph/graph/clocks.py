@@ -187,6 +187,7 @@ from hdl_kgraph.graph.elements import (
     odd_connection,
     port_read_from,
 )
+from hdl_kgraph.graph.pin_flops import PinNote, pin_direction_notes, pin_hint
 from hdl_kgraph.graph.port_expressions import (
     EXPR_SEP,
     ExpressionLink,
@@ -1057,7 +1058,8 @@ def step_labels(paths: Iterable[InstancePath], infos: Mapping[str, StepInfo]) ->
     as node ids are: each but the first (by line, then file) appends
     ``@<line>``, or ``@<file name>:<line>`` when it is in another file than
     the first: the two sides of an `` `ifdef `` (``u``, ``u@12``), or two
-    definitions of one module (``u_core``, ``u_core@b.sv:24``). An element
+    definitions of one module (``u_core``, ``u_core@b.sv:24``); of several on
+    one line, as its node id ends (``u@8``, ``u@8:94``, #420). An element
     step (#349) keeps its label unless told apart that way. Shared by both
     builders; empty when *infos* is."""
     if not infos:
@@ -1101,6 +1103,7 @@ def step_labels(paths: Iterable[InstancePath], infos: Mapping[str, StepInfo]) ->
                 key=lambda st: (infos.get(step_id(st), ("", "", "", 0, ()))[3], step_id(st), st),
             )
             first = infos.get(step_id(steps[0]))
+            lines = set() if first is None else {first[2:4]}
             for step in steps[1:]:
                 if step in told:
                     continue  # already told apart (by another clash this round)
@@ -1110,10 +1113,18 @@ def step_labels(paths: Iterable[InstancePath], infos: Mapping[str, StepInfo]) ->
                     out[step] = f"{shown(step)}@{step_id(step)}"
                     continue
                 where = str(info[3])
-                if info[2] != first[2] or info[3] == first[3]:
-                    where = f"{info[2].rsplit('/', 1)[-1]}:{info[3]}"
+                if info[2:4] in lines:
+                    where = _id_suffix(step) or where
+                lines.add(info[2:4])
+                if info[2] != first[2]:
+                    where = f"{info[2].rsplit('/', 1)[-1]}:{where}"
                 out[step] = f"{shown(step)}@{where}"
     return {step: label for step, label in out.items() if label != shown_name(step, infos)}
+
+
+def _id_suffix(step: str) -> str:
+    """``8:94`` of the instance id ``t.sv::instance:top.u@8:94``, ``""`` without one."""
+    return step_id(step).rsplit("::", 1)[-1].partition("@")[2]
 
 
 def shown_name(step: str, infos: Mapping[str, StepInfo]) -> str:
@@ -1230,22 +1241,29 @@ def path_labels(view: AliasView) -> Mapping[str, str]:
     return view.contexts.labels if view.contexts is not None else {}
 
 
-def display_name(node_id: str, name_of: Callable[[str], str]) -> str:
-    """A node's name, prefixed by its instance path for a copy (``u_fwd.wr_clk_i``)."""
+def display_name(
+    node_id: str, name_of: Callable[[str], str], labels: Mapping[str, str] | None = None
+) -> str:
+    """A node's name, prefixed by its instance path for a copy (``u_fwd.wr_clk_i``),
+    with *labels* (:func:`path_labels`) as :func:`context_label` has it: ``g1.u.ck``."""
     path = ctx_path(node_id)
     if path is None:
         return net_name(node_id, name_of)
-    return ".".join([*(step_name(i, name_of) for i in path), net_name(node_id, name_of)])
+    return ".".join([*(step_name(i, name_of, labels) for i in path), net_name(node_id, name_of)])
 
 
 def qualified_label(
-    node_id: str, qual_of: Callable[[str], str], name_of: Callable[[str], str]
+    node_id: str,
+    qual_of: Callable[[str], str],
+    name_of: Callable[[str], str],
+    labels: Mapping[str, str] | None = None,
 ) -> str:
-    """A node's qualified name; a copy reads ``async_axi_fifo.u_fwd.wr_clk_i``."""
+    """A node's qualified name; a copy reads ``async_axi_fifo.u_fwd.wr_clk_i``, with
+    *labels* as :func:`context_label` has it."""
     path = ctx_path(node_id)
     if path is None:
         return qual_of(base_id(node_id)) + bit_label(node_id)
-    return f"{context_label(path, qual_of, name_of)}.{net_name(node_id, name_of)}"
+    return f"{context_label(path, qual_of, name_of, labels)}.{net_name(node_id, name_of)}"
 
 
 #: The instance chains (:func:`register_via`) the SDC objects that name one net
@@ -5001,6 +5019,8 @@ class PinPath(NamedTuple):
     single: bool
     port: str
     direction: str = "input"
+    #: The processes of the instance's own unit (#430), some of them maybe.
+    own: frozenset[str] = frozenset()
 
 
 def _ends_with(chain: InstancePath, steps: tuple[str, ...]) -> bool:
@@ -5530,6 +5550,13 @@ class SdcObjects(_SdcChains):
             )
             insts = [(s[-1], s[:-1], False) for s in starts]
             under, maybe = self.processes(insts)
+            found = h.targets(sorted({step_id(inst) for inst, _up, _part in insts}))
+            own = {
+                pid
+                for each in sorted({u for units in found.values() for u in units})
+                for proc in self._unit_contents(each)[0]
+                for pid in self._view.process_copies(proc)
+            }
             links, unsure = self._links_inside([(inst, up) for inst, up, _part in insts])
             out.append(
                 PinPath(
@@ -5543,6 +5570,7 @@ class SdcObjects(_SdcChains):
                     self._single(starts),
                     copy,
                     direction,
+                    frozenset(own & (under | maybe)),
                 )
             )
         return out
@@ -5620,6 +5648,12 @@ class SdcObjects(_SdcChains):
         ``set_false_path`` object on it is undecided."""
         find, formals = self._view.find, self._view.merged | self._view.choices
         return bool(roots) and any(find(formal) in roots for formal in formals)
+
+    def past_limit(self, roots: frozenset[str]) -> bool:
+        """Whether :meth:`merged` holds for *roots* since the module has too many
+        instances to be analysed one by one (#590)."""
+        find = self._view.find
+        return bool(roots) and any(find(formal) in roots for formal in self._view.merged)
 
     def element_exact(self, target: str, via: tuple[str, ...]) -> bool:
         """Whether a register name bound through the instance chain *via*
@@ -7475,7 +7509,7 @@ def hier_pin(role: str, query: str, pattern: str, kind: NodeKind, direction: obj
     input or inout pin and a ``-from`` output pin also those past it
     (:data:`PATH_PIN_DIRECTIONS`, #429); a ``-to`` output pin and a ``-from``
     input pin are noted (:data:`NOTED_PIN_DIRECTIONS`,
-    :func:`pin_direction_notes`). Shared by both builders."""
+    :func:`~hdl_kgraph.graph.pin_flops.pin_direction_notes`). Shared by both builders."""
     if role not in FALSE_PATH_ROLES or query != "pins" or kind is not NodeKind.PORT:
         return ""
     if len(split_sdc_path(pattern)) < 2:
@@ -8524,6 +8558,18 @@ class UnsettledPaths(set[str]):
     def __init__(self) -> None:
         super().__init__()
         self.partial: set[str] = set()
+        #: Why the graph cannot match each (#590): :data:`UNDECIDED_REASONS`, or ``""``.
+        self.reasons: dict[str, set[str]] = defaultdict(set)
+
+
+#: Why the graph cannot match a false path to a crossing, the ``reason`` of its
+#: ``sdc_undecided_false_path`` entry (#590), and how it reads. One without a reason
+#: has one of those that :func:`unmatched_lines` lists.
+UNDECIDED_REASONS = {
+    "instances": "a net stands for the nets of several instances, as their module has too many "
+    "instances to be analysed one by one",
+    "bits": "it names bits of a vector, and which bits the crossing takes is not known",
+}
 
 
 class FalsePaths:
@@ -8545,7 +8591,16 @@ class FalsePaths:
     a joint one, and a lone ``-through`` one, by the crossings it matches: it
     stays timed when one of them is not waived (:attr:`open_halves`)."""
 
-    def __init__(self, every_clock: Iterable[str] = ()) -> None:
+    def __init__(
+        self,
+        every_clock: Iterable[str] = (),
+        clock_names: Mapping[str, Iterable[str]] = MappingProxyType({}),
+    ) -> None:
+        #: Root -> the SDC clocks on it, of *clock_names* (clock -> its roots).
+        self.clock_names: dict[str, set[str]] = defaultdict(set)
+        for name, roots in clock_names.items():
+            for root in roots:
+                self.clock_names[root].add(name)
         #: The roots of every active SDC clock: the missing side of a
         #: one-sided clock false path (:func:`add_false_path_pairs`, #315).
         self.every_clock = frozenset(every_clock)
@@ -8609,11 +8664,18 @@ class FalsePaths:
         #: each ``-to`` object matching an output pin, or ``-from`` object an
         #: input pin, of a hierarchical instance (:func:`hier_pin`,
         #: :data:`NOTED_PIN_DIRECTIONS`, #391): noted as a
-        #: ``sdc_pin_direction`` entry (:func:`pin_direction_notes`).
+        #: ``sdc_pin_direction`` entry (:func:`~hdl_kgraph.graph.pin_flops.pin_direction_notes`).
         self.hier_pins: dict[tuple[str, str, str], set[tuple[str, str]]] = defaultdict(set)
         #: Those of its keys whose pattern (``u/*``) matches a net or a pin that is
         #: not noted, too: the note then names the pins it is about (#431).
         self.mixed_pins: set[tuple[str, str, str]] = set()
+        #: The false paths with a net of several instances past the limit (#590,
+        #: :meth:`SdcObjects.past_limit`).
+        self.past_limit: set[str] = set()
+        #: The pins of each ``-from`` / ``-to`` object that names some, and the
+        #: objects that name a net or a clock, too (#430).
+        self.pin_points: dict[tuple[str, str, str], list[PinPath]] = defaultdict(list)
+        self.net_objects: set[tuple[str, str, str]] = set()
         #: The crossings :meth:`waives` did not waive, by :func:`feed_key` ->
         #: the pins their paths only pass (:data:`FedPin`, #518).
         self.fed: dict[FeedKey, set[FedPin]] = defaultdict(set)
@@ -8706,7 +8768,12 @@ class FalsePaths:
                     self.hier_pins[(tc_id, role, pat)].add((direction, port))
                 elif role in NOTED_PIN_DIRECTIONS:
                     self.mixed_pins.add((tc_id, role, pat))
-        self.mixed_pins.update((tc_id, role, pat) for role, pat, roots, _clock in objs if roots)
+        named = {(tc_id, role, pat) for role, pat, roots, _clock in objs if roots}
+        self.mixed_pins |= named
+        self.net_objects |= named
+        for role, pat, point in passed:
+            if role in NOTED_PIN_DIRECTIONS:
+                self.pin_points[(tc_id, role, pat)].append(point)
         inst_objs = sorted((instances or {}).items())
         clock_objects = [(role, pat, set(roots)) for role, pat, roots, clock in objs if clock]
         nets = [(role, pat, roots) for role, pat, roots, clock in objs if not clock]
@@ -8895,6 +8962,7 @@ class FalsePaths:
         for way in ways:
             here, may = set(sure), set(maybe)
             took, unsure = list(matched), list(pending)
+            by_bits: set[str] = set()
             for tc_id, states in parted.items():
                 if way is None:
                     break
@@ -8908,6 +8976,8 @@ class FalsePaths:
                 else:
                     may.add(pattern)
                     unsure.append(tc_id)
+                    if all(every == MATCH for every, *_rest in states):
+                        by_bits.add(tc_id)
             if here and covers_both_edges(here):
                 done.update(took)
                 continue
@@ -8915,6 +8985,10 @@ class FalsePaths:
             self.open_halves.update(t for t in took if t in self.joint_halves)
             if undecided is not None and unsure and covers_both_edges(here | may):
                 undecided.update(unsure)
+                if isinstance(undecided, UnsettledPaths):
+                    for tc_id in unsure:
+                        why = "instances" if tc_id in self.past_limit else ""
+                        undecided.reasons[tc_id].add(why or ("bits" if tc_id in by_bits else ""))
         if parted:
             # Each launching flop is judged by itself, and one entry may stand for more.
             key = feed_key(ends.net, ends.launch_root, ends.capturers, ends.capture_root)
@@ -9061,7 +9135,7 @@ def _declared_safe_crossings(
     all_clock_roots: set[str] = set().union(*clock_roots.values()) if clock_roots else set()
 
     async_pairs: set[frozenset[str]] = set()
-    paths = FalsePaths(all_clock_roots)
+    paths = FalsePaths(all_clock_roots, name_roots)
     # The black-box pin objects of each false path (#282), read with its others.
     box_objects: dict[str, list[tuple[str, BlackBoxNet]]] = defaultdict(list)
     for tc_id, pattern, box in graph_black_box_constraint_objects(g, black_box):
@@ -9132,6 +9206,8 @@ def _declared_safe_crossings(
                     roots = bits.take((role, pattern), tgt, query, roots)
                     if state in (PORT_KEPT, PORT_WARNED) and objects.merged(roots):
                         elements.add((role, pattern))  # #516, #583
+                        if objects.past_limit(roots):
+                            paths.past_limit.add(tc_id)
                     if state == PORT_WARNED:
                         unit = sub_top_of(top, (tc_id, pattern, tgt))
                         if unit is not None:
@@ -9171,6 +9247,8 @@ def _declared_safe_crossings(
                 found.extend((obj, False) for obj in boxed)
                 if undecided_box(objects, box) or objects.merged(roots):
                     elements.update((role, pattern) for role, *_rest in boxed)  # #416
+                    if boxed and objects.past_limit(roots):
+                        paths.past_limit.add(tc_id)
             paths.add(
                 tc_id,
                 attrs,
@@ -10349,25 +10427,10 @@ def port_direction_applied_notes(
     )
 
 
-#: One ``sdc_pin_direction`` note (:func:`pin_direction_notes`, #391):
-#: ``(pattern, file, line, role, direction, flop)``, *flop* the object that
-#: names the flop behind the pin (``u/q_reg/D``, ``u/a_q_reg``), or ``""``;
-#: then the pins, when *pattern* matches something else as well (#431).
-PinNote = tuple[str, str, int, str, str, str, tuple[str, ...]]
-
-
 def _brace(obj: str) -> str:
     """*obj* as a Tcl word: braced unless it is a plain path (``u/q_reg/D``;
     ``{u[1]/q_reg/D}``, ``{u:1:q_reg/D}``)."""
     return obj if re.fullmatch(r"[\w/.]+", obj) else f"{{{obj}}}"
-
-
-def pin_flop_option(role: str, flop: str) -> str:
-    """The option naming the flop *flop* of a ``sdc_pin_direction`` note
-    (#391): ``-to [get_pins u/q_reg/D]`` for a pin, ``-from [get_cells
-    u/a_q_reg]`` for a cell."""
-    cell = not names_register_pin(split_sdc_path(flop)[-1])
-    return f"-{role} [{'get_cells' if cell else 'get_pins'} {_brace(flop)}]"
 
 
 def noted_pins(row: Mapping[str, Any]) -> str:
@@ -10376,77 +10439,6 @@ def noted_pins(row: Mapping[str, Any]) -> str:
     pins = list(row.get("pins") or ())
     more = int(row.get("pin_count", len(pins))) - len(pins)
     return f" ({', '.join(pins)}{f', +{more} more' if more else ''})" if pins else ""
-
-
-def pin_direction_notes(
-    constraints: Iterable[ConstraintRow],
-    hier_pins: Mapping[tuple[str, str, str], Iterable[tuple[str, str]]],
-    index: CdcIndex,
-    name_of: Callable[[str], str],
-    crossings: Iterable[Crossing] = (),
-    view: AliasView | None = None,
-    resets: Container[tuple[str, str]] = (),
-    mixed: Container[tuple[str, str, str]] = (),
-) -> list[PinNote]:
-    """The ``set_false_path`` ``-from`` / ``-to`` objects matching an input
-    or output pin of a hierarchical instance (:attr:`FalsePaths.hier_pins`,
-    #391), each a :data:`PinNote`. Its flop is a clocked process of
-    *index* inside the instance on the pin's port that captures (``-to``)
-    or launches (``-from``) one of *crossings*: the one that drives an
-    output pin (``q_reg`` for ``u/q``), or one that reads an input pin,
-    named by the net it drives (``a_q_reg``); the first by name when there
-    are several. A ``-to`` names it by its data pin (``q_reg/D``), unless
-    each crossing it captures enters through its reset (in *resets*, the
-    ``(process, net root)`` pairs of :func:`reset_reads`, roots from
-    *view*), where it and a ``-from`` name its cell. The note of an object
-    in *mixed* (:attr:`FalsePaths.mixed_pins`, #431) names the pins. Shared
-    by both builders."""
-    if not hier_pins:
-        return []
-    rows = {tc_id: (file, line) for tc_id, _attrs, file, line in constraints}
-    launchers: set[str] = set()
-    data: dict[str, bool] = {}  # capturer -> captures through its data
-    for sig, driver, _r, proc, _rr, _c in crossings:
-        launchers.add(driver)
-        root = view.find(sig) if view is not None else sig
-        data[proc] = data.get(proc, False) or (proc, root) not in resets
-    clocked = sorted({*index.proc_domain, *index.ambiguous})
-    out: set[PinNote] = set()
-    for (tc_id, role, pattern), found in sorted(hier_pins.items()):
-        if tc_id not in rows:
-            continue
-        parts = split_sdc_path(pattern)
-        inst = pattern[: -(len(parts[-1]) + 1)]
-        for direction in sorted({d for d, _p in found}):
-            ports = {p for d, p in found if d == direction}
-            names: dict[str, bool] = {}  # flop net name -> named by its data pin
-            for proc in clocked:
-                if proc not in (data if role == "to" else launchers):
-                    continue
-                if direction == "output":
-                    nets = {
-                        name_of(base_id(n))
-                        for _r, _c, n in index.drives.get(proc, ())
-                        if base_id(n) in ports
-                    }
-                elif any(base_id(n) in ports for _r, _c, n in index.reads.get(proc, ())):
-                    nets = {name_of(base_id(n)) for _r, _c, n in index.drives.get(proc, ())}
-                else:
-                    continue
-                for net in nets:
-                    names[net] = names.get(net, False) or (role == "to" and data[proc])
-            flop = ""
-            if names:
-                first = sorted(names)[0]
-                # The pattern itself when its leaf is the net's name, so the
-                # hint keeps the user's own spelling (``{u:1:q}``, #373).
-                cell = pattern if parts[-1] == first else f"{inst}/{first}"
-                flop = f"{cell}_reg" + ("/D" if names[first] else "")
-            pins = (
-                {f"{inst}/{name_of(p)}" for p in ports} if (tc_id, role, pattern) in mixed else ()
-            )
-            out.add((pattern, *rows[tc_id], role, direction, flop, tuple(sorted(pins))))
-    return sorted(out)
 
 
 def half_false_path_notes(
@@ -10596,15 +10588,19 @@ def note_undecided(index: CdcIndex, undecided: Iterable[str]) -> None:
     it would otherwise waive (:meth:`FalsePaths.waives`), so the crossing
     stays listed; and a ``sdc_partial_false_path`` entry for each that waives some
     bits of a crossing only (:class:`UnsettledPaths`, #692). Each entry's
-    ``name`` is the command's objects, with ``file`` / ``line``; the entries
+    ``name`` is the command's objects, with ``file`` / ``line``, and ``reason``, last,
+    where one of :data:`UNDECIDED_REASONS` is why at every crossing (#590); the entries
     are sorted, and take their place in :data:`UNMATCHED_SOURCES` order
     (#322): after ``sdc_half_false_path``, before ``sdc_generated_clock``, the
     other entries keeping their order.
     Called by the CDC report and again with the RDC view's; shared by both
     builders."""
     partial = undecided.partial if isinstance(undecided, UnsettledPaths) else set()
-    if index.sdc_undecided >= set(undecided) and index.sdc_partial >= partial:
+    if not undecided and index.sdc_partial >= partial:
         return
+    if isinstance(undecided, UnsettledPaths):
+        for tc_id, why in undecided.reasons.items():
+            index.sdc_undecided_why[tc_id] |= why
     index.sdc_undecided.update(undecided)
     index.sdc_partial |= partial
     rows = index.unmatched
@@ -10612,10 +10608,19 @@ def note_undecided(index: CdcIndex, undecided: Iterable[str]) -> None:
         ("sdc_undecided_false_path", index.sdc_undecided),
         ("sdc_partial_false_path", index.sdc_partial),
     ):
-        notes = sorted(index.false_path_notes[tc] for tc in found if tc in index.false_path_notes)
+        notes: dict[tuple[str, str, int], set[str]] = defaultdict(set)
+        for tc in sorted(found & index.false_path_notes.keys()):
+            known = index.sdc_undecided_why if source == "sdc_undecided_false_path" else {}
+            notes[index.false_path_notes[tc]] |= known.get(tc) or {""}
         rows = [r for r in rows if r["source"] != source] + [
-            {"source": source, "name": name, "file": file, "line": line}
-            for name, file, line in dict.fromkeys(notes)
+            {
+                "source": source,
+                "name": name,
+                "file": file,
+                "line": line,
+                **({"reason": min(why)} if len(why) == 1 and "" not in why else {}),
+            }
+            for (name, file, line), why in sorted(notes.items())
         ]
     # A stable sort by source alone: each source keeps its own order (#322).
     rows.sort(key=lambda r: UNMATCHED_SOURCES.index(r["source"]))
@@ -10821,13 +10826,10 @@ def unmatched_names(
     ``set_false_path`` ``-from`` object matching an output port, or ``-to``
     object matching an input port) is a ``sdc_port_direction`` entry with
     ``file`` / ``line`` and ``role`` (``from`` / ``to``). Each
-    *pin_directions* entry (:func:`pin_direction_notes`, #391: a ``-from``
-    / ``-to`` object matching an input or output pin of a hierarchical
-    instance) is a ``sdc_pin_direction`` entry with ``file`` / ``line``,
-    ``role``, ``direction`` (``input`` / ``output``) and, when one is found,
-    ``flop`` (the object naming the flop behind the pin); then ``pins`` (at
-    most :data:`MAX_FLAT_LISTED`, plus ``pin_count`` past that), the pins it is
-    about, when it matches something else as well (#431). Shared by both
+    *pin_directions* entry (:func:`~hdl_kgraph.graph.pin_flops.pin_direction_notes`,
+    #391: a ``-from`` / ``-to`` object matching an input or output pin of a hierarchical
+    instance) is a ``sdc_pin_direction`` entry with ``file`` / ``line`` and
+    :meth:`~hdl_kgraph.graph.pin_flops.PinNote.entry`. Shared by both
     builders."""
     rows: dict[tuple[Any, ...], dict[str, Any]] = {}
 
@@ -10943,15 +10945,8 @@ def unmatched_names(
         add("sdc_port_direction", name, file=file, line=line, role=role)
     for name, file, line, role, units in port_directions_applied:
         add("sdc_port_direction", name, units, file=file, line=line, role=role, applied=True)
-    for name, file, line, role, direction, flop, pins in pin_directions:
-        said: dict[str, Any] = {"role": role, "direction": direction}
-        if flop:
-            said["flop"] = flop
-        row = add("sdc_pin_direction", name, file=file, line=line, **said)
-        if pins:  # #431
-            row["pins"] = list(pins[:MAX_FLAT_LISTED])
-            if len(pins) > MAX_FLAT_LISTED:
-                row["pin_count"] = len(pins)
+    for note in pin_directions:
+        add("sdc_pin_direction", note.pattern, file=note.file, line=note.line, **note.entry())
     for name, file, line, matched_clocks in group_misses:  # #531
         row = add("set_clock_groups", name, file=file, line=line)
         if matched_clocks:
@@ -11915,7 +11910,7 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
     # The half false paths that stay timed (#307) and the false paths the
     # graph cannot match (#314), one line per SDC file each.
     halves: dict[str, list[int]] = defaultdict(list)
-    undecided: dict[str, list[int]] = defaultdict(list)
+    undecided: dict[tuple[str, str], list[int]] = defaultdict(list)  # by file and reason
     partial: dict[str, list[int]] = defaultdict(list)  # #692
     for row in rows:
         name = row["name"]
@@ -11924,7 +11919,8 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
             halves[str(row.get("file"))].append(int(row.get("line", 0)))
             continue
         if source == "sdc_undecided_false_path":
-            undecided[str(row.get("file"))].append(int(row.get("line", 0)))
+            why = str(row.get("reason") or "")
+            undecided[(str(row.get("file")), why)].append(int(row.get("line", 0)))
             continue
         if source == "sdc_partial_false_path":
             partial[str(row.get("file"))].append(int(row.get("line", 0)))
@@ -12076,14 +12072,15 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
             role = str(row.get("role"))
             direction = str(row.get("direction"))
             end = "endpoint" if role == "to" else "startpoint"
-            flop = str(row.get("flop") or "")
             way = "into" if role == "to" else "out of"
-            hint = (
-                f", not those {way} the flop behind it; name that flop "
-                f"({pin_flop_option(role, flop)})"
-                if flop
-                else "; to waive a flop's crossings, name the flop"
-            )
+            instead = pin_hint(row)
+            hint = "; to waive a flop's crossings, name the flop"
+            if row.get("clocks"):  # a clock pin (#430)
+                hint = f", not those {way} the flops it clocks; name {instead}"
+            elif row.get("flops"):
+                hint = f", not those {way} the flops behind it; name those flops ({instead})"
+            elif instead:
+                hint = f", not those {way} the flop behind it; name that flop ({instead})"
             lines.append(
                 f"SDC set_false_path -{role} object {name!r} ({where}) matches an {direction} "
                 f"pin of a hierarchical instance{noted_pins(row)}, which is no path {end}: "
@@ -12132,7 +12129,14 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
             "transition or edge is still timed, so they waive no crossing (false paths on "
             "the same objects that together cover both do)"
         )
-    for file, numbers in undecided.items():
+    for (file, why), numbers in undecided.items():
+        if why in UNDECIDED_REASONS:  # #590
+            lines.append(
+                f"{file}: {len(numbers)} set_false_path command(s) the graph cannot match to a "
+                f"crossing (line {', '.join(map(str, sorted(numbers)))}): "
+                f"{UNDECIDED_REASONS[why]}, so the crossings they may waive stay listed"
+            )
+            continue
         lines.append(
             f"{file}: {len(numbers)} set_false_path command(s) the graph cannot match to a "
             f"crossing (line {', '.join(map(str, sorted(numbers)))}): a -from or -to net is one "
@@ -12474,6 +12478,8 @@ class CdcIndex:
     false_path_notes: dict[str, tuple[str, str, int]] = field(default_factory=dict)
     #: The false paths noted as undecided so far (:func:`note_undecided`).
     sdc_undecided: set[str] = field(default_factory=set)
+    #: Why, as :attr:`UnsettledPaths.reasons` has it (#590).
+    sdc_undecided_why: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
     #: Those noted as ``sdc_partial_false_path`` (#692).
     sdc_partial: set[str] = field(default_factory=set)
     #: The pins of hierarchical instances noted as only passed so far
@@ -13382,12 +13388,16 @@ MAX_STATIC_NAMES = 5
 
 
 def shape_static(
-    index: CdcIndex, qual_of: Callable[[str], str], name_of: Callable[[str], str]
+    index: CdcIndex,
+    qual_of: Callable[[str], str],
+    name_of: Callable[[str], str],
+    labels: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """The case-analysis keys of the clock payload (#222), each present only
     when non-empty: ``static_net_count`` and ``static_nets``, the nets an SDC
     ``set_case_analysis`` ties (qualified names; a copy tied on its own,
-    #296, reads ``top.u0.sel``); ``static_suppressed_count``,
+    #296, reads ``top.u0.sel``, in a generate block ``top.g1.u.sel``, #420, from
+    *labels*; two that still read alike are counted, too); ``static_suppressed_count``,
     the crossings those ties hide (:attr:`CdcIndex.static`), counted per
     instance path like ``cdc_suspect_count``, so that the two add up to the
     count without the ties (unlike :func:`capped_count`); and
@@ -13395,9 +13405,9 @@ def shape_static(
     are on, most crossings first, then by name. Lists are capped at
     :data:`MAX_STATIC_NAMES`. Shared by both builders."""
     out: dict[str, Any] = {}
-    nets = sorted({qualified_label(n, qual_of, name_of) for n in index.static_nets})
+    nets = sorted({qualified_label(n, qual_of, name_of, labels) for n in index.static_nets})
     if nets:
-        out["static_net_count"] = len(nets)
+        out["static_net_count"] = len(set(index.static_nets))
         out["static_nets"] = nets[:MAX_STATIC_NAMES]
     if index.static:
         per_net: dict[str, int] = defaultdict(int)
@@ -14218,6 +14228,7 @@ def shape_same_clock(
     groups: SameClock,
     name_of: Callable[[str], str],
     rdc_hidden: int = 0,
+    labels: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """The ``[cdc] same_clock`` keys of the clock payload (#248), each present
     only when non-empty, appended last: ``same_clock_suppressed_count``, the
@@ -14244,8 +14255,8 @@ def shape_same_clock(
         rows: list[dict[str, Any]] = []
         for i, group in enumerate(every):
             roots = index.same_clock_roots[i] if i < len(index.same_clock_roots) else []
-            names = sorted({display_name(r, name_of) for r in roots})
-            row: dict[str, Any] = {"clocks": group, "domain_count": len(names)}
+            names = sorted({display_name(r, name_of, labels) for r in roots})
+            row: dict[str, Any] = {"clocks": group, "domain_count": len(set(roots))}
             if names:
                 row["domains"] = names[:MAX_SAME_CLOCK_DOMAINS]
             if i >= len(groups):
@@ -14850,9 +14861,9 @@ def cdc_report(
                 file=node["file"],
                 line=node["line_span"][0],
                 driver_id=base_id(driver),
-                driver_domain=display_name(root, name_of),
+                driver_domain=display_name(root, name_of, labels),
                 reader_id=base_id(proc),
-                reader_domain=display_name(reader_root, name_of),
+                reader_domain=display_name(reader_root, name_of, labels),
                 confidence=conf,
                 declared_safe=declared_safe,
                 driver_instance=instance(driver),
@@ -14901,13 +14912,14 @@ def cdc_report(
         readings,
         pin_direction_notes(
             constraints,
-            safe.paths.hier_pins,
+            safe.paths,
             index,
             name_of,
             crossings,
             view,
             resets,
-            safe.paths.mixed_pins,
+            facts,
+            in_blocks,
         ),
         graph_clock_group_misses(sdc, inactive),
         clock_notes,

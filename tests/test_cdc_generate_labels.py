@@ -92,6 +92,12 @@ def _assert_distinct(payload: dict[str, Any]) -> None:
                 assert held == key, (label, entry)
     for ctx in payload.get("instance_contexts", ()):
         assert len(ctx["instances"]) == len(set(ctx["instances"])), ctx
+    # Nor do two tied nets or two domains of one clock (#420): both are counted by net.
+    tied = payload.get("static_nets", [])
+    assert len(tied) == min(payload.get("static_net_count", 0), clocks.MAX_STATIC_NAMES)
+    for row in payload.get("same_clock", ()):
+        found = min(row["domain_count"], clocks.MAX_SAME_CLOCK_DOMAINS)
+        assert len(row.get("domains", ())) == found, row
     for entry in payload.get("rdc_crossings", ()):
         labels = entry.get("launcher_instances", [])
         assert len(labels) == len(set(labels)), entry

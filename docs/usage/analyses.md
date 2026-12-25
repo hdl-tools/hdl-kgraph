@@ -87,13 +87,13 @@ matched, take their place in this order too (#322):
 | `sdc_guard` | An object a guard needs that does not exist, or (`negate: true`) must be absent and exists: the commands under it are not read; optional `in_block`, last, as for `set_false_path` (#476) | `query`, `file`, `line` |
 | `sdc_port_waiver` | A `get_ports` false path that matches a top-level port but waives some crossing only through a sub-module port | `file`, `line`, `declared_in`, `command`, `waived`, `waived_count` |
 | `sdc_half_false_path` | A one-check, one-transition or one-edge false path that no other false path of the build completes | `name` (its objects), `file`, `line` |
-| `sdc_undecided_false_path` | A false path that the graph cannot match to a crossing, which stays listed: several options it cannot match together, a `-through` net or instance, or a pin of a hierarchical instance (#429, #515), on only some of the combinational paths into the crossing (#327, #340), or an instance object, a register name or a net under one element of an array or loop it cannot match (#329, #343, #350, #387; past the element cap, or a net the elements share, #349) | `name`, `file`, `line` |
+| `sdc_undecided_false_path` | A false path that the graph cannot match to a crossing, which stays listed: several options it cannot match together, a `-through` net or instance, or a pin of a hierarchical instance (#429, #515), on only some of the combinational paths into the crossing (#327, #340), or an instance object, a register name or a net under one element of an array or loop it cannot match (#329, #343, #350, #387; past the element cap, or a net the elements share, #349) | `name`, `file`, `line`, plus `reason` when it is one of these at every crossing (#590): `instances` (a net stands for several instances, whose module has too many, more than 4096, to be analysed one by one) or `bits` (the command names bits, and which ones the crossing takes is not known, #692) |
 | `sdc_partial_false_path` | A false path on some bits of a vector (`{w[0]}`, `{w_reg[0]}`, `w_reg_0_`) that covers some of the bits a crossing takes, or may take, but not all of them, so the crossing stays listed (#692) | `name` (its objects), `file`, `line` |
 | `sdc_pin_feed_through` | A `-to` input pin or `-from` output pin of a hierarchical instance (`get_pins u/d`, `get_pins u/q`) that the path of a crossing passes on its way to (from) a flop outside the instance: no end of that path, so the crossing stays listed (#518). Also when the same line waives other crossings; not when some other line waives every crossing of this kind. Since #522 also a pin whose path ends in the reset of a flop, and a `-from` inout pin, which cover no path past logic | `file`, `line`, `role` (`to` / `from`), `listed` (the names of the crossings' nets, at most 5, plus `listed_signal_count` past that), and last `reason` (`reset` / `inout`) in the cases of #522 |
 | `sdc_generated_clock` | A generated clock whose master is not known, while some `get_clocks -include_generated_clocks` object is read; for `reason: "source"`, an optional `object` (the first `-source` object that names no net and that a hint says how to write), then `flattened` / `indexed` / `in_block` for it, as for `sdc_clock` (#413, #476) | `file`, `line`, `reason` (`source`, `master_clock`, `chain`) |
 | `sdc_other_top` | A path that names something at the top level of one unit and fits only further down in another unit that nothing instantiates, with no `[build].top` to say which the file is for (#647): `named_in`, the units it names something in (at most five, plus `named_in_count` past that), and `below`, the paths that name the others (at most three, plus `below_count` past that). It does take effect on what it names. `role: "source"` for a `-source` object of a generated clock | `file`, `line`, `command` or `clock`, `named_in`, `below` |
 | `sdc_port_direction` | A `get_ports` object of a false path with several options that matches a port of the wrong direction: a `-from` output port (no path startpoint) or a `-to` input port (no path endpoint); that match waives nothing (#342). Since #347 also the `-from` object of a single-option false path that matches a top-level output port, and since #348 a `-through` object that matches an output port (no flop-to-flop path passes through it): with other options any output port, alone a top-level one. Since #365 also a lone `-to` input port of a configured top that is also instantiated by another unit (`applied: true`, `declared_in`): the net reading is kept and warned rather than silent | `file`, `line`, `role` (`from` / `through` / `to`), plus `applied` and `declared_in` when kept as its net (#365) |
-| `sdc_pin_direction` | A `-to` object of a false path that matches an output pin of a hierarchical instance (`get_pins u/q`, a module port), or a `-from` object an input pin (`get_pins u/d`): no path endpoint or startpoint, so it is read as a point on the path, alone and with other options: it waives the crossings on its net that pass it (#515) and none into or out of the flop behind it (#391). A `-to` input or inout pin and a `-from` output pin are not noted: they follow the path past the pin, as `-through` does (#429, #522) | `file`, `line`, `role` (`from` / `to`), `direction` (`output` / `input`), plus `flop` (the object naming the flop behind the pin: `u/q_reg/D`, `u/q_reg` for a flop it captures only through its reset, `u/a_q_reg` for a `-from`) when one captures (`-to`) or launches (`-from`) a crossing; plus `pins` (at most three, with `pin_count` past that), the pins the entry is about, when a glob matches something else as well (#431) |
+| `sdc_pin_direction` | A `-to` object of a false path that matches an output pin of a hierarchical instance (`get_pins u/q`, a module port), or a `-from` object an input pin (`get_pins u/d`): no path endpoint or startpoint, so it is read as a point on the path, alone and with other options: it waives the crossings on its net that pass it (#515) and none into or out of the flop behind it (#391). A `-to` input or inout pin and a `-from` output pin are not noted: they follow the path past the pin, as `-through` does (#429, #522). But a `-to` object that names only clock pins (`get_pins u/cb`) is, as no crossing passes them (#430) | `file`, `line`, `role` (`from` / `to`), `direction` (`output` / `input`), plus `flop` (the object naming the flop behind the pin: `u/q_reg/D`, `u/q_reg` for a flop it captures only through its reset, `u/a_q_reg` for a `-from`) when one captures (`-to`) or launches (`-from`) a crossing; plus `pins` (at most three, with `pin_count` past that), the pins the entry is about, when a glob matches something else as well (#431); plus `flops` when there are several, and `clocks`, the SDC clocks on a clock pin (each at most three, with `flop_count` / `clock_count` past that, #430) |
 
 A bare name that matches nets only outside the top-level units also
 carries `declared_in`. See [names that match no net](#unmatched-names) and
@@ -315,7 +315,14 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   (`{u:1:q_reg/D}`); a `-to` flop that captures only through its reset is
   named by its cell (`-to [get_cells u/q_reg]`, a data pin would not cover
   it, #316), and a `-from` one always is (`-from [get_cells u/a_q_reg]`,
-  the flop that reads `u/d`). A `-to [get_nets u/q]` names a net, not a
+  the flop that reads `u/d`). The flop is one of the instance's own unit, also behind
+  plain copies and inversions (`assign q = q_int;` gives `u/q_int_reg/D`, #430), with its
+  generate block (`u/gg.g_q_reg`). Several are all named (`flops`): `-from [get_cells
+  {u/a_q_reg u/b_q_reg}]`. For a clock pin, `-from [get_pins u/ca]` or `-to
+  [get_pins u/cb]`, the note names the SDC clock (`clocks`) and the flops it clocks
+  there: `name -to [get_clocks b] for every flop on the clock, or -to [get_pins
+  u/q_reg/D]`. In a `-to` it is said only of an object that names clock pins alone: in
+  `{u/*}` they are left out without a word, as the other pins waive. A `-to [get_nets u/q]` names a net, not a
   pin, and keeps the net readings above: alone the crossings on `q`'s net,
   with other options the net its capturing register drives (it waives the
   crossing into `q_reg`). A glob reads each of its matches by itself (#431):
@@ -1853,7 +1860,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   pin to use instead (`... matches no net; it ties nothing; 'D' is an
   input pin of the register, ...: name its output pin 'p1/sel_reg/Q' ...`).
   For a cell as the `-source` it names the clock pin first (`p1/div_reg/C`), as
-  the output of the divider is the generated clock itself.
+  the output of the divider is the generated clock itself. The note of `query cdc`
+  and `query rdc` says the same (#414); in the JSON, the entry's `source` and
+  `name` are what the hint is made of.
   The narrowing:
   - a hierarchical path (`u_dft_ctrl/scan_mode_o`, globs allowed) keeps the
     nets declared in a unit the path's instances reach, matched from the
@@ -2304,9 +2313,15 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   gives a warning (`package 'pk' (of `pk::v`) is not in the build`), and a crossing
   through `pk::v` is not listed; a bare `v` imported from it is an undeclared net,
   whose width is not known, so two flops on it read `multi_bit_n_flop` (an implicit
-  net of a connection or an `assign` has one bit). Not followed: a bare `v` in the body of
-  a function or task, or any variable that a subroutine of a package uses (`pk::v` in a
-  subroutine of the module itself is followed), a static
+  net of a connection or an `assign` has one bit). The body of a function or task may use
+  the variable, too (#704): one of the module sees what the module sees, one of a package
+  the package's own variables and what the package imports, each also what its own body
+  imports, and the process, `assign`,
+  declaration, gate or port expression that calls it reads or writes them, also through
+  other subroutines and other files. What a package's function reads is logic, as
+  that of any function is. Not followed: a variable
+  of `$unit` that a package's subroutine uses, for a call in another file; a
+  variable that such a subroutine gives to an output argument of one in another file; a static
   member of a class (`cls::v`), and an SDC object (`get_nets v` names a net of the
   hierarchy). `lint` says nothing of such a variable, as classes use them, too. If two
   testbenches that are never run together use one variable, a crossing between them is
@@ -2317,7 +2332,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   beside the unit or further up), from the top (`$root.top.u.q`, `glbl.g`), into a generate
   block (`g.q`) and into an interface that the unit holds (`b.q`, `b.m.q`). It may be an
   operand, a target, a clock, a reset, the actual of a port, or stand in a function or task of
-  the unit, and lead into a VHDL entity. Each instance has a net of its own, and an upward
+  the unit or of `$unit`, and lead into a VHDL entity. Each instance has a net of its own, and an upward
   name means the net of the parent that the instance has. The indices of a path are not told
   apart: `g[1].q` is `q` of every `g`.
   - **A testbench leaves the rows of the design alone.** What only looks is no part of the
@@ -3166,10 +3181,17 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     each other appends its source line (the two sides of an `` `ifdef ``:
     `top.u`, `top.u@12`), or its file name and line when it is in another
     file (two definitions of one module: `u_core`,
-    `u_core@sram_model.sv:24`). This holds in `instances`,
+    `u_core@sram_model.sv:24`). Several on one line append what their node ids
+    do (`top.u`, `top.u@9`, `top.u@9:94`, #420). This holds in `instances`,
     `instance_contexts`, `launcher_instances`, the domain and reset-tree
-    `instances` and the `query cdc` / `query rdc` text; the domain names
-    (`u.ca`) are unchanged. `domains` and `instance_contexts`
+    `instances` and the `query cdc` / `query rdc` text, and since #420 in the
+    names of nets and domains: `static_nets` and `static_derived`
+    (`top.g2.u.sel`), `driver_domain` / `reader_domain`, the `domains` of
+    `same_clock` and those of the reset-domain crossings (`g1.u.div`); crossings
+    from `g1.u.div` and `g2.u.div` that no module's own names describe are two
+    entries, as those from `u0.div` and `u1.div` are. The
+    counts beside these lists count nets and domains, not their
+    names. `domains` and `instance_contexts`
     pick their (full) paths the same way; their `instance_count` is the
     number of paths, so a list there is cut exactly when it is larger. The
     optional keys are present only when they say something: the payload is
@@ -3334,7 +3356,10 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `create_power_domain` with its resolved element instances and its
   isolation/retention strategies — the power-intent analogue of the
   clock-domain report. A `.upf` element the design lacks (or the `.`
-  design-root element) is reported unresolved rather than invented.
+  design-root element) is reported unresolved rather than invented. An element is
+  written as an instance is in SDC: `u1[0]` or `u1[*]` for an instance array (`u1`
+  names none of its instances), `g[0].w` or `g[0]/w` in a generate loop (#528). It
+  starts below the top-level unit, so `top/u2` is unresolved; write `u2`.
 - **Protocols** (`query protocols`, #170) are recognised from port-name
   families, never from behaviour: `axi`/`axi-lite` (the `aw`/`w`/`b`/`ar`/`r`
   channels sharing a prefix, `axi` when burst/ID signals are present), `apb`

@@ -14,26 +14,7 @@ from typing import Any
 
 import networkx as nx
 
-from hdl_kgraph.graph.clocks import sdc_step_matches
 from hdl_kgraph.schema import EdgeKind, NodeKind
-
-
-def _element_resolved(decl: str, resolved: list[str]) -> bool:
-    """True if a declared ``-elements`` token matches a resolved instance.
-
-    Mirrors the pass-2 ``cells`` resolution, which matches an instance by its
-    leaf name (or a glob over it): a token resolves if it equals a resolved
-    qualified name, equals one's leaf, or globs either — so ``top.u_*`` is
-    *not* misreported as unresolved when ``top.u_counter`` matched. The ``.``
-    design-root element never resolves to a child instance.
-    """
-    if decl == ".":
-        return False
-    for r in resolved:
-        leaf = r.rsplit(".", 1)[-1]
-        if decl in (r, leaf) or any(sdc_step_matches(name, decl, False) for name in (r, leaf)):
-            return True
-    return False
 
 
 @dataclass
@@ -67,20 +48,22 @@ def power_domains(g: nx.MultiDiGraph) -> list[PowerDomain]:
             continue
         attrs = data["attrs"]
         declared = list(attrs.get("elements") or [])
-        resolved: list[str] = []
+        resolved: dict[str, str] = {}  # instance -> its name; two objects may name one
+        found: set[str] = set()  # the objects that pass 2 bound
         min_conf = 1.0
         for _src, dst, edge in g.out_edges(node_id, data=True):
             if edge["kind"] is not EdgeKind.CONSTRAINS:
                 continue
-            resolved.append(g.nodes[dst].get("qualified_name") or g.nodes[dst]["name"])
+            resolved[dst] = g.nodes[dst].get("qualified_name") or g.nodes[dst]["name"]
+            found.add(str(edge["attrs"].get("pattern")))
             min_conf = min(min_conf, edge["confidence"])
-        unresolved = [e for e in declared if not _element_resolved(e, resolved)]
+        unresolved = [e for e in declared if e not in found]
         domains.append(
             PowerDomain(
                 name=data["name"],
                 file=data["file"],
                 line=data["line_span"][0],
-                elements=sorted(resolved),
+                elements=sorted(resolved.values()),
                 unresolved_elements=unresolved,
                 strategies=list(attrs.get("strategies") or []),
                 supply=attrs.get("supply"),
