@@ -4161,10 +4161,11 @@ Per task, median of 4 repetitions:
   **Lists with a struct member in parentheses (#757).** Base 73a2d7d (the changes joined with #664, and #763),
   on the whole repository of the design: every node, edge and summary is the same with and without
   `SYNTHESIS`, as no file of the design has such a list. A text without a syntax error is parsed once, as
-  before. A build takes 51.5 to 61.3 and 47.4 to 48.2 s of CPU time (54.4 to 61.7 and 47.0 to 51.1 s before, on
-  a busy machine), with the same memory. 400 small random designs, 316 of them with a list that the grammar
+  before. A build takes 51.5 to 61.3 and 47.4 to 48.6 s of CPU time (54.4 to 61.7 and 47.0 to 51.1 s before, on
+  a busy machine), with the same memory. 800 small random designs, 629 of them with a list that the grammar
   rejects, have the graph of the same text with the parentheses written by hand, and list each of the
-  2,574 pairs of a register and another clock that they were made with; before, 929 were missing.
+  5,156 pairs of a register and another clock that they were made with. Of the 2,574 of the first 400, 929
+  were missing before.
 
   **Branches in front of the ports of an instance (#763).** Base d7b7c2d (the changes joined with #664, #737
   and #760), on the whole repository of the design: the clock summary is the same with and without
