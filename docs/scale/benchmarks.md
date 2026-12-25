@@ -4118,8 +4118,8 @@ Per task, median of 4 repetitions:
   design hold constants, types and functions only. The build takes 32 to 33 s of CPU time (30.6 to 33.8 s
   before), the clock summary 18.3 to 20.8 s (18.5 to 21.4 s before; medians of 3 alternating runs differ by
   less than the noise of a busy machine). Small random designs, some with modules used several times and
-  nested, list the same crossings with the same verdicts as the same design with ports or
-  nets of one module in place of the variables.
+  nested, list the same crossings as the same design with ports or nets of one module in
+  place of the variables, and call the same ones synchronized.
 
   **SDC clocks on cells (#411).** Base 4c6a45b (#476): the clock summary is
   byte-identical in the four runs, as the SDC puts no clock on a cell, and the builds take the same
