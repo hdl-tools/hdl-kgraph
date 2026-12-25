@@ -343,6 +343,8 @@ class _Maker:
             return
         if op == "invert":
             self.process.attrs["gate_terms"] = [[net, [source]] for net in nets]
+            if not self._cond_generate:
+                self.process.attrs["moves"] = [[net, source, True] for net in nets]  # #428
             return
         self.process.attrs["net_aliases"] = [[net, source] for net in nets]
         if self._cond_generate:
