@@ -90,6 +90,13 @@ the major version, and schema changes ship with a migration.
   in the compiles without it, and the crossings of each are listed (`only_with`). No schema or IR
   version change.
 
+- **A crossing no longer has the register of another instance as its driver (#723). A few rows
+  change or go.** Instances of a module on one clock share the nets at its ports, so a register could
+  be listed as the launching one of a net that it reaches in no instance, or two registers of
+  one clock domain could make a crossing. The modules on the way are now analysed per instance, as they
+  are for two clocks, and the rows of each instance have its own drivers. Uses of a module that are all
+  right about their driver stay one entry. No schema or IR version change.
+
 - **`` `ifdef `` branches of a port list may end without a comma, whatever they end with (#735).
   Crossings that were hidden come back.** Where a branch ended in `.name`, `.*` or a plain
   expression and another one followed, or one branch connected by name and the other by position,
