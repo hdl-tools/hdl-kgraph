@@ -59,3 +59,22 @@ module one_flop (input logic ca, cb, en, input logic [3:0] d, output logic [3:0]
     always_ff @(posedge cb) if (en) o[g] <= w[g]; else o[g] <= o[g];
   end
 endmodule
+
+// Another bit in each iteration, whatever the order (#773).
+module mirrored #(parameter N = 4) (input logic ca, cb, input logic [N-1:0] d,
+                                    output logic [N-1:0] o);
+  logic [N-1:0] w, m;
+  always_ff @(posedge ca) w <= d;
+  for (genvar g = 0; g < N; g++) begin : l
+    always_ff @(posedge cb) begin m[g] <= w[N-1-g]; o[g] <= m[g]; end
+  end
+endmodule
+
+// Two iterations take the same bit.
+module halved (input logic ca, cb, input logic [3:0] d, output logic [3:0] o);
+  logic [3:0] w, m;
+  always_ff @(posedge ca) w <= d;
+  for (genvar g = 0; g < 4; g++) begin : l
+    always_ff @(posedge cb) begin m[g] <= w[g/2]; o[g] <= m[g]; end
+  end
+endmodule

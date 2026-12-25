@@ -1618,8 +1618,14 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   the genvar is one constant per iteration, so the two flops are stages, as in `m <= q; o <= m;`.
   Each iteration has to read a part of its own: `[g]`, the select that is written
   (`m[g*8+:8] <= q[g*8+:8]`), or a net that the loop declares. What several iterations may read
-  (`o[g] <= m;`, `m[0]`, `m[g/2]`), and any other index of the genvar (`m[3-g]`), stays
-  `logic_in_chain`, as does a run-time index.
+  (`o[g] <= m;`, `m[0]`, `m[g/2]`) stays `logic_in_chain`, as does a run-time index.
+  Any other index of the genvar (`q[3-g]`, `q[N-1-g]`, `q[g+1]`, `q[2*g+:2]`), also in an `assign`
+  or `always_comb` in front of the flops, is taken for a constant if its value is known in each
+  iteration, no two iterations use the same bit of a net in the process, and none is out of the
+  range (#773). So `m[g] <= q[g]; o[g] <= m[3-g];`, where an iteration reads the flop of another
+  one, stays `logic_in_chain`. The same goes for an index with a function, a parameter of the
+  module that differs between its instances, or a parameter that the loop or the process
+  declares, and for a loop with another step than one or more than 64 iterations.
 
   <a id="cdc-bit-synchronizers"></a>**A bus through one synchronizer per bit (#570).** In
   `for (genvar g = 0; g < 4; g++) sync1 u(.clk(cb), .d(q[g]), .q(r[g]));` the port of `sync1`

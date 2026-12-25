@@ -2123,3 +2123,11 @@ Such a variable is gone from the attrs of the process that name what it reads (`
 `cond_reads`, `elements`), and `i++` in the head of a loop over it makes a DRIVES edge, as `i = i + 1`
 does. No table, column, metadata key or IR encoding changes. `update` rebuilds a database another
 version of the tool wrote (#526).
+
+### Indexes of a generate loop need no bump (#773)
+
+#773 gives a PROCESS the attr `loop_parts`, only where the variable of a generate loop is in an
+index of its `assigns` and not in a form that #749 knows: `nets`, the selects of each net that the
+assignments read or write, and the `loops` around them (as in the attr of that name). No table,
+column, metadata key or IR encoding changes. `update` rebuilds a database another version of the
+tool wrote (#526), and until then the old facts read as logic, the strict side.
