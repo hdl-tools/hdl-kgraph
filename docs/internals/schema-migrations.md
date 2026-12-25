@@ -1978,6 +1978,13 @@ an unnamed `begin` / `end` that holds only an `if` or `case`, or in an `if` or `
 again ([#526](#the-tool-that-wrote-the-database-needs-no-bump-526)). `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put.
 
+### The bits of a copied vector need no bump (#664)
+
+#664 reads the attrs `net_aliases`, `part_copies`, `moves` and `assigns` that a PROCESS node
+has already, and the `typedef struct` of a port. Fewer rows in the `clock_domains` payload,
+and other `waived_launchers`; no attr, table, column, metadata key, payload key or IR
+encoding changes.
+
 ### A false path on some bits of a vector needs no bump (#692)
 
 #692 reads which bits a `set_false_path` names from the pattern on its CONSTRAINS edge, and

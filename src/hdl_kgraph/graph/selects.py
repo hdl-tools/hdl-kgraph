@@ -346,6 +346,23 @@ def is_part_copy(lhs: str, rhs: str) -> bool:
     return left[0] in ("net", "cat") and bool(nets_in(left)) and bool(nets_in(right))
 
 
+def moved_parts(expr: NetExpr) -> list[NetExpr] | None:
+    """The nets and constants of *expr*, the leftmost first, when it only puts them side
+    by side or inverts them (``{b, ~a[1:0]}``), so that no bit is made of two; ``None``
+    for anything else, a replication included."""
+    if expr[0] in ("net", "constant"):
+        return [expr]
+    if expr[0] == "cat" or (expr[0] == "gate" and len(expr[1]) == 1):
+        out: list[NetExpr] = []
+        for part in expr[1]:
+            found = moved_parts(part)
+            if found is None:
+                return None
+            out += found
+        return out
+    return None
+
+
 def width_of(expr: NetExpr, net_width: Callable[[str, str], int | None], count: Any) -> int | None:
     """The number of bits of *expr*, ``None`` when not known. *net_width* gives that
     of a net or part, *count* the value of a text."""
