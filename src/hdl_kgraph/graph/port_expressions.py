@@ -131,15 +131,15 @@ def port_expressions(
                     outward,
                     tuple(sorted((n, nets[n][1]) for n in data)),
                     tuple(sorted((n, nets[n][1]) for n in index - data)),
-                    None if facts is None else _process_facts(facts, ports[formal], outward),
+                    None if facts is None else _process_facts(facts, ports[formal], outward, expr),
                     tuple(frozenset(held) for held in by_name.values() if len(held) > 1),
                 )
             )
     return out
 
 
-def _process_facts(facts: dict[str, Any], port: str, outward: bool) -> ProcFacts:
-    """What the assign that stands for the connection would record."""
+def _process_facts(facts: dict[str, Any], port: str, outward: bool, expr: str) -> ProcFacts:
+    """What the assign of *expr* that stands for the connection would record."""
     op, data, index = facts["op"], facts["data"], facts["index"]
     parts = facts.get("parts")
     assigns = [[name, op, [port], index] for name in data] if outward else [[port, op, data, index]]
@@ -147,6 +147,7 @@ def _process_facts(facts: dict[str, Any], port: str, outward: bool) -> ProcFacts
         "systemverilog",
         {
             "assigns": assigns,
+            "copies": [[expr, port] if outward else [port, expr]],
             "elements": {} if outward else facts.get("elements"),
             "select_drops": () if outward else facts.get("select_drops"),
             "parts": {"w": parts["r"]} if outward and parts else parts,

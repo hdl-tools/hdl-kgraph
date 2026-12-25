@@ -330,15 +330,19 @@ class BitReach(Shapes):
         rest = text.removeprefix(row.name)
         return rest if text != rest and rest[:1] in ("", "[", ".") else None
 
+    def _attrs_of(self, inst: str) -> dict[str, Any]:
+        """The attrs of the instance *inst*."""
+        if inst not in self._insts:
+            self._insts[inst] = self._read.attrs([inst]).get(inst, {})
+        return self._insts[inst]
+
     def _connected(self, row: PortRow, key: str) -> set[Steps]:
         """The parts of its net that the instance of *row* connects, those of the
         element *key* where it is split (``clocks.element_step``)."""
         select = self._select(row)
         if select is None:
             return {()}
-        if row.inst not in self._insts:
-            self._insts[row.inst] = self._read.attrs([row.inst]).get(row.inst, {})
-        attrs = self._insts[row.inst]
+        attrs = self._attrs_of(row.inst)
         array = bool(attrs.get("array"))
         if not select and not array and (sizes := self._sizes(row.net)) and len(sizes) == 1:
             return {(("", min(sizes[0]), max(sizes[0])),)}
@@ -580,9 +584,10 @@ class BitReach(Shapes):
     def _moves(self, proc: str) -> list[tuple[NetExpr, NetExpr]]:
         """What *proc* copies, inverted or not: ``(target, source)``, without a target
         that it also makes in another way."""
-        proc = clocks.base_id(proc)
+        expressions = self._index.expressions
+        proc = proc if proc in expressions else clocks.base_id(proc)
         if proc not in self._moved:
-            facts = self._facts.proc(proc)
+            facts = expressions[proc] if proc in expressions else self._facts.proc(proc)
             out: list[tuple[NetExpr, NetExpr]] = []
             # The names each target is made of; ``!v`` is one bit made of all of ``v``.
             made: dict[str, set[str]] = defaultdict(set)
@@ -627,11 +632,17 @@ class BitReach(Shapes):
         if asked is None or not onto or not made.issuperset(here):
             return None
         low, high = asked
+        envs = self._envs(proc, min(onto))
+        if proc in self._index.expressions:  # of an instance, maybe in a loop
+            attrs = self._attrs_of(clocks.base_id(proc))
+            outward = proc.split(clocks.EXPR_SEP)[2] == "o"
+            net = min(onto) if outward else min(set().union(*reads.values()))
+            envs = [None] if attrs.get("array") else self._elements(attrs, net) or [None]
         out: set[Demand] = set()
         for to, of in self._moves(proc):
             if of[0] == "constant" or here.isdisjoint(name for name, _select in nets_in(to)):
                 continue
-            for env in self._envs(proc, min(onto)):
+            for env in envs:
                 left, right = self._laid_out(to, drives, env), self._laid_out(of, reads, env)
                 if left is None or right is None:
                     return None

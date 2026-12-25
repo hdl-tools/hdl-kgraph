@@ -423,3 +423,63 @@ module b_copies_in_a_block (input logic ca, cb, d, e, input logic [1:0] i, outpu
   always_ff @(posedge ca) q <= y[2];
   always_ff @(posedge cb) p <= y[3];
 endmodule
+
+module b_split #(parameter W = 2) (input logic ca, cb, input logic [W-1:0] x, output logic q, p);
+  always_ff @(posedge ca) q <= x[0];
+  always_ff @(posedge cb) p <= x[W-1];
+endmodule
+
+module b_made (input logic ca, cb, d, e, output logic [0:1] x);
+  always_ff @(posedge ca) x[1] <= d;
+  always_ff @(posedge cb) x[0] <= e;
+endmodule
+
+module b_wire (input logic [1:0] x, output logic [1:0] y);
+  assign y = x;
+endmodule
+
+module b_concat_port (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic a_q, b_q;
+  always_ff @(posedge ca) a_q <= d;
+  always_ff @(posedge cb) b_q <= e;
+  b_split u (.x({b_q, a_q}), .*);
+endmodule
+
+module b_concat_port_by_position (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic a_q, b_q;
+  always_ff @(posedge ca) a_q <= d;
+  always_ff @(posedge cb) b_q <= e;
+  b_split #(3) u (ca, cb, ~{b_q, 1'b0, a_q}, q, p);
+endmodule
+
+module b_concat_output (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic a_q, b_q;
+  always_ff @(posedge ca) a_q <= d;
+  always_ff @(posedge cb) b_q <= e;
+  logic y, z;
+  b_made u (.x({y, z}), .*);
+  always_ff @(posedge ca) q <= z;
+  always_ff @(posedge cb) p <= y;
+endmodule
+
+module b_concat_through (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic a_q, b_q;
+  always_ff @(posedge ca) a_q <= d;
+  always_ff @(posedge cb) b_q <= e;
+  logic y, z;
+  b_wire u (.x({b_q, a_q}), .y({y, z}));
+  always_ff @(posedge ca) q <= z;
+  always_ff @(posedge cb) p <= y;
+endmodule
+
+module b_concat_port_in_a_loop (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic [1:0] a, b, r, s;
+  for (genvar g = 0; g < 2; g++) begin : l
+    always_ff @(posedge ca) a[g] <= d;
+    always_ff @(posedge cb) b[g] <= e;
+    b_split u (.x({b[g], a[g]}), .q(r[g]), .p(s[g]), .*);
+  end
+  assign w = {r, s};
+  assign q = 1'b0;
+  assign p = 1'b0;
+endmodule

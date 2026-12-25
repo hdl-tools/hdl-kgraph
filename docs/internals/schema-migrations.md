@@ -1983,7 +1983,7 @@ again ([#526](#the-tool-that-wrote-the-database-needs-no-bump-526)). `SCHEMA_VER
 #664 reads the attrs `net_aliases`, `part_copies`, `moves` and `assigns` that a PROCESS node
 has already, and the `typedef struct` of a port. The PROCESS of an `always_comb` or `always @*`
 that copies parts of nets has the new attr `copies`, `[[lhs, rhs], ...]`: `always_comb v = {b,
-a};`. Fewer rows in the `clock_domains` payload, and other `waived_launchers`; no table, column,
+a};`. The `expr_text` of a connection says what a concatenation on a port copies. Fewer rows in the `clock_domains` payload, and other `waived_launchers`; no table, column,
 metadata key, payload key or IR encoding changes. The first `update` since the tool changed
 parses the files again ([#526](#the-tool-that-wrote-the-database-needs-no-bump-526)).
 

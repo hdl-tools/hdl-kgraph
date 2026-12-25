@@ -19,15 +19,15 @@ the major version, and schema changes ship with a migration.
   - `if (w[1]) q <= data;` with the synchronizer on `v[0]`: the enable was a `handshake`,
     although `w[1]` has nothing to do with the request.
   An enable behind an assignment that is not followed bit by bit is a `handshake` only if every
-  register behind it is synchronized: a whole `struct`, a concatenation on a port. That can be a false alarm.
+  register behind it is synchronized: a whole `struct`, a cast. That can be a false alarm.
 - **A crossing follows a copied vector bit by bit (#664). Fewer false alarms.** Behind `assign
   v = {b, a};`, `assign w = v;`, `assign {y, x} = v;`, `assign v[1:0] = ~x[1:0];`, or the
-  same in a generate loop or an `always_comb`, each bit took the clocks of the whole source. Now `v[0]` is `a` only, in
-  the crossings, the resets and the waivers of an SDC file (`waived_launchers`). It needs a
-  plain copy, `~` or a concatenation, with the same, known width on both sides; all else
+  same in a generate loop, in an `always_comb` or on a port (`.d({b, a})`), each bit took the
+  clocks of the whole source. Now `v[0]` is `a` only, in the crossings, the resets and the
+  waivers of an SDC file (`waived_launchers`). It needs a plain copy, `~` or a concatenation, with the same, known width on both sides; all else
   keeps every source. The members of a `typedef struct` behind a port are told apart as well.
   `byte`, `shortint` and `longint` have their own widths; they counted as 32 bits. Not
-  yet: concatenations on a port, and VHDL. See
+  yet: VHDL. See
   [analyses](docs/usage/analyses.md#vector-bits). No schema or IR version change.
 
 - **A type parameter has its position among the parameters (#586). Fewer false alarms.** With

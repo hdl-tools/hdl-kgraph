@@ -551,3 +551,82 @@ module w_compound (input logic ca, cb, d, e, input logic [1:0] i, output logic q
   end
   always_ff @(posedge cb) p <= x[0];
 endmodule
+
+module w_split (input logic ck, input logic [1:0] x, output logic q);
+  always_ff @(posedge ck) q <= x[1];
+endmodule
+
+module w_made (input logic ca, cb, d, e, output logic [1:0] x);
+  always_ff @(posedge ca) x[1] <= d;
+  always_ff @(posedge cb) x[0] <= e;
+endmodule
+
+module w_one (input logic ck, x, output logic q);
+  always_ff @(posedge ck) q <= x;
+endmodule
+
+module w_concat_port (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic a_q, b_q;
+  always_ff @(posedge ca) a_q <= d;
+  always_ff @(posedge cb) b_q <= e;
+  w_split u (.ck(cb), .x({a_q, b_q}), .q(q));
+endmodule
+
+module w_concat_port_twice (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic a_q, b_q;
+  always_ff @(posedge ca) a_q <= d;
+  always_ff @(posedge cb) b_q <= e;
+  w_split u0 (.ck(cb), .x({b_q, a_q}), .q(q));
+  w_split u1 (.ck(cb), .x({a_q, b_q}), .q(p));
+endmodule
+
+module w_concat_output (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic y, z;
+  w_made u (.x({y, z}), .*);
+  always_ff @(posedge cb) p <= y;
+endmodule
+
+module w_concat_narrow_output (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic y;
+  w_made u (.x({y}), .*);
+  always_ff @(posedge cb) p <= y;
+endmodule
+
+module w_concat_wide_port (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic a_q, b_q;
+  always_ff @(posedge ca) a_q <= d;
+  always_ff @(posedge cb) b_q <= e;
+  w_split u (.ck(cb), .x({b_q, a_q, b_q}), .q(q));
+endmodule
+
+module w_concat_port_operator (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic a_q, b_q;
+  always_ff @(posedge ca) a_q <= d;
+  always_ff @(posedge cb) b_q <= e;
+  w_split u (.ck(cb), .x({b_q, a_q} + 2'b1), .q(q));
+endmodule
+
+module w_concat_port_replicated (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic a_q, b_q;
+  always_ff @(posedge ca) a_q <= d;
+  always_ff @(posedge cb) b_q <= e;
+  w_split u (.ck(cb), .x({2{a_q}}), .q(q));
+endmodule
+
+module w_concat_port_array (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic a_q, b_q;
+  always_ff @(posedge ca) a_q <= d;
+  always_ff @(posedge cb) b_q <= e;
+  w_one u [1:0] (.ck(cb), .x({b_q, a_q}), .q({p, q}));
+endmodule
+
+module w_concat_port_loop (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic [1:0] v;
+  always_ff @(posedge ca) v[1] <= d;
+  always_ff @(posedge cb) v[0] <= e;
+  localparam g = 0;
+  logic [1:0] r;
+  for (genvar g = 0; g < 2; g++) begin : l
+    w_split u (.ck(cb), .x({v[g], v[0]}), .q(r[g]));
+  end
+endmodule
