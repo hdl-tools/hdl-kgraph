@@ -1469,8 +1469,6 @@ _FIXTURE_SETS = [
     ["increment_writes/writes.sv", "increment_writes/loops.sv"],
     # #537: a header of a skipped branch that another file includes for real.
     ["include_in_branch/x.svh", "include_in_branch/a.sv", "include_in_branch/b.sv"],
-
-
     # #539: a named parameter override per branch decides what an array element reads.
     ["override_branches/top.sv"],
     # #661: clock pins on bits of vectors, through ports, loops, gates and branches.

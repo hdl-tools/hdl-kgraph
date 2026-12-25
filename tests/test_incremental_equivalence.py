@@ -15776,8 +15776,6 @@ def test_incremental_matches_full_interface_port_direction(
     assert updated == _tables(tmp_path)
 
 
-
-
 # -- #587: constants of packages as indices -----------------------------------
 
 _SHARED_K = "  parameter int K = 2;\n"
@@ -15902,8 +15900,6 @@ def test_random_edits_of_shared_constants(tmp_path: Path, seed: int) -> None:
         updated = _tables(tmp_path)
         run_build(tmp_path)
         assert updated == _tables(tmp_path), (step, name)
-
-
 
 
 def test_incremental_matches_full_comments(tmp_path: Path, fixtures_dir: Path) -> None:
