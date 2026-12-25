@@ -38,6 +38,13 @@ the major version, and schema changes ship with a migration.
   and `q[K]` in another are one bit if `K` is 1. An `update` after a package lost
   a constant, or got one that another file uses, links the whole design. No schema or IR version change.
 
+- **A comment in a SystemVerilog expression or behind an attribute no longer counts as code (#588).
+  Fewer false alarms.** `q <= b ^ /* gray */ (b >> 1);` was no gray code, `{s[2:0], /* in */ a}` no
+  shift, `q[1 /* ready */]` not one bit, and `(* ASYNC_REG = "TRUE" *) // first stage` in front of
+  the next line no attribute. The parser now reads the code as if the comments were not there, so
+  parameter defaults and expressions in the graph have none either. No schema or IR version change;
+  a database that another version wrote is rebuilt by the next `update`.
+
 - **A bus through one synchronizer module per bit is no longer `n_flop` (#570). More crossings read
   unsynchronized.** A generate loop, an instance array or instances by hand that give each bit
   of a register a synchronizer of one bit were judged by the width of its port. The bits that get

@@ -179,6 +179,7 @@ from hdl_kgraph.parser.primitives import UNKNOWN, behaviour_of, merged_behaviour
 from hdl_kgraph.parser.sv_normalize import (
     BRANCH_COMMA,
     ORDERED_NAME,
+    blank_comments,
     blank_open_attributes,
     normalize_sv_source,
     original_column,
@@ -296,8 +297,6 @@ _PORT_NAME_LISTS = (
 )
 #: Identifier-shaped words of an expression's text (genvar lookup, #224).
 _WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
-
-_COMMENT_TYPES = frozenset({"one_line_comment", "block_comment"})
 
 #: The dimensions behind a declared name (``logic q [4];``, ``typedef logic b_t [4];``).
 _UNPACKED_DIMS = (
@@ -506,7 +505,7 @@ def _chain_block(block: TSNode) -> bool:
     is one, unnamed or not (#690)."""
     if block.type != "generate_block":
         return False
-    items = [c for c in block.children if c.type != "comment"]
+    items = block.children
     return (
         block.parent is not None
         and block.parent.type in ("if_generate_construct", "case_generate_item")
@@ -1774,7 +1773,7 @@ class _Walker(_WalkerBase[_Scope]):
         if port_type is None:
             return "", ""
         net_type = self._child(port_type, "net_type")
-        skip = ("net_type", "var", "one_line_comment", "block_comment")
+        skip = ("net_type", "var")
         text = " ".join(self._text(c) for c in port_type.children if c.type not in skip)
         return text, self._text(net_type) if net_type is not None else ""
 
@@ -3428,7 +3427,7 @@ class _Walker(_WalkerBase[_Scope]):
         if node.type != "method_call" or scope is None:
             return ""
         if scope.type == "class_type":
-            words = [c for c in scope.children if c.type != "comment"]
+            words = scope.children
             if self._child(node, ".") is None or [c.type for c in words[1:2]] != ["::"]:
                 return ""
             names = [self._text(c) for c in words if c.type in _IDENTIFIER_TYPES]
@@ -4114,8 +4113,6 @@ class _Walker(_WalkerBase[_Scope]):
         broken = False  # what fills the place is a syntax error
         last: TSNode | None = None
         for item in children:
-            if item.type in _COMMENT_TYPES:
-                continue
             if item.type == "," and self._stands_between_branches(item):
                 filled = broken = False  # no compile reads it
                 continue
@@ -5276,10 +5273,10 @@ class _Walker(_WalkerBase[_Scope]):
             for inner in nested:
                 out |= self._whole_targets(inner)
             return out
-        kids = [c for c in lvalue.children if c.type != "comment"]
+        kids = lvalue.children
         if len(kids) != 1 or kids[0].type != "hierarchical_identifier":
             return set()
-        names = [c for c in kids[0].children if c.type != "comment"]
+        names = kids[0].children
         if len(names) != 1 or names[0].type not in _IDENTIFIER_TYPES:
             return set()
         return {self._text(names[0])}
@@ -5415,13 +5412,13 @@ class _Walker(_WalkerBase[_Scope]):
     def _gray_source(self, expr: TSNode) -> str | None:
         """``b`` when *expr* is ``b ^ (b >> 1)`` (either operand order), else None."""
         expr = self._strip_parens(expr)
-        kids = [c for c in expr.children if c.type != "comment"]
+        kids = expr.children
         if len(kids) != 3 or kids[1].type != "^":
             return None
         for plain, shifted in ((kids[0], kids[2]), (kids[2], kids[0])):
             name = self._bare_name(plain)
             inner = self._strip_parens(shifted)
-            parts = [c for c in inner.children if c.type != "comment"]
+            parts = inner.children
             if (
                 name
                 and len(parts) == 3
@@ -5653,15 +5650,14 @@ class _Walker(_WalkerBase[_Scope]):
         """
         out: dict[str, str] = {}
         prev = decl.prev_sibling
-        while prev is not None and prev.type in ("attribute_instance", "comment"):
-            if prev.type == "attribute_instance":
-                for spec in self._children(prev, "attr_spec"):
-                    ident = self._child(spec, *_IDENTIFIER_TYPES)
-                    if ident is None:
-                        continue
-                    value = self._child(spec, "constant_expression")
-                    text = self._text(value).strip().strip('"') if value is not None else ""
-                    out.setdefault(self._text(ident), text)
+        while prev is not None and prev.type == "attribute_instance":
+            for spec in self._children(prev, "attr_spec"):
+                ident = self._child(spec, *_IDENTIFIER_TYPES)
+                if ident is None:
+                    continue
+                value = self._child(spec, "constant_expression")
+                text = self._text(value).strip().strip('"') if value is not None else ""
+                out.setdefault(self._text(ident), text)
             prev = prev.prev_sibling
         return dict(sorted(out.items())) or None
 
@@ -5958,7 +5954,7 @@ class _Walker(_WalkerBase[_Scope]):
         value 1 here as soon as one of its bits is 1 (#693), but not in ``~s`` or
         ``s == 1'b1``. All bits 0 is the value 0 in each of them."""
         if node.type == "cond_predicate":
-            inner = [c for c in node.children if c.type != "comment"]
+            inner = node.children
             return self._select_test(inner[0], tilde) if len(inner) == 1 else None
         node = self._strip_parens(node)
         name = self._bare_name(node)
@@ -5966,7 +5962,7 @@ class _Walker(_WalkerBase[_Scope]):
             return name, "1", True
         if node.type != "expression":
             return None
-        kids = [c for c in node.children if c.type != "comment"]
+        kids = node.children
         if len(kids) == 2 and kids[0].type == "unary_operator":
             op = self._text(kids[0]).strip()
             if op == "!" or (op == "~" and tilde):
@@ -5995,7 +5991,7 @@ class _Walker(_WalkerBase[_Scope]):
             node = stack.pop()
             stack.extend(node.children)
             if node.type == "conditional_expression":
-                kids = [c for c in node.children if c.type != "comment"]
+                kids = node.children
                 if len(kids) == 5 and kids[1].type == "?" and kids[3].type == ":":
                     test = self._select_test(kids[0])
                     if test is not None:
@@ -6006,7 +6002,7 @@ class _Walker(_WalkerBase[_Scope]):
             elif node.type == "case_statement":
                 self._pick_case(node, out)
             elif node.type == "expression":
-                kids = [c for c in node.children if c.type != "comment"]
+                kids = node.children
                 if len(kids) != 3:
                     continue
                 op = self._text(kids[1]).strip()
@@ -6014,7 +6010,7 @@ class _Walker(_WalkerBase[_Scope]):
                     continue
                 parent = node.parent
                 if parent is not None and parent.type == "expression":
-                    pk = [c for c in parent.children if c.type != "comment"]
+                    pk = parent.children
                     if len(pk) == 3 and self._text(pk[1]).strip() == op:
                         continue  # folded with the chain it belongs to
                 self._pick_operands(self._chain(node, op), op in _OR_OPS, op != "&", out)
@@ -6036,7 +6032,7 @@ class _Walker(_WalkerBase[_Scope]):
 
     def _chain(self, node: TSNode, op: str) -> list[TSNode]:
         """The operands of the maximal *op* chain rooted at *node*."""
-        kids = [c for c in node.children if c.type != "comment"]
+        kids = node.children
         if node.type == "expression" and len(kids) == 3 and self._text(kids[1]).strip() == op:
             return [*self._chain(kids[0], op), *self._chain(kids[2], op)]
         return [node]
@@ -6088,7 +6084,7 @@ class _Walker(_WalkerBase[_Scope]):
         selector = self._child(node, "case_expression")
         if keyword is None or selector is None or self._text(keyword).strip() != "case":
             return
-        inner = [c for c in selector.children if c.type != "comment"]
+        inner = selector.children
         sel = self._bare_name(inner[0]) if len(inner) == 1 else ""
         if not sel:
             return
@@ -6116,7 +6112,7 @@ class _Walker(_WalkerBase[_Scope]):
         out.setdefault((sel, SOME_BIT), []).extend(b for vals, b in items if vals == {"0"})
 
     def _bare_lvalue(self, lvalue: TSNode) -> str:
-        kids = [c for c in lvalue.children if c.type != "comment"]
+        kids = lvalue.children
         if len(kids) == 1 and kids[0].type in _IDENTIFIER_TYPES:
             return self._text(kids[0])
         return ""
@@ -6129,7 +6125,7 @@ class _Walker(_WalkerBase[_Scope]):
         """
         if lvalue is None or expr is None:
             return None
-        kids = [c for c in lvalue.children if c.type not in ("comment", *_SCOPE_TYPES)]
+        kids = [c for c in lvalue.children if c.type not in _SCOPE_TYPES]
         if len(kids) != 1 or kids[0].type not in _IDENTIFIER_TYPES:
             return None
         return self._alias_pair(self._root_name(kids[0]), expr)
@@ -6146,7 +6142,7 @@ class _Walker(_WalkerBase[_Scope]):
         """
         if lvalue is None or expr is None:
             return None
-        kids = [c for c in lvalue.children if c.type not in ("comment", *_SCOPE_TYPES)]
+        kids = [c for c in lvalue.children if c.type not in _SCOPE_TYPES]
         if len(kids) != 1 or kids[0].type not in _IDENTIFIER_TYPES:
             return None
         return self._gate_fact(self._root_name(kids[0]), expr)
@@ -6166,7 +6162,7 @@ class _Walker(_WalkerBase[_Scope]):
         if name:
             out.append(name)
             return True
-        kids = [c for c in node.children if c.type != "comment"]
+        kids = node.children
         if node.type != "expression":
             return False
         if len(kids) == 2 and kids[0].type == "unary_operator":
@@ -6190,7 +6186,7 @@ class _Walker(_WalkerBase[_Scope]):
             expr = self._strip_parens(expr)
             if rhs := self._bare_name(expr):
                 return [lhs, rhs, inverted] if lhs and rhs != lhs else None
-            kids = [c for c in expr.children if c.type != "comment"]
+            kids = expr.children
             if expr.type != "expression" or len(kids) != 2 or kids[0].type != "unary_operator":
                 return None
             if self._text(kids[0]).strip() not in ("~", "!"):
@@ -7049,7 +7045,8 @@ class SystemVerilogParser:
         ir.nodes.append(file_node)
         # Work around tree-sitter grammar gaps (e.g. function-call size casts)
         # before parsing; line-count-preserving, so *line_map* stays valid.
-        text = blank_open_attributes(text)
+        # Comments may stand between any two tokens, where the walker expects none (#588).
+        text = blank_open_attributes(blank_comments(text))
         source = normalize_sv_source(text).encode()
         try:
             source, tree = _fill_leading_blanks(self._parser, source)

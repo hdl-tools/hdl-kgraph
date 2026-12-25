@@ -15902,3 +15902,33 @@ def test_random_edits_of_shared_constants(tmp_path: Path, seed: int) -> None:
         updated = _tables(tmp_path)
         run_build(tmp_path)
         assert updated == _tables(tmp_path), (step, name)
+
+
+
+
+def test_incremental_matches_full_comments(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#588: a comment that comes or goes in an expression changes nothing."""
+
+    def crossings() -> list[tuple[str, str]]:
+        payload = json.loads(_clock_summary(tmp_path) or "{}")
+        return sorted(
+            (e["signal_name"], (e["synchronizer"] or {"kind": e["why"]})["kind"])
+            for e in payload["cdc_suspects"]
+        )
+
+    shutil.copy(fixtures_dir / "cdc_comments" / "top.sv", tmp_path)
+    run_build(tmp_path)
+    before = crossings()
+    assert {kind for _name, kind in before} == {"gray", "n_flop"}
+    for old, new in (
+        ("b ^ /* gray */ (b", "b ^ (b"),
+        ("b ^  // gray\n", "b ^\n"),
+        ("*)  // first stage\n", "*) // no reset // here\n"),
+        ("b ^ (b", "b /* and */ ^ (b"),
+    ):
+        _replace(tmp_path, "top.sv", old, new)
+        _update(tmp_path)
+        updated = _tables(tmp_path)
+        assert crossings() == before
+        run_build(tmp_path)
+        assert updated == _tables(tmp_path), new

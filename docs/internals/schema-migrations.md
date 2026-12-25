@@ -1518,6 +1518,13 @@ range `K[3]`). PROCESS `elements` can hold `pk::K`. No table, column or IR encod
 as a whole when a changed file takes a constant out of a package, or adds one that a name in
 another file may mean; a new value needs no link.
 
+### SystemVerilog comments are gone before the parse, no bump (#588)
+
+Texts of the code that the graph keeps (a parameter's `default`, a connection's `expr_text`) no
+longer hold the comments within them, and the facts of a process are those of the same code without
+comments. No attr, table, column or IR encoding changes; `update` rebuilds a database another
+version of the tool wrote (#526).
+
 ### A bus through one synchronizer per bit needs no bump (#570)
 
 #570 changes the verdict on crossings, `n_flop` to `multi_bit_n_flop` or `gray`, from facts that

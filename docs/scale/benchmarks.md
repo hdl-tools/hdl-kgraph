@@ -4179,6 +4179,11 @@ Per task, median of 4 repetitions:
   bit and the others joined with it. On the SoC with its own SDC the clock summary is the same, with and without
   `SYNTHESIS`.
 
+  **Comments between the tokens (#588).** Base: the change for a bus through one synchronizer per bit
+  and the others joined with it. On the SoC with its own SDC the clock summary is the same, with and
+  without `SYNTHESIS`. 6 of its processes have better facts (an assignment in a `case` behind a
+  comment is a copy, not logic), and 28 parameter defaults have lost the comments in them.
+
   **A bus through one synchronizer per bit (#570).** Base: the changes for interface ports (#572) and for
   register globs (#705). Five crossings go from `n_flop` to `multi_bit_n_flop`: `uart_rx_i`, `spi_miso_i`,
   `i2c_scl_i`, `i2c_sda_i` and `tdi_i`, all from the shift register of an FPGA timing harness, which stands in
