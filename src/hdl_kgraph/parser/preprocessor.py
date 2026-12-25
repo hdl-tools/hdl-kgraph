@@ -651,6 +651,8 @@ class Preprocessor:
         self._states: dict[str, MacroState | None] = {}
         self._varied = False
         self._varied_before: set[str] = set()
+        #: Whether such code undefined all but the command line's.
+        self._all_certain = False
         pp.prior_varied = frozenset(self.macros.varied)
         # ... and whether that code undefined all but the command line's (#538).
         self._all_settled = False
@@ -1043,20 +1045,28 @@ class Preprocessor:
         that no earlier unit's state of it shows here (#446)."""
         return name in self._settled or (self._all_settled and name not in self.macros.options)
 
+    def _is_certain(self) -> bool:
+        """Whether every compile reads the line that is read now (#664)."""
+        return not any(f.ambiguous or (f.resolved and self.varied) for f in self._cond)
+
+    def _forget_varied(self, names: set[str]) -> None:
+        """Take *names* out of :attr:`MacroTable.varied` up to the end of this unit."""
+        self._varied_before |= names & self.macros.varied
+        self.macros.varied -= names
+
     def _note_change(self, name: str, macro: MacroDef | None) -> bool:
         """Record that this unit sets the macro *name* to *macro* now, what it
         was before (#408), and the skipped branch that does it (#440). True if
         there is one: a compile without defines then does not (#493)."""
         self._touched.setdefault(name, (self.macros.tested(name), self.macros.get(name)))
         self._pp.prior_macros.append((name, self.macros.last(name), self.macros.plain.get(name)))
-        if any(f.ambiguous or (f.resolved and self.varied) for f in self._cond):
-            self._states.setdefault(name, self.macros.state(name))
-        else:  # every compile reads this: nothing from before counts in this unit
+        if self._is_certain():  # nothing from before counts in this unit
             self._states[name] = None
             self.macros.set(name, macro)
-            if name in self.macros.varied:
-                self.macros.varied.discard(name)
-                self._varied_before.add(name)
+            self._forget_varied({name})
+        else:
+            gone = self._all_certain and name not in self.macros.options
+            self._states.setdefault(name, None if gone else self.macros.state(name))
         for frame in reversed(self._cond):
             if not frame.selected:
                 frame.changed = True
@@ -1090,6 +1100,9 @@ class Preprocessor:
                 self._pp.macro_tests.setdefault(name, state)
             self._note_change(name, macro)
             self.macros.set(name, macro, skipped=frame is not None)
+        if self._is_certain():
+            self._all_certain = True
+            self._forget_varied(self.macros.varied - set(self.macros.options))
         if frame is None:
             self._all_settled = True
         else:
