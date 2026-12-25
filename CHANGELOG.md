@@ -26,7 +26,8 @@ the major version, and schema changes ship with a migration.
   `func_mode` a free select, so the crossing that its mux does not pick stayed listed. The value
   now goes on through an `assign`, an `always_comb` that assigns the net once and under no
   condition, `buf` / `not` and buffer or inverter cells, in chains, but through no other logic and
-  no net of more than one bit. The crossings are counted in `static_suppressed_count` (and
+  no net of more than one bit, nor one on a pin of an instance without source, which may drive
+  it. The crossings are counted in `static_suppressed_count` (and
   `rdc_static_suppressed_count`), and `static_derived` names the nets. No schema or IR version change.
 
 - **A Design Compiler bit names a bit of an unpacked array or a named type, and of a net (#589).

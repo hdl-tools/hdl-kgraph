@@ -2076,6 +2076,11 @@ class JoiningFormals:
             todo.extend(fresh)
         return found
 
+    def formals(self, net: str) -> list[str]:
+        """The ports of instances that *net* is connected to."""
+        here = (self._actuals or {}).get(self._uf.find(net), {})
+        return sorted(formal for formal, nets in here.items() if net in nets)
+
     def _add(self, bindings: Iterable[Binding]) -> None:
         assert self._actuals is not None
         ctx = self._contexts
@@ -4090,6 +4095,16 @@ def graph_black_box_connections(g: nx.MultiDiGraph) -> list[BlackBoxConnection]:
                 (inst, str(src["name"]), str(dst["name"]), str(data["attrs"].get("expr_text", "")))
             )
     return rows
+
+
+def graph_sourceless_pins(g: nx.MultiDiGraph) -> list[tuple[str, str]]:
+    """The ``(instance id, connection text)`` of each pin, named or by position, of
+    the instances whose module is not in the sources."""
+    return [
+        (inst, str(data["attrs"].get("expr_text") or ""))
+        for inst, target, data in _edges(g, EdgeKind.CONNECTS)
+        if (g.nodes[target].get("attrs") or {}).get("unresolved")
+    ]
 
 
 class BlackBoxNets:
@@ -14020,6 +14035,7 @@ def cdc_report(
     from hdl_kgraph.graph.bit_reach import BitReach
     from hdl_kgraph.graph.shapes import Shapes
     from hdl_kgraph.graph.tie_bits import tie_bits
+    from hdl_kgraph.graph.tie_copies import OpenNets
 
     bindings = bit_bindings(taken.bindings(alias_bindings(g)), view.bits)
     linked = [
@@ -14040,6 +14056,7 @@ def cdc_report(
         name_of,
         lambda: graph_port_directions(g),
         tie_bits(first, named, case_values, shapes),
+        OpenNets(lambda: graph_sourceless_pins(g), lambda: GraphHierarchy(g)),
     )
     if ties.apart(scope.modules, view):
         view = clock_view(g, inactive, taken, scope.modules)

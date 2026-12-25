@@ -76,7 +76,7 @@ from hdl_kgraph.graph.port_expressions import (
 )
 from hdl_kgraph.graph.shapes import Shapes
 from hdl_kgraph.graph.tie_bits import tie_bits
-from hdl_kgraph.graph.tie_copies import shape_derived
+from hdl_kgraph.graph.tie_copies import OpenNets, shape_derived
 from hdl_kgraph.names import vhdl_name
 from hdl_kgraph.schema import CONFIDENCE_RESOLVED, Edge, EdgeKind, Language, NodeKind
 from hdl_kgraph.storage.sqlite_store import (
@@ -2317,6 +2317,19 @@ def _sql_nets_named(
     return nets_named
 
 
+def _sql_sourceless_pins(conn: sqlite3.Connection) -> list[tuple[str, str]]:
+    """:func:`hdl_kgraph.graph.clocks.graph_sourceless_pins` from SQLite."""
+    return [
+        (str(inst), str(text or ""))
+        for inst, text in conn.execute(
+            "SELECT e.src, json_extract(e.attrs, '$.expr_text') FROM edges e "
+            "JOIN nodes dn ON dn.id = e.dst WHERE e.kind = ? "
+            "AND COALESCE(json_extract(dn.attrs, '$.unresolved'), 0)",
+            (EdgeKind.CONNECTS.value,),
+        )
+    ]
+
+
 def _sql_black_box_nets(
     conn: sqlite3.Connection, inactive: clocks.SdcInactive = clocks.NO_INACTIVE
 ) -> clocks.BlackBoxNets:
@@ -2636,6 +2649,7 @@ def _cdc_suspects(
         names.name,
         lambda: views.directions,
         tie_bits(first, named, case_values, shapes),
+        OpenNets(lambda: _sql_sourceless_pins(conn), lambda: _SqlHierarchy(conn)),
     )
     if ties.apart(scope.modules, view):
         view = views.clock_view(inactive, taken, scope.modules)

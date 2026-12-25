@@ -27,6 +27,7 @@ from hdl_kgraph.graph import clocks
 if TYPE_CHECKING:
     from hdl_kgraph.graph.bit_reach import BitReach
     from hdl_kgraph.graph.tie_bits import TiedBits
+    from hdl_kgraph.graph.tie_copies import OpenNets
 
 #: How a constraint names a tied net: ``(constraint id, query, pattern, instance
 #: chain)``.
@@ -43,13 +44,15 @@ class TieScope:
     the port connections on the way (*bindings*, with those of a part of a net,
     of an expression and of nothing). *needs* are the modules without which the
     net of an instance path stands for other instances, too; *inputs* are the
-    input ports named by the constraints."""
+    input ports named by the constraints, *opens* the nets that an instance without
+    source may drive."""
 
     modules: tuple[str, ...] = ()
     mixed: frozenset[str] = frozenset()
     bindings: list[clocks.Binding] = field(default_factory=list)
     needs: dict[str, frozenset[str]] = field(default_factory=dict)
     inputs: frozenset[str] = frozenset()
+    opens: OpenNets | None = None
 
     def pin(self, net: str, namings: Iterable[Naming]) -> bool:
         """Whether *net* is an input port that the constraints name as a pin."""
@@ -69,6 +72,7 @@ class TiedNets:
     reads: dict[str, str]
     nets: frozenset[str] = frozenset()
     bits: dict[str, list[TiedBits]] = field(default_factory=dict)
+    opens: OpenNets | None = None
 
 
 class Ties(dict[str, str]):
@@ -130,7 +134,7 @@ class Ties(dict[str, str]):
                     if part is not None:
                         bits[root].append(part)
         behind = _behind(reads, bindings) if reads else reads
-        return TiedNets(roots, behind, frozenset(nets), dict(bits))
+        return TiedNets(roots, behind, frozenset(nets), dict(bits), scope.opens)
 
 
 def not_held(
@@ -215,6 +219,7 @@ def tie_scope(
     name_of: Callable[[str], str],
     directions: Callable[[], Mapping[str, str]],
     bits: Iterable[str] = (),
+    opens: OpenNets | None = None,
 ) -> TieScope:
     """The :class:`TieScope` of the *named* nets (net -> how the constraints name
     it). *bindings* are the ports connected to a net, *linked* those connected to
@@ -225,7 +230,8 @@ def tie_scope(
         return TieScope()
     ways = directions()
     scope = TieScope(
-        inputs=frozenset(n for n in named if ways.get(n, "").lower() in clocks.INPUT_DIRECTIONS)
+        inputs=frozenset(n for n in named if ways.get(n, "").lower() in clocks.INPUT_DIRECTIONS),
+        opens=opens,
     )
     chains = clocks._SdcChains(hierarchy, name_of)
     for net, namings in sorted(named.items()):

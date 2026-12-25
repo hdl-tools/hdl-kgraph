@@ -1844,7 +1844,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   (`static_derived_count` counts them). Not followed: any
   other logic, a net or source of more than one bit (or of a named type, whose
   width is not known), as one tied bit says nothing of a copy of the vector, a
-  net with another driver, a copy in an `if`/`case` generate block or in one
+  net with another driver, one that something without source may drive (a pin of an
+  instance whose module is not in the sources, an output port that its module does not
+  drive, an `inout` port), a copy in an `if`/`case` generate block or in one
   `` `ifdef `` branch, an inversion in the connection of a port or gate (`.sel(~e)`), and `[cdc] static` nets, which have no value. A
   net with a tie of its own keeps it. An input port that several instances
   connect to different nets does not hand such a value on, unless the module is
