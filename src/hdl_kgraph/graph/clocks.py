@@ -699,7 +699,10 @@ def expression_bindings(g: nx.MultiDiGraph) -> list[PortExpression]:
         for formal in _formal_ports(g, inst_id, port):
             rows.append((inst_id, formal, port, actual, name, data["confidence"], outward, expr))
     recorded = {
-        (inst_id, str(data["attrs"].get("expr_text", "")).strip()): facts
+        (inst_id, str(data["attrs"].get("expr_text", "")).strip()): {
+            **facts,
+            "cut": g.nodes[inst_id]["attrs"].get("cut"),
+        }
         for inst_id, _port, data in _edges(g, EdgeKind.CONNECTS)
         if (facts := data["attrs"].get("expr_facts"))
     }
