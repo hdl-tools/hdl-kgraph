@@ -8000,7 +8000,7 @@ class JointFalsePath:
     #: on its own net, and past logic as :func:`_pin_state` reads it (#429).
     pin_paths: tuple[tuple[str, str, PinPath], ...] = ()
     #: The objects that name some bits of a net only, with these (#692).
-    bits: Parts = MappingProxyType({})
+    bits: Parts = field(default_factory=dict)
     #: Those of them that stand alone and waive every crossing on their net,
     #: whatever the option (:attr:`FalsePaths.root_cover`).
     on_net: frozenset[str] = frozenset()
