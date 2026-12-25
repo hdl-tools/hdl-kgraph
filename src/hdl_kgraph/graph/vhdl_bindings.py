@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import product
 from typing import Any
 
@@ -69,6 +69,10 @@ class Binding:
     targets: tuple[Target, ...]
     #: ``[formal, names of the component's ports]`` of its port map, if any.
     port_map: list[list[Any]] | None = None
+    #: ``[formal, expression]`` of its generic map (#697), and of that of a
+    #: configuration which adds to the binding.
+    generic_map: list[list[Any]] | None = None
+    rebound: tuple[tuple[Any, Any], ...] = ()
 
     @property
     def is_specification(self) -> bool:
@@ -181,6 +185,30 @@ def _configured(found: list[Binding], inst: Node, depth: int) -> tuple[list[Bind
     return out, bool(left)
 
 
+def added(
+    found: list[tuple[Binding, Target] | None],
+    bindings: Iterable[Binding],
+    inst: Node,
+    default: Target,
+) -> list[tuple[Binding, Target] | None]:
+    """What *found* (:func:`governing`) binds *inst* to, with the maps of *bindings*: the
+    component configurations without an entity, ``for u : c generic map (n => 4); end for;``
+    (#697). *default*: what the default binding binds to. Where it is not known which of
+    them counts for *inst*, the value of each generic they map is unknown."""
+    depth = len(inst.attrs.get("generate") or ())
+    rows = _closest((b for b in bindings if covered(b, inst, depth) is not None), inst)
+    if not rows:
+        return found
+    sure = len(rows) == 1 and all(part == _EVERY for part in covered(rows[0], inst, depth) or ())
+    entries = tuple((f, e if sure else None) for b in rows for f, e in b.generic_map or ())
+    out: list[tuple[Binding, Target] | None] = []
+    for row in found:
+        binding, target = row or (Binding(rows[0].by, "all", None, (), None, (default,)), default)
+        ports = binding.port_map or (rows[0].port_map if sure else None)
+        out.append((replace(binding, port_map=ports, rebound=entries), target))
+    return out
+
+
 def governing(
     inst: Node, bindings: Iterable[Binding], has_default: bool
 ) -> list[tuple[Binding, Target] | None]:
@@ -211,7 +239,8 @@ def governing(
     out: dict[tuple[Any, ...], tuple[Binding, Target] | None] = {}
     for binding in (*chosen, *rest):
         for target in binding.targets:
-            out.setdefault((target, binding.by, str(binding.port_map)), (binding, target))
+            maps = str((binding.port_map, binding.generic_map))
+            out.setdefault((target, binding.by, maps), (binding, target))
     if not rest and (left_out or (left_out is None and has_default)):
         out[()] = None
     return list(out.values())
