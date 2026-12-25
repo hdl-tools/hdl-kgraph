@@ -30,7 +30,8 @@ Implementation notes:
   default binding (a like-named entity, then a case-insensitive
   cross-language match). Their subtrees are skipped so a component's ports
   never masquerade as the architecture's; the unit around one has their names
-  in order (``attrs["components"]``, #696), for connections by position.
+  in order (``attrs["components"]``, #696), for connections by position,
+  and its generics with their defaults (#697).
 * Component bindings (#686): each component configuration of a
   configuration declaration, at any depth of ``for g`` blocks, and each
   configuration specification in an architecture, block or generate
@@ -527,20 +528,29 @@ class _Walker(_WalkerBase[_Scope]):
         if name is None or unit is None:
             return
         body = self._child(node, "component_body")
-        clause = self._child(body, "port_clause") if body is not None else None
-        ports = self._child(clause, "interface_list") if clause is not None else None
+        # So do the generics, each with its default (#697).
+        record: dict[str, Any] = {
+            "blocks": self._block_numbers_of(node),
+            "ports": [port for port, _default in self._component_items(body, "port_clause")],
+        }
+        if generics := self._component_items(body, "generic_clause"):
+            record["generics"] = generics
         held = unit.attrs.setdefault("components", {})
-        held.setdefault(self._norm(name), []).append(
-            {
-                "blocks": self._block_numbers_of(node),
-                "ports": [
-                    vhdl_name(port)
-                    for decl in (ports.children if ports is not None else ())
-                    if (names := self._child(decl, "identifier_list")) is not None
-                    for port in self._named_texts(names)
-                ],
-            }
-        )
+        held.setdefault(self._norm(name), []).append(record)
+
+    def _component_items(self, body: TSNode | None, clause: str) -> list[list[str | None]]:
+        """``[name, default]`` of the ports or generics in *clause* of a component."""
+        found = self._child(body, clause) if body is not None else None
+        items = self._child(found, "interface_list") if found is not None else None
+        out: list[list[str | None]] = []
+        for decl in items.children if items is not None else ():
+            names = self._child(decl, "identifier_list")
+            mode = self._child(decl, "simple_mode_indication", "mode_indication")
+            init = self._child(mode, "initialiser") if mode is not None else None
+            default = self._text(init).removeprefix(":=").strip() if init is not None else None
+            for name in self._named_texts(names) if names is not None else ():
+                out.append([vhdl_name(name), default])
+        return out
 
     def _on_process(self, node: TSNode) -> None:
         label_decl = self._child(node, "label_declaration")
@@ -772,7 +782,8 @@ class _Walker(_WalkerBase[_Scope]):
     def _clock_parts(self, proc: Node, site: TSNode, terms: Iterable[tuple[str, str]]) -> None:
         """``attrs["parts"]["c"]`` and ``attrs["loops"]`` of the process *proc*, as the
         SystemVerilog parser records them (#661). *terms*: the clocks and how each
-        is written; an index reads ``[0]``."""
+        is written; an index reads ``[0]``. ``["r"]`` has the parts that *site* names of a
+        vector of which it is clocked by a bit (#688), those in its clock too."""
         found: dict[str, set[str]] = {}
         for name, text in terms:
             found.setdefault(name, set()).add(vhdl_select(text[len(name) :]))
@@ -780,6 +791,14 @@ class _Walker(_WalkerBase[_Scope]):
         if not loops and not any(any(texts) for texts in found.values()):
             return
         proc.attrs["parts"] = {"c": {name: sorted(held) for name, held in sorted(found.items())}}
+        names: list[tuple[str, TSNode]] = []
+        self._collect_names(site, names)
+        reads: dict[str, set[str]] = {name: set() for name in found if any(found[name])}
+        for name, ref in names:
+            if name in reads:
+                reads[name].add(vhdl_select(net_text(ref)[len(name) :]))
+        if reads:
+            proc.attrs["parts"]["r"] = {name: sorted(held) for name, held in sorted(reads.items())}
         if loops:
             proc.attrs["loops"] = loops
 
@@ -988,10 +1007,11 @@ class _Walker(_WalkerBase[_Scope]):
         for elem in self._children(assoc_list, "association_element"):
             formal = self._child(elem, "name")
             expr = self._child(elem, "conditional_expression")
-            if expr is None:
+            if expr is None and formal is not None:
                 continue
             fname = self._norm(formal).strip() if formal is not None else None
-            out.append([fname, self._text(expr).strip()])
+            # An ``open`` by position keeps the place of those after it (#697).
+            out.append([fname, self._text(expr).strip() if expr is not None else "open"])
         return out or None
 
     def _add_scope(self, node: TSNode, attrs: dict[str, object]) -> None:
@@ -1388,6 +1408,9 @@ class _Walker(_WalkerBase[_Scope]):
             return
         if "target" in bound:
             self._binding_ref(cfg, {**where, **bound}, node)
+        elif "port_map" in bound or "generic_map" in bound:
+            added = {"target": bound["component"], "aspect": "incremental"}
+            self._binding_ref(cfg, {**where, **bound, **added}, node)
         inner = self._children(node, "block_configuration")
         if not inner:
             return
@@ -1426,7 +1449,8 @@ class _Walker(_WalkerBase[_Scope]):
         """Which instances of which component the component configuration or
         configuration specification *node* is for, and, unless it leaves that
         open, what it binds them to: ``target``, with the ``aspect``
-        ``configuration`` or ``open`` where that is no entity."""
+        ``configuration`` or ``open`` where that is no entity. Its ``port_map`` and
+        ``generic_map`` may stand without one: they add to another binding."""
         spec = self._child(node, "component_specification")
         inst_list = self._child(spec, "instantiation_list") if spec is not None else None
         component = self._component_name(self._child(spec, "name")) if spec is not None else ""
@@ -1439,8 +1463,14 @@ class _Walker(_WalkerBase[_Scope]):
             instances = "others"
         out: dict[str, Any] = {"component": component, "instances": instances}
         indication = self._child(node, "binding_indication")
-        aspect = self._child(indication, "entity_aspect") if indication is not None else None
-        if indication is None or aspect is None:
+        if indication is None:
+            return out
+        if ports := self._binding_ports(indication):
+            out["port_map"] = ports
+        if (generics := self._generic_overrides(indication)) is not None:
+            out["generic_map"] = generics
+        aspect = self._child(indication, "entity_aspect")
+        if aspect is None:
             return out
         if self._child(aspect, "OPEN") is not None:
             return {**out, "target": component, "aspect": "open"}
@@ -1450,8 +1480,6 @@ class _Walker(_WalkerBase[_Scope]):
         out |= {"target": target, "library": library, "architecture": architecture}
         if self._child(aspect, "configuration") is not None:
             out["aspect"] = "configuration"
-        if ports := self._binding_ports(indication):
-            out["port_map"] = ports
         return out
 
     def _binding_ports(self, indication: TSNode) -> list[list[Any]] | None:

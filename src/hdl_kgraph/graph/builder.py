@@ -136,7 +136,8 @@ from hdl_kgraph.graph.provenance import (
 from hdl_kgraph.graph.selects import vhdl_select
 from hdl_kgraph.graph.synchronizers import multi_bit
 from hdl_kgraph.graph.uvm import derive_test_covers
-from hdl_kgraph.graph.vhdl_bindings import Binding, Target, covered, governing
+from hdl_kgraph.graph.vhdl_bindings import Binding, Target, added, covered, governing
+from hdl_kgraph.graph.vhdl_generics import component_generics, generic_values, handed_on
 from hdl_kgraph.ids import (
     file_node_id,
     is_named,
@@ -1065,6 +1066,8 @@ class _Linker:
         # first), and the memo of _bindings_of.
         self.bindings: defaultdict[tuple[str, str, str], list[Binding]] = defaultdict(list)
         self._bound: dict[str, list[tuple[Binding, Target] | None]] = {}
+        #: As ``bindings``, those that only add maps to another one (#697).
+        self._added_maps: defaultdict[tuple[str, str, str], list[Binding]] = defaultdict(list)
         # The same header spliced into several compilation units duplicates
         # its refs across IRs; emitted-edge identity keeps one of each.
         self._emitted: set[tuple[str, str, EdgeKind, float, tuple[tuple[str, str], ...]]] = set()
@@ -1117,8 +1120,9 @@ class _Linker:
         self._any_alias = any(
             "aliases" in n.attrs or "alias_ranges" in n.attrs for ir in file_irs for n in ir.nodes
         )
-        #: VHDL instance -> the ports of its component in order (#696), if known.
-        self._ports_of: dict[str, list[str] | None] = {}
+        #: VHDL instance -> the declaration of its component and the package that holds
+        #: it, if one does; ``None`` where the build has no declaration (#696, #697).
+        self._components: dict[str, tuple[dict[str, Any], str | None] | None] = {}
         #: VHDL unit -> ``(package, library, symbol)`` of its ``use`` clauses.
         self._used_packages: defaultdict[str, list[tuple[str, str | None, str]]] = defaultdict(list)
         #: SV scope -> ``(package, symbol)`` of its imports, ``*`` for all (#573).
@@ -1252,6 +1256,7 @@ class _Linker:
             self._record_binding(ref)
         if self._any_alias:
             self._unalias_processes()
+        self._set_generics()
         for ref in deferred:
             self._resolve(ref)
         link_names(self, self._waiting)
@@ -1304,9 +1309,9 @@ class _Linker:
 
     def _resolutions(
         self, ref: UnresolvedRef
-    ) -> list[tuple[list[str], float, dict[str, Any], list[list[Any]] | None]]:
+    ) -> list[tuple[list[str], float, dict[str, Any], Binding | None]]:
         """:meth:`_resolve_target` of *ref*, once per unit that the instance it is of
-        may be bound to, each with the port map of the binding (#686)."""
+        may be bound to, each with the binding, whose maps count (#686)."""
         src = self.node_obj.get(ref.src_id)
         if (
             src is not None
@@ -1389,14 +1394,14 @@ class _Linker:
 
     def _resolve_vhdl_instance(
         self, ref: UnresolvedRef, inst: Node
-    ) -> list[tuple[list[str], float, dict[str, Any], list[list[Any]] | None]]:
+    ) -> list[tuple[list[str], float, dict[str, Any], Binding | None]]:
         style = inst.attrs.get("style", "component")
         library = inst.attrs.get("library")
         if style == "configuration":
             return [(*self._resolve_via_configuration(ref, library), None)]
         if style != "component":
             return [(*self._resolve_entity_name(ref.target_name, ref, library), {}, None)]
-        out: list[tuple[list[str], float, dict[str, Any], list[list[Any]] | None]] = []
+        out: list[tuple[list[str], float, dict[str, Any], Binding | None]] = []
         for found in self._bindings_of(inst):
             if found is None:
                 # A component's default binding: a like-named entity, then the
@@ -1415,7 +1420,7 @@ class _Linker:
             if target.via is not None:
                 extra["via_configuration"] = target.via
             ids, confidence = self._resolve_entity_name(target.name, ref, target.library)
-            out.append((ids, confidence, extra, binding.port_map))
+            out.append((ids, confidence, extra, binding))
         if len({unit for ids, _c, _e, _m in out for unit in ids}) > 1:
             out = [(ids, min(c, CONFIDENCE_AMBIGUOUS), e, m) for ids, c, e, m in out]
         return out
@@ -1460,17 +1465,24 @@ class _Linker:
             arch = self.node_obj.get(self.parent.get(inst.id, ""))
             component = str(inst.attrs.get("target") or "")
             rows: list[Binding] = []
+            more: list[Binding] = []
             if arch is not None and arch.kind is NodeKind.ARCHITECTURE:
                 unit = self._library_unit(str(arch.attrs.get("of_entity") or ""), None, arch.id)
-                rows = [
-                    row
-                    for row in self.bindings.get((*unit, component), ())
-                    if row.block in (arch.name, None)
-                ]
+                rows, more = (
+                    [
+                        row
+                        for row in held.get((*unit, component), ())
+                        if row.block in (arch.name, None)
+                    ]
+                    for held in (self.bindings, self._added_maps)
+                )
             default = self.definitions.get((NodeKind.ENTITY, component)) or self._cross_language(
                 _SV_INSTANTIABLE, component
             )
             found = governing(inst, rows, bool(default)) if rows else [None]
+            if more:
+                library, name = self._library_unit(component, None, inst.id)
+                found = added(found, more, inst, Target(name, library))
             self._bound[inst.id] = found
         return found
 
@@ -1553,13 +1565,16 @@ class _Linker:
             blocks=tuple(attrs.get("blocks") or ()) if specification else None,
             targets=targets,
             port_map=attrs.get("port_map"),
+            generic_map=attrs.get("generic_map"),
         )
 
     def _record_binding(self, ref: UnresolvedRef) -> None:
-        targets = self._targets_of(ref.attrs, ref.target_name, ref.src_id)
+        adds = ref.attrs.get("aspect") == "incremental"
+        targets = () if adds else self._targets_of(ref.attrs, ref.target_name, ref.src_id)
         binding = self._binding(ref.attrs, targets, ref.src_id)
         for unit in self._units_bound(ref.attrs, ref.src_id):
-            self.bindings[(*unit, str(ref.attrs["component"]))].append(binding)
+            held = self._added_maps if adds else self.bindings
+            held[(*unit, str(ref.attrs["component"]))].append(binding)
         self._bound.clear()
 
     def _stub(self, ref: UnresolvedRef) -> str:
@@ -4898,23 +4913,28 @@ class _Linker:
         if ref.edge_kind in _SCOPED_REF_KINDS:
             self._resolve_scoped(ref)
             return
-        if ref.attrs.get("aspect") == "open":
+        if ref.attrs.get("aspect") in ("open", "incremental"):
             return  # a configuration's ``use open`` names no unit (#686)
         named = self._by_component(ref)
-        for targets, confidence, extra, port_map in self._resolutions(ref):
+        for targets, confidence, extra, binding in self._resolutions(ref):
             if ref.edge_kind not in (EdgeKind.CONNECTS, EdgeKind.PARAMETERIZES):
                 for target in targets:
                     self._emit(ref, target, confidence, extra=extra)
                 continue
             child_kind = NodeKind.PORT if ref.edge_kind is EdgeKind.CONNECTS else NodeKind.PARAMETER
             for target in targets:
-                for bound in self._mapped(ref, named, target, port_map):
+                for bound in self._mapped(ref, named, target, binding):
                     self._resolve_binding(bound, target, confidence, child_kind, extra)
 
-    def _component_ports(self, inst: Node) -> list[str] | None:
-        """The ports of the component that *inst* names, in the order of its
-        declaration (#696): the innermost in its architecture, then that of the entity,
+    def _component_of(self, inst: Node) -> tuple[dict[str, Any], str | None] | None:
+        """The declaration of the component that *inst* names (#696), and the package that
+        holds it, if one does: the innermost in its architecture, then that of the entity,
         then one of a package it names or uses. ``None`` if the build holds none."""
+        if inst.id not in self._components:
+            self._components[inst.id] = self._find_component(inst)
+        return self._components[inst.id]
+
+    def _find_component(self, inst: Node) -> tuple[dict[str, Any], str | None] | None:
         name = str(inst.attrs.get("target") or "")
         unit_id = self._enclosing_unit_id(inst.id)
         if inst.attrs.get("style", "component") != "component" or unit_id is None:
@@ -4933,8 +4953,118 @@ class _Linker:
                 if held["blocks"] == blocks[: len(held["blocks"])]
             ]
             if seen:
-                return list(max(seen, key=lambda held: len(held["blocks"]))["ports"])
+                node = self.node_obj[scope]
+                package = node.name if node.kind is NodeKind.VHDL_PACKAGE else None
+                return max(seen, key=lambda held: len(held["blocks"])), package
         return None
+
+    def _set_generics(self) -> None:
+        """Give each VHDL instance the generics of the unit it is bound to (#697): its
+        ``param_overrides``, by which all that follows computes values. The IR keeps what
+        the file says."""
+        for (kind, _name), ids in self.definitions.items():
+            for inst_id in ids if kind is NodeKind.INSTANCE else ():
+                inst = self.node_obj[inst_id]
+                if inst.language is not Language.VHDL:
+                    continue
+                before = inst.attrs.get("param_overrides")
+                given = self._generics_given(inst, before or [])
+                if given is None or given == (before or []):
+                    continue
+                attrs = {k: v for k, v in inst.attrs.items() if k != "param_overrides"}
+                if given:
+                    attrs["param_overrides"] = given
+                self.node_obj[inst_id] = replace(inst, attrs=attrs)
+                self.graph.nodes[inst_id]["attrs"] = attrs
+
+    def _generics_given(self, inst: Node, given: list[Any]) -> list[Any] | None:
+        """``[generic, expression]`` for each generic of the unit behind *inst* that does
+        not keep its own default; ``None`` if the build holds no such unit. One that the
+        bindings which may count do not agree on is not known (``c.n``)."""
+        component = str(inst.attrs.get("target") or "")
+        by_component = inst.attrs.get("style", "component") == "component"
+        held = self._component_of(inst) if by_component else None
+        defaults = component_generics(held[0].get("generics") or (), held[1]) if held else None
+        values: dict[str, set[str | None]] = {}
+        for unit, binding in self._units_behind(inst):
+            kids = self._generics_in(unit)
+            if by_component:
+                maps = (binding.generic_map, binding.rebound) if binding else (None, ())
+                found = generic_values(component, defaults, given, *maps, list(kids))
+            elif self.node_obj[unit].language is Language.VHDL and [None, "open"] not in given:
+                return None  # it is written that way
+            else:
+                found = generic_values(component, {}, given, given, (), list(kids))
+            for name, kid in kids.items():
+                values.setdefault(kid, set()).add(found.get(name))
+        if not values:
+            return None
+        return [
+            [name, next(iter(exprs)) if len(exprs) == 1 else f"{component}.{vhdl_name(name)}"]
+            for name, exprs in values.items()
+            if exprs != {None}
+        ]
+
+    def _generics_in(self, unit: str) -> dict[str, str]:
+        """Compared name -> name of the generics or parameters of *unit*, in order."""
+        kids = [
+            kid
+            for kid in self.children.get(unit, ())
+            if kid.kind is NodeKind.PARAMETER and not kid.attrs.get("is_localparam")
+        ]
+        kids.sort(key=lambda kid: kid.attrs.get("index", 0))
+        out: dict[str, str] = {}
+        for kid in kids:
+            out.setdefault(vhdl_name(kid.name), kid.name)
+        return out
+
+    def _units_behind(self, inst: Node) -> Iterator[tuple[str, Binding | None]]:
+        """The entities and modules of the design that the VHDL instance *inst* may be of,
+        each with the binding of a component."""
+        name = str(inst.attrs.get("target") or "")
+        library = inst.attrs.get("library")
+        ref = UnresolvedRef(edge_kind=EdgeKind.INSTANTIATES, src_id=inst.id, target_name=name)
+        if inst.attrs.get("style", "component") != "component":
+            found: list[tuple[Binding, Target] | None] = [None]
+            if inst.attrs.get("style") == "configuration":
+                name = self._bound_units(inst)[0]
+        else:
+            found = self._bindings_of(inst)
+        for row in found:
+            binding, target = row or (None, Target(name, library))
+            known = self.definitions.get((NodeKind.ENTITY, target.name)) or self._cross_language(
+                _SV_INSTANTIABLE, target.name
+            )
+            if target.missing is None and known:
+                for unit in self._resolve_entity_name(target.name, ref, target.library)[0]:
+                    yield unit, binding
+
+    def _generic_refs(
+        self, ref: UnresolvedRef, target: str, binding: Binding | None
+    ) -> list[UnresolvedRef]:
+        """The override *ref* of a component's generic as those of the generics of
+        *target* that get their value from it (#697)."""
+        inst = self.node_obj[ref.src_id]
+        held = self._component_of(inst)
+        names = [str(generic[0]) for generic in held[0].get("generics") or ()] if held else None
+        kids = self._generics_in(target)
+        name, at = ref.attrs.get("param_name"), ref.attrs.get("position")
+        if at is not None:
+            order = names if names is not None else list(kids)
+            name = order[at] if at < len(order) else None
+        if name is None or not kids:
+            return [ref]
+        maps = (binding.generic_map, binding.rebound) if binding is not None else (None, ())
+        value = str(ref.attrs.get("value_text") or "")
+        given = handed_on(vhdl_name(name), value, *maps, list(kids))
+        attrs = {**ref.attrs, "position": None}
+        # One that no generic gets its value from is an override of the unit itself.
+        found = [(kids[to], text) for to, text in given.items()] or [(name, value)]
+        return [
+            replace(ref, attrs={**attrs, "param_name": to, "value_text": text})
+            for to, text in found
+            if given or name not in kids
+        ]
 
     def _by_component(self, ref: UnresolvedRef) -> UnresolvedRef:
         """The connection *ref* of a VHDL component by position as one by the name of the
@@ -4948,10 +5078,9 @@ class _Linker:
             or inst.language is not Language.VHDL
         ):
             return ref
-        if inst.id not in self._ports_of:
-            self._ports_of[inst.id] = self._component_ports(inst)
-        ports = self._ports_of[inst.id]
-        if ports is None or position >= len(ports):
+        held = self._component_of(inst)
+        ports = held[0]["ports"] if held is not None else []
+        if position >= len(ports):
             return ref
         return replace(ref, attrs={**ref.attrs, "port_name": ports[position], "position": None})
 
@@ -4960,13 +5089,20 @@ class _Linker:
         ref: UnresolvedRef,
         named: UnresolvedRef,
         target: str,
-        port_map: list[list[Any]] | None,
+        binding: Binding | None,
     ) -> list[UnresolvedRef]:
         """The connection *ref* of a component's port, *named* by it (:meth:`_by_component`),
-        as those of the ports of *target* that the *port_map* of the binding maps it to
+        as those of the ports of *target* that the port map of the *binding* maps it to
         (#686), or that has its name."""
+        inst = self.node_obj.get(ref.src_id)
+        if inst is None or inst.language is not Language.VHDL:
+            return [ref]
+        if ref.edge_kind is not EdgeKind.CONNECTS:
+            style = inst.attrs.get("style", "component")
+            return self._generic_refs(ref, target, binding) if style == "component" else [ref]
         name = named.attrs.get("port_name")
-        if ref.edge_kind is not EdgeKind.CONNECTS or name is None:
+        port_map = binding.port_map if binding is not None else None
+        if name is None:
             return [ref]
         if not port_map and named is ref:
             return [ref]

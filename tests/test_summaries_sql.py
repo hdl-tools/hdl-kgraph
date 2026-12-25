@@ -332,6 +332,9 @@ _FIXTURE_SETS = [
     ["cdc_tie_instances/top.vhd", "cdc_tie_instances/top.sdc"],
     # #685: synchronizer cells on the bits of a vector.
     ["cdc_synchronizer_bits/top.sv", "cdc_synchronizer_bits/clocks.sdc"],
+    # #688: a register of which one bit is a clock.
+    ["cdc_clock_register_bit/top.sv", "cdc_clock_register_bit/clocks.sdc"],
+    ["cdc_clock_register_bit/top.vhd"],
     # #579: connections of `ifdef branches that stand for each other.
     ["positional_branches/top.sv"],
     ["positional_branches/commas.sv"],
@@ -771,6 +774,7 @@ _FIXTURE_SETS = [
     # alone and joint, plain and array (read as its net, noted with the flop
     # behind it), and an RDC crossing into the flop behind an output pin.
     ["sdc_hier_pins/plain.sv", "sdc_hier_pins/single.sdc"],
+    ["sdc_pin_flops/top.sv", "sdc_pin_flops/paths.sdc"],  # #430
     ["sdc_hier_pins/plain.sv", "sdc_hier_pins/joint.sdc"],
     ["sdc_hier_pins/array.sv", "sdc_hier_pins/array.sdc"],
     ["sdc_hier_pins/reset.sv", "sdc_hier_pins/joint.sdc"],
@@ -933,12 +937,19 @@ _FIXTURE_SETS = [
         f"vhdl_component_port_order/{n}"
         for n in ("leaf.vhd", "leaf.sv", "pk.vhd", "top.vhd", "clocks.sdc")
     ],
+    # #697: generics from the component's default and the generic map of a binding.
+    [
+        f"vhdl_component_generics/{n}"
+        for n in ("leaf.vhd", "leaf.sv", "pk.vhd", "top.vhd", "clocks.sdc")
+    ],
     # #481: names of set_case_analysis in braces, quotes and lists.
     ["sdc_case_spellings/top.sv", "sdc_case_spellings/ties.sdc"],
     # #431: get_pins globs that match pins of an instance and nets in it.
     ["sdc_pin_globs/base.sv", "sdc_pin_globs/globs.sdc"],
     # #589: Design Compiler's bits of arrays, of named types and of nets.
     ["sdc_net_bits/top.sv", "sdc_net_bits/bits.sdc"],
+    # #690: a named generate block that is alone in an unnamed one.
+    ["sdc_nested_unnamed_blocks/blocks.sv", "sdc_nested_unnamed_blocks/paths.sdc"],
     # #428: selects that are copies and inversions of a tied net.
     ["tie_copies/top.sv", "tie_copies/ties.sdc"],
     # #693: ties on some bits of a vector, and on one that it does not have.
@@ -1343,6 +1354,10 @@ _FIXTURE_SETS = [
     ["sdc_indexed_step/classes.sv", "sdc_indexed_step/classes.sdc"],
     ["sdc_indexed_step/registers.sv", "sdc_indexed_step/registers.sdc"],
     ["sdc_indexed_step/cells.sv", "sdc_indexed_step/cells.sdc"],
+    # #420: tied nets and clocks of copies in generate blocks, and three on one line.
+    ["cdc_copy_labels/ties.sv", "cdc_copy_labels/ties.sdc"],
+    ["cdc_copy_labels/domains.sv", "cdc_copy_labels/domains.sdc"],
+    ["cdc_copy_labels/sameline.sv", "cdc_copy_labels/ties.sdc"],
     # #513: Quartus's entity:instance in front of the last step of a path.
     ["sdc_quartus_entity_mid/base.sv", "sdc_quartus_entity_mid/objects.sdc"],
     ["sdc_quartus_entity_mid/base.vhd", "sdc_quartus_entity_mid/objects.sdc"],

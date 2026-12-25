@@ -4115,6 +4115,13 @@ Per task, median of 4 repetitions:
   no such value; 70 of 226 that have one stay listed, behind an input port that instances of a
   module connect to different nets.
 
+  **Unnamed blocks around one block (#690).** The clock summary is byte-identical in the four
+  runs. In 300 small random modules with nested `if`, `case` and `for` blocks, named and not,
+  with and without `begin` / `end`, up to five deep (1110 nets), a false path with the name
+  that IEEE 1800 §27.5 and §27.6 give waives that net's crossing, and one with a level left
+  out or added waives nothing. Without the change 42 of the 203 nets of the first 60 modules
+  differ, and 6 of the 203 wrong names waive.
+
   **Design Compiler's bits of arrays, named types and nets (#589).** The clock summary is
   byte-identical in the four runs, as the SDC has no such name. In 600 small random designs (4317
   crossings, eleven kinds of declaration, up to three levels of instances, some registers in
@@ -4180,6 +4187,10 @@ Per task, median of 4 repetitions:
   verdicts rest on, once in each pass. Without that file nothing is split, and it takes 7.1 s
   instead of 6.7 s. One cell used 2000 times takes 1.4 s instead of 0.4 s, 4000 times 3 to 4 s
   instead of 0.6 s.
+
+  **The clock bits of a register (#688).** Base 5cdb34c (with #685): the clock summary and all
+  rows are byte-identical in the four runs. No clock pin of the design is on a bit of a vector.
+  There is no further pass: the bits that are clocks are known since #661.
 
   **Synchronizers on the bits of a vector (#685).** Base 19ef35b (with #657): the clock summary
   and all rows are byte-identical in the four runs. Twelve summaries each, in turns on a busy

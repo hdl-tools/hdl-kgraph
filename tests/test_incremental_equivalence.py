@@ -13765,6 +13765,12 @@ _HIDDEN_CASES = {
         "cdc_synchronizer_bits/top.sv", None, "if (en[1])", "if (en[0])",
         {"n_flop", "logic_in_chain", "no_synchronizer"}, {"n_flop", "logic_in_chain", "handshake"},
     ),
+    # #688: a bit of a clock register read as data, the clock bit and another one.
+    "clock_register_bit": (
+        "cdc_clock_register_bit/top.sv", ("sub u(.v(h), .d(d), .q(y));", ""),
+        "always_ff @(posedge g[1]) z <= g[2];", "always_ff @(posedge g[e]) z <= g[2];",
+        {"no_synchronizer"}, set(),
+    ),
     # #658: a buffer on a clock and on data, which has no plain net on a port.
     "shared_clock_buffer": (
         "cdc_shared_clock_buffer/top.sv", None, ".i(a_q & e)", ".i(d & e)",
@@ -14633,6 +14639,55 @@ def test_a_vhdl_component_port_order_edited(tmp_path: Path) -> None:
         ("pk.vhd", f"package pk is {component('d, ck')} end;\n", []),
         ("top.vhd", top(), ["ca -> ck"]),
         ("pk.vhd", "", []),
+    ):
+        (tmp_path / file).write_text(text)
+        _assert_incremental_matches_full(tmp_path, f"{file}: {text}")
+        assert _listed_pairs(tmp_path) == listed, text
+
+
+def test_a_vhdl_component_generic_edited(tmp_path: Path) -> None:
+    """#697: only the default of a component, or the generic map of a binding, changes."""
+    leaf = Path(__file__).parent / "fixtures" / "vhdl_component_generics" / "leaf.vhd"
+    head = "library ieee; use ieee.std_logic_1164.all;\n"
+    (tmp_path / "c.sdc").write_text(
+        "create_clock -name a -period 5 [get_ports ca]\n"
+        "create_clock -name b -period 7 [get_ports cb]\n"
+        "set_false_path -to [get_cells {u/g[0].f/qr_reg}]\n"
+    )
+
+    def package(default: str) -> str:
+        return (
+            f"{head}package pk is component gc is generic (w : integer := {default});\n"
+            "  port (ck, d : in std_logic; q : out std_logic_vector(3 downto 0));\n"
+            "end component; end;\n"
+        )
+
+    def config(value: str) -> str:
+        return (
+            "configuration cf of top is for rtl\n"
+            f"  for u : gc use entity work.ge generic map (n => {value}); end for;\n"
+            "end for; end;\n"
+        )
+
+    (tmp_path / "leaf.vhd").write_text(leaf.read_text())
+    (tmp_path / "pk.vhd").write_text(package("1"))
+    (tmp_path / "cf.vhd").write_text(config("w"))
+    (tmp_path / "top.vhd").write_text(
+        f"{head}use work.pk.all;\nentity top is port (ca, cb, d : in std_logic;\n"
+        "  m : out std_logic_vector(3 downto 0)); end;\n"
+        "architecture rtl of top is signal a : std_logic; begin\n"
+        "  process (ca) begin if rising_edge(ca) then a <= d; end if; end process;\n"
+        "  u : gc port map (ck => cb, d => a, q => m);\nend;\n"
+    )
+    run_build(tmp_path)
+    assert _listed_pairs(tmp_path) == []
+    for file, text, listed in (
+        ("pk.vhd", package("4"), ["ca -> ck"]),
+        ("pk.vhd", package("1"), []),
+        ("cf.vhd", config("w + 1"), ["ca -> ck"]),
+        ("cf.vhd", config("1"), []),
+        ("cf.vhd", config("k"), ["ca -> ck"]),  # not known
+        ("cf.vhd", config("w"), []),
     ):
         (tmp_path / file).write_text(text)
         _assert_incremental_matches_full(tmp_path, f"{file}: {text}")

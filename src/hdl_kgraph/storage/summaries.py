@@ -69,6 +69,7 @@ from hdl_kgraph.graph.elements import (
     port_read_from,
 )
 from hdl_kgraph.graph.path_bits import ObjectBits
+from hdl_kgraph.graph.pin_flops import pin_direction_notes
 from hdl_kgraph.graph.port_expressions import (
     ExpressionRow,
     PortExpression,
@@ -147,6 +148,7 @@ def clock_summary_sql(
     )
     view = index.view or view  # with the shared cells apart (#656)
     domain_objs = _clock_domain_objs(conn, view, clocked, names)
+    labels = clocks.path_labels(view)
     label = _labels_of(
         conn,
         {
@@ -156,6 +158,7 @@ def clock_summary_sql(
             for node_id in (site.formal_id, *site.net_ids)
         },
         names,
+        labels,
     )
     flow = NetFlow()
     other_rows: list[OtherRows] = []
@@ -254,21 +257,21 @@ def clock_summary_sql(
     return summary.assemble_clock_payload(
         summary.analysis_status(collapsed, ambiguous[0]),
         _clock_domains(conn, view, domain_objs, names),
-        added_rows(suspects, view.sources(flow), other_rows, names.name),
+        added_rows(suspects, view.sources(flow), other_rows, names.name, labels),
         summary.shape_alias_collapses(domain_objs, label),
         clocks.shape_instance_contexts(view, names.qual, names.name),
         ambiguous,
         clocks.capped_count(index),
-        clocks.shape_static(index, names.qual, names.name),
+        clocks.shape_static(index, names.qual, names.name, labels),
         rdc_keys,
         clocks.shape_same_clock(
-            index, groups, names.name, rdc_keys.pop("rdc_same_clock_suppressed_count", 0)
+            index, groups, names.name, rdc_keys.pop("rdc_same_clock_suppressed_count", 0), labels
         ),
         clocks.shape_unmatched(index),
         {
             **shape_compiles(compiles, names.qual),
             **shape_undecided(analyses, names.qual),
-            **shape_derived(index, names.qual, names.name),
+            **shape_derived(index, names.qual, names.name, labels),
         },
     )
 
@@ -1101,15 +1104,17 @@ def _scopes_of(conn: sqlite3.Connection, node_ids: set[str]) -> dict[str, dict[s
     return out
 
 
-def _labels_of(conn: sqlite3.Connection, node_ids: set[str], names: _Names) -> dict[str, str]:
+def _labels_of(
+    conn: sqlite3.Connection, node_ids: set[str], names: _Names, labels: Mapping[str, str]
+) -> dict[str, str]:
     """``id -> qualified_name or name``, for the alias-collapse evidence (#176).
 
     ``COALESCE(NULLIF(qualified_name, ''), name)`` matches the oracle's
     ``qualified_name or name`` on the empty string, which the parity test pins.
-    A per-instance copy (#180) is labelled through its instance path.
+    A per-instance copy (#180) is labelled through its instance path, with *labels*.
     """
     out: dict[str, str] = {
-        n: clocks.qualified_label(n, names.qual, names.name)
+        n: clocks.qualified_label(n, names.qual, names.name, labels)
         for n in node_ids
         if clocks.base_id(n) != n
     }
@@ -1735,7 +1740,7 @@ def _declared_safe_crossings(
     all_clock_roots: set[str] = set().union(*id_roots.values()) if id_roots else set()
 
     async_pairs: set[frozenset[str]] = set()
-    paths = clocks.FalsePaths(all_clock_roots)
+    paths = clocks.FalsePaths(all_clock_roots, name_roots)
     # The black-box pin objects of each false path (#282), read with its others.
     box_objects: dict[str, list[tuple[str, clocks.BlackBoxNet]]] = defaultdict(list)
     for tc_id, pattern, box in _sql_black_box_constraint_objects(conn, black_box, skip):
@@ -1819,6 +1824,8 @@ def _declared_safe_crossings(
                         clocks.PORT_WARNED,
                     ) and objects.merged(obj_roots):
                         elements.add(obj)  # #516, #583
+                        if objects.past_limit(obj_roots):
+                            paths.past_limit.add(tc_id)
                     if state == clocks.PORT_WARNED:
                         unit = clocks.sub_top_of(top, (tc_id, obj[1], dst))
                         if unit is not None:
@@ -1856,6 +1863,8 @@ def _declared_safe_crossings(
                 found.extend((obj, False) for obj in boxed)
                 if clocks.undecided_box(objects, box) or objects.merged(box_roots):
                     elements.update((role, box_pattern) for role, *_rest in boxed)  # #416
+                    if boxed and objects.past_limit(box_roots):
+                        paths.past_limit.add(tc_id)
             paths.add(
                 tc_id,
                 attrs,
@@ -3014,15 +3023,16 @@ def _cdc_suspects(
         clocks.port_direction_notes(constraints, safe.paths.misdirected),
         clocks.port_direction_applied_notes(constraints, safe.paths.misdirected_applied),
         readings,
-        clocks.pin_direction_notes(  # #391
+        pin_direction_notes(  # #391
             constraints,
-            safe.paths.hier_pins,
+            safe.paths,
             index,
             names.name,
             raw,
             view,
             resets,
-            safe.paths.mixed_pins,
+            facts,
+            in_blocks,
         ),
         _sql_clock_group_misses(conn, inactive),
         clock_notes,
@@ -3065,9 +3075,9 @@ def _cdc_suspects(
             "file": attrs[base(sig)][1],
             "line": attrs[base(sig)][2],
             "driver_id": base(driver),
-            "driver_domain": clocks.display_name(root, names.name),
+            "driver_domain": clocks.display_name(root, names.name, labels),
             "reader_id": base(proc),
-            "reader_domain": clocks.display_name(reader_root, names.name),
+            "reader_domain": clocks.display_name(reader_root, names.name, labels),
             "confidence": conf,
             "declared_safe": verdict[0],
             "driver_instance": instance(driver),

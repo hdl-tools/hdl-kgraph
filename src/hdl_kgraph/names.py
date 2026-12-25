@@ -11,7 +11,7 @@ and stays doubled). :func:`vhdl_name` makes that stored form,
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from fnmatch import fnmatchcase
 from functools import lru_cache
 from typing import NamedTuple
@@ -47,6 +47,18 @@ def vhdl_identifiers(text: str) -> list[str]:
     """The identifiers of the VHDL expression *text*, as written, in order;
     literals (``x"AB"``, ``'\\'``) hold none."""
     return [m["name"] for m in _WORDS_RE.finditer(text) if m["name"]]
+
+
+def vhdl_renamed(text: str, name: Callable[[str], str]) -> str:
+    """The VHDL expression *text* with *name* of each identifier (:func:`vhdl_name`) in
+    its place, but for those after a ``.`` or a ``'``: a field or an attribute."""
+
+    def renamed(m: re.Match[str]) -> str:
+        if not m["name"] or text[: m.start()].rstrip()[-1:] in (".", "'"):
+            return m[0]
+        return name(vhdl_name(m["name"]))
+
+    return _WORDS_RE.sub(renamed, text)
 
 
 def vhdl_name_matches(name: str, pattern: str) -> bool:

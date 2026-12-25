@@ -1505,6 +1505,17 @@ SDC names get CONSTRAINS edges, with `via`, through the instances that a configu
 as through other instances. No attr, table, column or IR encoding changes; `update` rebuilds a
 database another version of the tool wrote (#526).
 
+### VHDL component generics need no bump (#697)
+
+#697 adds `"generics": [[name, default], ...]` to the entries of `components` (#696) that have
+generics, and `generic_map`, `[[formal, expression], ...]`, to the BINDS edge of a binding. A
+component configuration without an entity is a BINDS ref with `aspect: "incremental"` and gives
+no edge. The `param_overrides` of a stored VHDL INSTANCE are now those of the unit it is bound
+to: named after its generics or parameters, in terms of the architecture around the instance. A
+value that is not known is `component.generic`, which nothing evaluates. The IR keeps what the
+file says. No table, column or IR encoding changes; `update` rebuilds a database another version
+of the tool wrote (#526).
+
 ### VHDL component ports need no bump (#696)
 
 #696 records the ports of each component declaration, in order, in the optional attr
@@ -1552,6 +1563,14 @@ rebuilds a database another version of the tool wrote (#526).
 `source_count` to the entries of `cdc_suspects` in the `clock_domains` payload, only where one
 entry stands for several uses of such a module. No node, edge, attr, table or metadata key
 changes. `update` rebuilds a database another version of the tool wrote (#526).
+
+### The clock bits of a register need no bump (#688)
+
+#688 lists crossings of the other bits of a vector of which one bit is a clock, and names
+the clock by its bit. A VHDL process clocked by a bit records the parts of that net that it
+names in the attr `parts`, key `r`, as a SystemVerilog process does. A database without it
+gives rows for each such process that reads the net; `update` rebuilds a database another
+version of the tool wrote (#526).
 
 ### Synchronizers on the bits of a vector need no bump (#685)
 
@@ -1827,6 +1846,14 @@ since the tool changed
 and `IR_CODEC_VERSION` stay put. The meta key `header_scope` ([#497](#the-module-of-a-shared-header-needs-no-bump-497))
 is still written; it matters for the headers that like-named packages share, whose
 nodes stay stored once.
+
+### Unnamed blocks around one block need no bump (#690)
+
+#690 changes the values of the attrs `generate`, `implicit_blocks` and `blocks` for what is in
+an unnamed `begin` / `end` that holds only an `if` or `case`, or in an `if` or `case` that is a
+`case` item without `begin` / `end`. The first `update` since the tool changed parses the files
+again ([#526](#the-tool-that-wrote-the-database-needs-no-bump-526)). `SCHEMA_VERSION` and
+`IR_CODEC_VERSION` stay put.
 
 ### A false path on some bits of a vector needs no bump (#692)
 
