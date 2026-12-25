@@ -1017,6 +1017,10 @@ class _Walker(_WalkerBase[_Scope]):
         self._resolved_outside: dict[int, tuple[list[_Callee], frozenset[str]]] = {}
         #: Those looked up since the process or subroutine being read began.
         self._wanted: set[str] = set()
+        #: The clocking blocks looked up for the event of the process being read (#721).
+        self._event_wanted: set[str] = set()
+        #: This file's clocking blocks, by design unit and name.
+        self._blocks_here: dict[str, dict[str, list[TSNode]]] | None = None
         #: Those looked up for the expressions of the current design unit (#704).
         self._unit_wanted: set[str] = set()
         #: Unit -> each call through a path whose unit this file does not hold (#721),
@@ -2411,6 +2415,13 @@ class _Walker(_WalkerBase[_Scope]):
             if self._child(whole, ".") is None:
                 return None
             text = f"{self._text(before)}.{self._text(name_node)}"
+        return self._path_owner(call, text, "()")
+
+    def _path_owner(
+        self, call: TSNode, text: str, mark: str = ""
+    ) -> tuple[str, str, frozenset[str]] | None:
+        """:meth:`_call_owner` for the name *text* at the node *call*. *mark* is what
+        the warning of a name that is not followed has behind it."""
         steps = hier_steps(without_comments(text).strip().removeprefix("$root."))
         if len(steps) > 1 and steps[0].name == self._unit_name and not steps[0].selects:
             seen = self._seen(call, steps[0].name)
@@ -2437,7 +2448,7 @@ class _Walker(_WalkerBase[_Scope]):
         other = {unit for unit in units if self._unit_scope(unit, call) is None}
         if not units or other:  # the link knows whether there is such a unit
             known = [] if "interface" in units else sorted(other)
-            self._outer_calls.setdefault(self._unit_name, {})[hier_name(steps)] = known
+            self._outer_calls.setdefault(self._unit_name, {})[hier_name(steps) + mark] = known
         return last.name, hier_name([*path, last])[: -len(last.name) - 1], frozenset(units)
 
     def _instances_of(self, node: TSNode) -> list[_Instance]:
@@ -2459,10 +2470,12 @@ class _Walker(_WalkerBase[_Scope]):
                         unit = self._identifier(child.parent)
                         if name is not None and unit:
                             out.append((self._identifier(name), labels, blocks, unit))
-                    elif child.type in ("ansi_port_declaration", "net_decl_assignment"):
-                        if self._may_be_bus(child):
-                            names = self._children(child, *_IDENTIFIER_TYPES)
-                            out.append((self._text(names[-1]), [], [], self._bus_type(child)))
+                    elif child.type in (
+                        "ansi_port_declaration",
+                        "net_decl_assignment",
+                    ) and self._may_be_bus(child):
+                        names = self._children(child, *_IDENTIFIER_TYPES)
+                        out.append((self._text(names[-1]), [], [], self._bus_type(child)))
                     walk(child, labels, blocks)
 
             walk(holder, [], [])
@@ -6121,9 +6134,66 @@ class _Walker(_WalkerBase[_Scope]):
             # ``@cb`` — a named event or clocking block.
             ident = self._child(clocking, "hierarchical_identifier", *_IDENTIFIER_TYPES)
             if ident is not None:
-                name = self._root_name(ident)
-                entries.append({"edge": None, "name": name})
-        return entries
+                name = self._hier_root(ident)
+                entries.append({"edge": None, "name": name, "term": self._text(ident)})
+        out: list[dict[str, object]] = []
+        for entry in entries:
+            terms = () if entry["edge"] else self._block_event(clocking, str(entry["term"]))
+            out += [
+                {"edge": edge, "name": hier_name(hier_steps(term)), "term": term}
+                for edge, term in terms
+            ] or [entry]
+        return out
+
+    def _block_event(self, node: TSNode, text: str, depth: int = 0) -> list[tuple[str, str]]:
+        """The edges ``(edge, net)`` that ``@(text)`` at *node* waits for if *text* names a
+        clocking block, ``cb`` or ``b.cb``: those of the block's own event (#721)."""
+        owner = self._path_owner(node, text) if depth < MAX_THROUGH else None
+        if owner is None:
+            return []
+        name, path, units = owner
+        found: set[tuple[str, str]] = set()
+        for unit in sorted(units):
+            blocks = self._unit_blocks(unit, node)
+            if blocks is None:
+                key = f"@{unit}.{name}"
+                self._event_wanted.add(key)
+                tasks = self._extern_tasks.get(key, ())
+                for task in () if isinstance(tasks, str) else tasks:
+                    found.update(task.event)
+            own, self._unit_name = self._unit_name, unit
+            for block in (blocks or {}).get(name, ()):
+                found.update(self._own_event(block, depth + 1))
+            self._unit_name = own
+        return sorted((edge, f"{path}.{term}" if path else term) for edge, term in found)
+
+    def _own_event(self, block: TSNode, depth: int = 0) -> list[tuple[str, str]]:
+        """The edges ``(edge, net)`` of the event of the clocking block *block*."""
+        event = self._child(block, "clocking_event")
+        out: list[tuple[str, str]] = []
+        for entry in [] if event is None else self._event_entries_from_clocking(event):
+            term = str(entry["term"])
+            if not hier_steps(term):
+                continue
+            if entry["edge"]:
+                out.append((str(entry["edge"]), term))
+            else:  # ``clocking cb1 @(cb0)``
+                out += self._block_event(block, term, depth)
+        return out
+
+    def _unit_blocks(self, name: str, node: TSNode) -> dict[str, list[TSNode]] | None:
+        """The clocking blocks of the design unit *name*, if the file of *node* has it."""
+        if self._blocks_here is None:
+            self._blocks_here = {}
+            units: list[TSNode] = []
+            self._find_all(self._root(node), _CALLED_UNITS, units)
+            for unit in units:
+                held = self._blocks_here.setdefault(self._declared_unit(unit), {})
+                blocks: list[TSNode] = []
+                self._find_all(unit, frozenset({"clocking_declaration"}), blocks)
+                for block in blocks:
+                    held.setdefault(self._identifier(block), []).append(block)
+        return self._blocks_here.get(name)
 
     def _first_conditional(self, node: TSNode | None) -> TSNode | None:
         """The ``if`` that *node* (a statement) starts with, looking through
@@ -6349,6 +6419,7 @@ class _Walker(_WalkerBase[_Scope]):
             for each in imports:
                 self._on_import(each)
         event_control = self._find_first(node, "event_control", max_depth=4)
+        self._event_wanted = set()
         entries = self._event_entries(event_control)
         combinational = style in ("always_comb", "always_latch") or (
             event_control is not None and entries is None
@@ -6373,6 +6444,9 @@ class _Walker(_WalkerBase[_Scope]):
             )
         edged = any(entry["edge"] for entry in entries or ())
         reads = self._statement_dataflow(proc, node, clocked=edged)
+        if self._event_wanted:
+            called = {*proc.attrs.get("task_calls", ()), *self._event_wanted}
+            proc.attrs["task_calls"] = sorted(called)
         self._edge_parts(proc, node, entries or ())
         # Conditions on an async/sync reset are not data the block depends on,
         # those on another part of its net are (#622).
@@ -6661,6 +6735,8 @@ class _Walker(_WalkerBase[_Scope]):
             is_default=(self._child(node, "default") is not None) or None,
             ports=ports or None,
         )
+        if self.scope.kind in _DATAFLOW_SCOPE_KINDS and (edges := self._own_event(node)):
+            block.attrs.update(event=[list(edge) for edge in edges], of_unit=True)
         event = self._child(node, "clocking_event")
         if event is not None:
             self._clocking_event_refs(block, event)

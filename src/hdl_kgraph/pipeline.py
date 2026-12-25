@@ -129,7 +129,14 @@ from hdl_kgraph.parser.filelist import (
     flattened_warnings,
     parse_filelist,
 )
-from hdl_kgraph.parser.package_tasks import CALL_PATH_SEP, CALLER_KINDS, PackageTask, task_key
+from hdl_kgraph.parser.package_tasks import (
+    CALL_PATH_SEP,
+    CALLED_KINDS,
+    CALLER_KINDS,
+    PackageTask,
+    has_facts,
+    task_key,
+)
 from hdl_kgraph.parser.perl import PerlParser
 from hdl_kgraph.parser.preprocessor import (
     Conditional,
@@ -1084,12 +1091,13 @@ def _task_index(entries: Iterable[tuple[str, PackageTask]]) -> _TaskIndex:
 
 
 def _ir_tasks(ir: FileIR) -> list[tuple[str, str, PackageTask]]:
-    """``(id, key, declaration)`` of the tasks and functions of *ir* that calls in other
-    files may reach: the key is ``pkg.name`` or that of a design unit (:func:`task_key`)."""
+    """``(id, key, declaration)`` of the tasks, functions and clocking blocks of *ir* that
+    calls and events in other files may reach: the key is ``pkg.name`` or that of a design
+    unit (:func:`task_key`)."""
     return [
         (n.id, task_key(n.qualified_name, n.attrs), PackageTask.of(n.attrs))
         for n in ir.nodes
-        if n.kind in (NodeKind.TASK, NodeKind.FUNCTION) and "arguments" in n.attrs
+        if n.kind in CALLED_KINDS and has_facts(n.attrs)
     ]
 
 

@@ -39,6 +39,7 @@ from hdl_kgraph.names import (
     hier_steps,
     vhdl_name,
 )
+from hdl_kgraph.parser.package_tasks import CALLED_KINDS
 from hdl_kgraph.schema import (
     CONFIDENCE_AMBIGUOUS,
     CONFIDENCE_RESOLVED,
@@ -63,8 +64,8 @@ MAX_LISTED = 3
 
 _NO_NET = "no such net in the design"
 _FAR_CALL = (
-    "a call through several instances, upwards or through a port of type `interface` is not "
-    "followed"
+    "a call, or a wait for a clocking block, through several instances, upwards or through "
+    "a port of type `interface` is not followed"
 )
 
 
@@ -141,7 +142,8 @@ class HierNames:
         #: Design unit that the build does not have -> what names it, and that unit (#721).
         self._absent: dict[str, set[tuple[str, str]]] = defaultdict(set)
         self._lost_calls: dict[str, set[str]] = defaultdict(set)
-        #: The subroutines of design units that use a net of theirs, by name.
+        #: The subroutines of design units that use a net of theirs, and the clocking
+        #: blocks, by name.
         self._subroutines: set[str] | None = None
         #: The nets that stand for one of an interface port: they are as good as ports.
         self._ported: set[str] = set()
@@ -304,7 +306,8 @@ class HierNames:
         return ""
 
     def calls(self, unit: str, calls: Mapping[str, Sequence[str]]) -> None:
-        """Note which of the *calls* through a path in *unit* are not followed (#721)."""
+        """Note which of the *calls* (``x.u.f()``) and events (``x.u.cb``) through a path in
+        *unit* are not followed (#721)."""
         for name, owners in calls.items():
             absent = [
                 owner
@@ -312,16 +315,16 @@ class HierNames:
                 if not any(self._linker.definitions.get((kind, owner)) for kind in _UNITS)
             ]
             for owner in absent:
-                self._absent[owner].add((f"{name}()", unit))
+                self._absent[owner].add((name, unit))
             if owners:
                 continue
             if self._subroutines is None:
                 self._subroutines = {
                     node.name
                     for node in self._linker.node_obj.values()
-                    if node.kind in (NodeKind.TASK, NodeKind.FUNCTION) and node.attrs.get("of_unit")
+                    if node.kind in CALLED_KINDS and node.attrs.get("of_unit")
                 }
-            first, *_, last = hier_steps(name)
+            first, *_, last = hier_steps(name.removesuffix("()"))
             if last.name in self._subroutines and (
                 any(self._linker.definitions.get((kind, first.name)) for kind in _UNITS)
                 or any(
@@ -329,7 +332,7 @@ class HierNames:
                     for c in self._children(unit, first.name)
                 )
             ):
-                self._lost_calls[unit].add(f"{name}()")
+                self._lost_calls[unit].add(name)
 
     def _through_port(self, port: Node, path: Sequence[HierStep]) -> tuple[str | None, bool]:
         """The net *path*, ``b.q``, of the unit of the interface port *port*: ``bus.q`` for

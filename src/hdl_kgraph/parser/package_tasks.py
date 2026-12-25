@@ -19,6 +19,15 @@ CALLER_KINDS = (NodeKind.PROCESS, NodeKind.MODULE, NodeKind.INTERFACE, NodeKind.
 CALL_PATH_SEP = "|"
 
 
+#: The nodes that calls and events in other files may name.
+CALLED_KINDS = (NodeKind.TASK, NodeKind.FUNCTION, NodeKind.CLOCKING_BLOCK)
+
+
+def has_facts(attrs: Mapping[str, Any]) -> bool:
+    """Whether a node of :data:`CALLED_KINDS` with the *attrs* has facts for other files."""
+    return "arguments" in attrs or "event" in attrs
+
+
 def task_key(qualified: str, attrs: Mapping[str, Any]) -> str:
     """By what a call finds the TASK or FUNCTION node *qualified* with the *attrs*:
     ``pkg.name``, or ``@bif.name`` for one of a design unit."""
@@ -82,23 +91,28 @@ class PackageTask(NamedTuple):
     #: What the code of skipped branches that *text* leaves out moves, per statement.
     skipped: tuple[Moved, ...] = ()
     shared: SharedUse = SharedUse()
+    #: Of a clocking block, which ``@(b.cb)`` names: the edges ``(edge, net)`` that its
+    #: event waits for (#721). It has nothing else.
+    event: tuple[tuple[str, str], ...] = ()
 
     @classmethod
     def of(cls, attrs: Mapping[str, Any]) -> PackageTask:
-        """That of a TASK or FUNCTION node with the *attrs*."""
+        """That of a TASK, FUNCTION or CLOCKING_BLOCK node with the *attrs*."""
         return cls(
             attrs.get("inline_source") or "",
             read_branches(attrs.get("branches")),
             tuple(read_formals(attrs.get("arguments") or ())),
             tuple((tuple(w), tuple(r)) for w, r in attrs.get("skipped_code") or ()),
             SharedUse.of(attrs.get("shared_use")),
+            tuple((str(edge), str(net)) for edge, net in attrs.get("event") or ()),
         )
 
     @property
     def moves(self) -> bool:
         """Whether a call of it does more than to read its arguments, which is what
         a call of an unknown name does."""
-        return bool(self.text or self.shared.reads or self.shared.writes) or any(
+        use = self.shared
+        return bool(self.text or self.event or use.reads or use.writes) or any(
             f.direction != "input" for f in self.formals
         )
 

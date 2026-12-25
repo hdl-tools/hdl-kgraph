@@ -434,7 +434,8 @@ the major version, and schema changes ship with a migration.
   `b.put(x)` drove nothing, and `b.get()`, `u.f()` of a module instance and `b.cb.d` read
   nothing, so a crossing through one was hidden without a warning. The caller now reads and drives
   the nets that the body names, in the same file or another one, through a port, a modport or an
-  instance, also where one subroutine calls another. **More crossings are listed.** A call that is
+  instance, also where one subroutine calls another. A process that waits for a clocking block
+  (`always @(b.cb)`) is on the clock of that block; it had none. **More crossings are listed.** A call that is
   not followed (through several instances, upwards, or through a port of type `interface`) gives a
   warning, and so does an interface that is not in the build. No schema or IR version change. See
   [the rules](docs/usage/analyses.md#interface-calls).

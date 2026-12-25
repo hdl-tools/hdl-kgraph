@@ -202,7 +202,90 @@ def test_a_clocking_block_of_the_unit(tmp_path: Path, body: str, read: str) -> N
     assert not warnings
 
 
-_FAR = "is not followed; a crossing through it is not listed"
+_CB_IF = """interface bif(input logic ck);
+  logic d;
+  clocking cb0 @(posedge ck); input d; endclocking
+  clocking cb1 @(cb0); input d; endclocking
+  clocking cb2 @(ck); input d; endclocking
+  modport m(input d, ck, clocking cb0, cb1, cb2);
+endinterface
+"""
+
+
+@pytest.mark.parametrize("files", [1, 2], ids=["one_file", "two_files"])
+@pytest.mark.parametrize("port", ["bif b", "bif.m b"])
+@pytest.mark.parametrize(
+    ("process", "why"),
+    [
+        ("always_ff @(b.cb0) q <= b.d;", _BARE),
+        ("always @b.cb0 q <= b.d;", _BARE),
+        ("always @(b.cb0) q <= b.cb0.d;", _BARE),
+        ("always @(b.cb1) q <= b.d;", _BARE),  # its event is the other block
+        ("always @(b.cb0 iff !r) q <= b.d;", _BARE),
+        ("always_ff @(b.cb0 or posedge r) if (r) q <= 0; else q <= b.d;", _BARE),
+        ("logic n; always_ff @(b.cb0) begin n <= b.d; q <= n; end", _SYNC),
+        ("if (1) begin : g always_ff @(b.cb0) q <= b.d; end", _BARE),
+        ("always @(b.cb2) q <= b.d;", None),  # no edge, as in `always @(b.ck)`
+        ("always @(b.d) q = b.d;", None),
+    ],
+)
+def test_a_clocking_block_as_event(
+    tmp_path: Path, process: str, why: str | None, port: str, files: int
+) -> None:
+    """The process that waits for ``b.cb0`` runs on the clock of that block."""
+    text = (
+        "module tx(bif b, input logic ca, x); always_ff @(posedge ca) b.d <= x; endmodule\n"
+        f"module rx({port}, input logic r, output logic q);\n{process}\nendmodule\n"
+        "module top(input logic ca, cb, r, x, output logic q);\n"
+        "bif i(.ck(cb)); tx t(.b(i), .*); rx u(.b(i), .*); endmodule\n"
+    )
+    held = {"a.sv": text, "b.sv": _CB_IF} if files == 2 else {"a.sv": _CB_IF + text}
+    assert _payload(tmp_path, held) == ([("d", why)] if why else [], [])
+
+
+@pytest.mark.parametrize("files", [1, 2], ids=["one_file", "two_files"])
+@pytest.mark.parametrize(
+    ("body", "rows"),
+    [
+        (_BUS + "always_ff @(posedge cb) i.d <= d; always @(i.cb0) s <= i.d;", [("d", _BARE)]),
+        (_BUS + "always_ff @(posedge cb) i.d <= d; always @(top.i.cb0) s <= i.d;", [("d", _BARE)]),
+        (_BUS + "always_ff @(posedge ca) i.d <= d; always @(i.cb0) s <= i.d;", []),
+        (_BUS + "always @(i.cb0) m <= d; always_ff @(posedge cb) s <= m;", [("m", _BARE)]),
+        (
+            "clocking lc @(posedge cb); endclocking always_ff @(posedge ca) m <= d;\n"
+            "always @(lc) s <= m;",
+            [("m", _BARE)],
+        ),
+        (
+            "default clocking lc @(posedge cb); endclocking always_ff @(posedge ca) m <= d;\n"
+            "always @lc s <= m;",
+            [("m", _BARE)],
+        ),
+        (
+            _BUS + "clocking lc @(i.cb0); endclocking always_ff @(posedge cb) m <= d;\n"
+            "always @(lc) s <= m;",
+            [("m", _BARE)],
+        ),
+        (
+            "clocking lc @(posedge ca); endclocking always_ff @(posedge ca) m <= d;\n"
+            "always @(lc) s <= m;",
+            [],
+        ),
+    ],
+)
+def test_the_clocking_block_of_an_instance_as_event(
+    tmp_path: Path, body: str, rows: list[tuple[str, str]], files: int
+) -> None:
+    held = {"z.sv": _CB_IF, "a.sv": _top(body)}
+    if files == 1:
+        held = {"a.sv": _CB_IF + _top(body)}
+    assert _payload(tmp_path, held) == (rows, [])
+
+
+_FAR = (
+    "a call, or a wait for a clocking block, through several instances, upwards or through a "
+    "port of type `interface` is not followed; a crossing through it is not listed"
+)
 _ABSENT = "is not in the build: a crossing through it is not listed"
 
 
@@ -212,22 +295,35 @@ _ABSENT = "is not in the build: a crossing through it is not listed"
         (
             _LEAF + "module mid(input logic c, d); leaf u(.*); endmodule\n"
             + _top("mid x(.c(ca), .d);" + _FF + "s <= x.u.f();"),
-            f"t.sv: `x.u.f()` in `top`: a call through several instances, upwards or through "
-            f"a port of type `interface` {_FAR}",
+            f"t.sv: `x.u.f()` in `top`: {_FAR}",
         ),
         (
             "module ch(input logic c); logic r; always_ff @(posedge c) r <= top.g(); endmodule\n"
             + _top("always_ff @(posedge ca) m <= d; function logic g(); return m; endfunction\n"
                    "ch x(.c(cb));"),
-            f"t.sv: `top.g()` in `ch`: a call through several instances, upwards or through "
-            f"a port of type `interface` {_FAR}",
+            f"t.sv: `top.g()` in `ch`: {_FAR}",
         ),
         (
             _IF + "module ch(interface b, input logic c); logic r;\n"
             "always_ff @(posedge c) r <= b.get(); endmodule\n"
             + _top(_BUS + "always_ff @(posedge ca) i.d <= d; ch x(.b(i), .c(cb));"),
-            f"t.sv: `b.get()` in `ch`: a call through several instances, upwards or through "
-            f"a port of type `interface` {_FAR}",
+            f"t.sv: `b.get()` in `ch`: {_FAR}",
+        ),
+        (
+            _IF + "module mid(input logic c); bif i(.ck(c)); endmodule\n"
+            + _top("mid x(.c(cb)); always_ff @(posedge ca) m <= d; always @(x.i.cb0) s <= m;"),
+            f"t.sv: `x.i.cb0` in `top`: {_FAR}",
+        ),
+        (
+            _IF + "module ch(interface b, input logic d); logic r;\n"
+            "always_ff @(b.cb0) r <= d; endmodule\n"
+            + _top(_BUS + "always_ff @(posedge cb) m <= d; ch x(.b(i), .d(m));"),
+            f"t.sv: `b.cb0` in `ch`: {_FAR}",
+        ),
+        (
+            "module rx(nob b, input logic d); logic r; always_ff @(b.cb0) r <= d; endmodule\n"
+            + _top("nob i(.ck(ca)); always_ff @(posedge cb) m <= d; rx x(.b(i), .d(m));"),
+            f"`nob` (of `b.cb0` in `rx`) {_ABSENT}",
         ),
         (
             "module tx(nob b, input logic c, d); always_ff @(posedge c) b.d <= d; endmodule\n"
@@ -321,7 +417,7 @@ def test_the_fixture(tmp_path: Path, fixtures_dir: Path) -> None:
     folder = fixtures_dir / "interface_calls"
     files = {path.name: path.read_text() for path in sorted(folder.iterdir())}
     rows, warnings = _payload(tmp_path, files)
-    assert rows == [("a_q", _CHAIN), ("d", _CHAIN), ("d", _BARE), ("r", _BARE)]
+    assert rows == [("a_q", _CHAIN), ("d", _CHAIN), ("d", _BARE), ("m", _BARE), ("r", _BARE)]
     assert sorted(w.partition("`:")[0].partition(" (of")[0] for w in warnings) == [
         "`nob`",
         "design.sv: `y.v.f()` in `top",

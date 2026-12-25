@@ -2370,8 +2370,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     subroutine calls others, and with or without `import` in the modport. What a function reads is
     logic, as anywhere; a task that only copies is walked as if its body stood in the process.
     `b.cb.q` of a clocking block is the net `q`, and `x` of `input x = q;` too. The event of the block is no
-    clock of the process that uses it, so a crossing counts between the writer and that
-    process; a process that waits for the block itself (`@(b.cb)`) has no clock. Not followed, with a warning: a call through
+    clock of the process that only uses it, so a crossing counts between the writer and that
+    process. A process that waits for the block itself (`always @(b.cb)`, `@(i.cb)`, `@(cb)`) is on the
+    clock of the block's event. Not followed, with a warning: a call or such a wait through
     several instances (`x.u.f()`), upwards (`top.f()` in a unit below) or through a port of type `interface`.
   - Not followed: a name through a class or a `virtual interface`. An SDC object names the net of the instance
     (`u/q`), not the name in the code. One bit of a wide register that is read by name
