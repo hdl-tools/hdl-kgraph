@@ -14648,6 +14648,12 @@ class GraphDesign:
             if not inst.startswith("elab:"):
                 yield inst, port, d["attrs"].get("expr_text")
 
+    def parameters(self, unit: str) -> Iterator[tuple[str, dict[str, Any]]]:
+        for _n, d in self._g.nodes(data=True):
+            name = str(d["name"])
+            if d["kind"] is NodeKind.PARAMETER and decl_scope(d["qualified_name"], name) == unit:
+                yield name, d["attrs"]
+
     def nets(self, scope: str) -> list[str]:
         return [
             n

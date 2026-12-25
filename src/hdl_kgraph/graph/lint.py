@@ -268,7 +268,7 @@ def redundant_overrides(g: nx.MultiDiGraph) -> list[LintFinding]:
         if d["kind"] is not EdgeKind.PARAMETERIZES:
             continue
         param = g.nodes[param_id]
-        if param["kind"] is not NodeKind.PARAMETER:
+        if param["kind"] is not NodeKind.PARAMETER or param["attrs"].get("is_type"):
             continue
         default = param["attrs"].get("default")
         value = d["attrs"].get("value_text")

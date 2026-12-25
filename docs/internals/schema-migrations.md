@@ -1508,6 +1508,14 @@ database another version of the tool wrote (#526); until then such a register ha
 attr, table or metadata key changes. `clock_domains` can list more modules in
 `instance_contexts`. `update` rebuilds a database another version of the tool wrote (#526).
 
+### Type parameters are nodes, no bump (#586)
+
+`parameter type T = logic` is a PARAMETER node with the new optional attr `is_type: true`, the type as
+`default` and an `index` like the others, so the `index` of those behind it is one more than before
+and PARAMETERIZES edges of overrides by position lead to other nodes. A parameter without the keyword
+(`#(int K = 0)`) is a node, too. No table, column or IR encoding changes; `update` rebuilds a
+database another version of the tool wrote (#526).
+
 ### Constants of packages as indices need no bump (#587)
 
 A name that a unit does not declare, but a package that it imports or `$unit` has as a parameter or
