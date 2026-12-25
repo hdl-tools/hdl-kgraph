@@ -2118,12 +2118,15 @@ def _apply_delta_scoped(
     _check_endpoints(conn, {node_id for (node_id,) in node_deletes}, changed_srcs)
 
     # -- files / file_irs (PK path): scope = the touched/removed paths ---------
+    # And every file that is left out (`exclude`, too large): nothing depends on its
+    # content, so no change scan names it, but its row holds its size (#593).
+    left_out = {f.path for f in files if f.skipped_reason is not None}
     _upsert_by_path_scoped(
         conn,
         "files",
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        {f.path: _file_row(f) for f in files if f.path in touched_files},
-        touched_files,
+        {f.path: _file_row(f) for f in files if f.path in touched_files or f.path in left_out},
+        touched_files | left_out,
     )
     _upsert_by_path_scoped(
         conn,

@@ -420,6 +420,11 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **`update` stores the present size of a file that is left out of the build (#593).** The row of a
+  file that `exclude` or `max_file_size_kb` leaves out kept its old size when the file changed,
+  so `files` differed from that of a fresh build. An `update` that has something to do now writes
+  it; when only such a file changed, the database still counts as up to date. No schema or IR version change.
+
 - **A variable of a package or of `$unit` is followed into functions and tasks (#704).** A bare
   `v` of an imported package in a task or function of a module, and any variable that a
   package's own subroutine uses (`function g(); return v; endfunction`, called as `pk::g()`),
