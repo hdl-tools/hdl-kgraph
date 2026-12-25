@@ -80,6 +80,8 @@ def test_the_fixture(tmp_path: Path, fixtures_dir: Path) -> None:
         f"{_LOOP} always_comb t[g] = w[g]; sync1 u(cb, t[g], o[g]); end",
         f"{_LOOP} logic [1:0] s; always_ff @(posedge cb) s <= {{s[0], w[g]}};\n"
         "  assign o[g] = s[1]; end",
+        "always_ff @(posedge cb) m <= w; always_ff @(posedge cb) o <= t;\n"
+        "for (genvar g = 0; g < 4; g++) assign t[g] = m[g];",
         # Right before, too.
         "always_ff @(posedge cb) begin m <= w; o <= m; end",
         f"{_LOOP} sync1 u(cb, w[g], o[g]); end",
