@@ -46,6 +46,9 @@ Implementation notes:
     (``[[lhs, rhs, inverted], ...]``, #428), present only when non-empty and not
     in an ``if``/``case`` generate construct. With ``net_aliases`` it says through
     which nets a ``set_case_analysis`` value is carried.
+  - A combinational ``always`` without conditions that copies parts of nets
+    (``always_comb v = {b, a};``) has ``attrs["copies"]`` (``[[lhs, rhs], ...]``,
+    #664): the text of every assignment to the nets that it only copies to.
   - A gate or switch primitive (``and u(x, a, b);``, ``not``/``buf``,
     ``bufif*``/``notif*``, MOS, ``cmos`` and pass switches; not pull gates)
     is a PROCESS of its own per instance, ``<type>@<line>`` with

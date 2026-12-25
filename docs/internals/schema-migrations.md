@@ -1981,9 +1981,11 @@ again ([#526](#the-tool-that-wrote-the-database-needs-no-bump-526)). `SCHEMA_VER
 ### The bits of a copied vector need no bump (#664)
 
 #664 reads the attrs `net_aliases`, `part_copies`, `moves` and `assigns` that a PROCESS node
-has already, and the `typedef struct` of a port. Fewer rows in the `clock_domains` payload,
-and other `waived_launchers`; no attr, table, column, metadata key, payload key or IR
-encoding changes.
+has already, and the `typedef struct` of a port. The PROCESS of an `always_comb` or `always @*`
+that copies parts of nets has the new attr `copies`, `[[lhs, rhs], ...]`: `always_comb v = {b,
+a};`. Fewer rows in the `clock_domains` payload, and other `waived_launchers`; no table, column,
+metadata key, payload key or IR encoding changes. The first `update` since the tool changed
+parses the files again ([#526](#the-tool-that-wrote-the-database-needs-no-bump-526)).
 
 ### A false path on some bits of a vector needs no bump (#692)
 
