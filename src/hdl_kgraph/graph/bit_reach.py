@@ -592,7 +592,7 @@ class BitReach(Shapes):
                     made[lhs].update(data)
                     if op not in ("copy", "invert"):
                         other.add(lhs)
-                for to, of in {*facts.copies, *(move[:2] for move in facts.moves)}:
+                for to, of in dict.fromkeys(facts.copies):
                     out.append((read_net_expr(to), read_net_expr(of)))
             for target, source in out:
                 for name, _select in nets_in(target):
@@ -622,12 +622,15 @@ class BitReach(Shapes):
         onto = {sig for sigs in drives.values() for sig in sigs if roots[sig] == root}
         # The bits asked for have the same places in each name of the net.
         asked = self._span(want) if onto == {want[0]} or self._is_even(root) else None
+        here = {self._net_name(sig) for sig in onto}
         made = {name for to, _of in self._moves(proc) for name, _select in nets_in(to)}
-        if asked is None or not onto or not made.issuperset(map(self._net_name, onto)):
+        if asked is None or not onto or not made.issuperset(here):
             return None
         low, high = asked
         out: set[Demand] = set()
         for to, of in self._moves(proc):
+            if of[0] == "constant" or here.isdisjoint(name for name, _select in nets_in(to)):
+                continue
             for env in self._envs(proc, min(onto)):
                 left, right = self._laid_out(to, drives, env), self._laid_out(of, reads, env)
                 if left is None or right is None:

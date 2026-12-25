@@ -487,3 +487,67 @@ module w_overwritten (input logic ca, cb, d, e, input logic [1:0] i, output logi
   end
   always_ff @(posedge cb) p <= x[0];
 endmodule
+
+module w_concat_comb (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic a_q, b_q;
+  always_ff @(posedge ca) a_q <= d;
+  always_ff @(posedge cb) b_q <= e;
+  logic [1:0] x;
+  always_comb x = {a_q, b_q};
+  always_ff @(posedge cb) p <= x[1];
+endmodule
+
+module w_part_overwritten (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic [1:0] v;
+  always_ff @(posedge ca) v[1] <= d;
+  always_ff @(posedge cb) v[0] <= e;
+  logic [1:0] x;
+  always_comb begin
+    x = v;
+    x[0] = v[1];
+  end
+  always_ff @(posedge cb) p <= x[0];
+endmodule
+
+module w_copied_by_a_loop (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic [1:0] v;
+  always_ff @(posedge ca) v[1] <= d;
+  always_ff @(posedge cb) v[0] <= e;
+  logic [1:0] x;
+  always_comb begin
+    x = v;
+    for (int k = 0; k < 2; k++) x[k] = v[1-k];
+  end
+  always_ff @(posedge cb) p <= x[0];
+endmodule
+
+module w_copy_of_a_local (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic a_q, b_q;
+  always_ff @(posedge ca) a_q <= d;
+  always_ff @(posedge cb) b_q <= e;
+  logic [1:0] x;
+  always_comb begin
+    logic a_q;
+    a_q = b_q;
+    x = {a_q, 1'b0};
+  end
+  logic [1:0] y;
+  always_comb begin
+    logic t;
+    t = a_q;
+    y = {t, b_q};
+  end
+  always_ff @(posedge cb) p <= y[1];
+endmodule
+
+module w_compound (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic a_q, b_q;
+  always_ff @(posedge ca) a_q <= d;
+  always_ff @(posedge cb) b_q <= e;
+  logic [1:0] x;
+  always_comb begin
+    x = {b_q, b_q};
+    x |= {b_q, a_q};
+  end
+  always_ff @(posedge cb) p <= x[0];
+endmodule

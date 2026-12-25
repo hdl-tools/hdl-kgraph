@@ -395,3 +395,31 @@ module b_struct_output (input logic ca, cb, d, e, input logic [1:0] i, output lo
   always_ff @(posedge ca) q <= s.a;
   always_ff @(posedge cb) p <= s.b;
 endmodule
+
+module b_concat_comb (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic a_q, b_q;
+  always_ff @(posedge ca) a_q <= d;
+  always_ff @(posedge cb) b_q <= e;
+  logic [1:0] x;
+  always_comb x = {b_q, a_q};
+  always_ff @(posedge ca) q <= x[0];
+  always_ff @(posedge cb) p <= x[1];
+endmodule
+
+module b_copies_in_a_block (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic a_q, b_q;
+  always_ff @(posedge ca) a_q <= d;
+  always_ff @(posedge cb) b_q <= e;
+  logic [1:0] x;
+  logic [3:2] y;
+  logic z;
+  always_comb begin
+    x = '0;
+    x[0] = a_q;
+    x[1] = b_q;
+    {y[3], z} = ~x;
+    y[2] = z;
+  end
+  always_ff @(posedge ca) q <= y[2];
+  always_ff @(posedge cb) p <= y[3];
+endmodule

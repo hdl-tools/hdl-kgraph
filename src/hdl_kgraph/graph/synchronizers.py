@@ -372,8 +372,9 @@ class ProcFacts:
     #: to, of plain names (``attrs["net_aliases"]``, #198, ``attrs["moves"]``, #428).
     #: None of a process that some `ifdef or generate branch leaves out.
     moves: tuple[tuple[str, str, bool], ...] = ()
-    #: ``(target, source)``: the text of each ``assign`` of the process that copies nets
-    #: or parts of them (``attrs["net_aliases"]``, ``attrs["part_copies"]``, #661).
+    #: ``(target, source)``: the text of each assignment of an ``assign`` or combinational
+    #: process that copies or inverts nets or parts of them: ``attrs["copies"]`` (#664),
+    #: or ``net_aliases``, ``part_copies`` and ``moves``.
     copies: tuple[tuple[str, str], ...] = ()
 
 
@@ -435,8 +436,11 @@ def proc_facts_from(language: str | None, attrs: Mapping[str, Any]) -> ProcFacts
             *((str(lhs), str(rhs), bool(inv)) for lhs, rhs, inv in attrs.get("moves") or ()),
         ),
         copies=tuple(
-            (str(lhs), str(rhs))
-            for lhs, rhs in (*(attrs.get("net_aliases") or ()), *(attrs.get("part_copies") or ()))
+            (str(pair[0]), str(pair[1]))
+            for key in (
+                ["copies"] if "copies" in attrs else ["net_aliases", "part_copies", "moves"]
+            )
+            for pair in attrs.get(key) or ()
         ),
     )
 
