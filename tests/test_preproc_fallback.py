@@ -22,6 +22,7 @@ what remains, and a rejected fallback says why.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from pathlib import Path
 
@@ -43,6 +44,12 @@ from hdl_kgraph.storage.sqlite_store import SqliteStore
 
 _DIR = "preproc_fallback"
 _DEFINES = "pass the compile's defines (-D NAME or +define+NAME)"
+
+
+def _but_signals(warning: str) -> str:
+    """*warning* without the signals of the dropped branches (#737), which
+    test_branch_in_statement.py covers."""
+    return re.sub(r"crossings over signals of the skipped .*?; (?=pass the)", "", warning)
 
 
 def _closes(file: str, line: int, directive: str, branch: str = "") -> str:
@@ -256,11 +263,11 @@ def test_unit_falls_back_to_the_selected_branches(
 ) -> None:
     report = _build(tmp_path, fixtures_dir, design, defines)
     assert [name for name, _ in _nodes(tmp_path, NodeKind.INSTANCE)] == instances
-    assert report.preproc_warnings == warnings
+    assert [_but_signals(w) for w in report.preproc_warnings] == warnings
     assert report.parse_error_count == errors
     # The warnings are stored with the file, as every preprocessor warning.
     _g, files, _m = SqliteStore(default_db_path(tmp_path)).load()
-    assert next(f.warnings for f in files if f.path == design) == warnings
+    assert next(f.warnings for f in files if f.path == design) == report.preproc_warnings
 
 
 def test_fallback_keeps_spans_and_full_confidence(tmp_path: Path, fixtures_dir: Path) -> None:
@@ -632,7 +639,7 @@ def test_fallback_names_at_most_three_conditionals(tmp_path: Path) -> None:
     report = run_build(tmp_path)
     assert report.parse_error_count == 0
     assert report.preproc_warnings[-1].startswith("top.sv: both-branches text does not parse (")
-    assert report.preproc_warnings[-1].endswith(
+    assert _but_signals(report.preproc_warnings[-1]).endswith(
         "(`ifdef P0 at top.sv:2, `ifdef P1 at top.sv:8, `ifdef P2 at top.sv:14 and 1 more); "
         f"{_DEFINES} to choose the branches"
     )
