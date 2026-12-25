@@ -16137,8 +16137,6 @@ def test_incremental_matches_full_process_variables(
     assert updated == _tables(tmp_path)
 
 
-
-
 @pytest.mark.parametrize("back", [False, True])
 def test_incremental_matches_full_generate_stages(tmp_path: Path, back: bool) -> None:
     """A stage in a generate loop follows an edit of its index (#749)."""
