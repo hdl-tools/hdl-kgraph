@@ -105,6 +105,28 @@ endmodule
     assert {row[:2] for row in _rows(_build(tmp_path, text), text)} == {("top.b_q", "top.y")}
 
 
+_INPUT = """module cell2 (input logic c, d, output logic q);
+  logic i;
+  assign q = i;
+  always_ff @(posedge c) i <= d;
+endmodule
+module top (input logic ca, cb, d, output logic x);
+  logic w0, w1;
+  cell2 u0 (.c(ca), .d(d), .q(w0));
+  cell2 u1 (.c(ca), .d(w0), .q(w1));
+  always_ff @(posedge cb) x <= d;
+endmodule
+"""
+
+
+def test_an_input_beside_a_register(tmp_path: Path) -> None:
+    """`d` of the design is no output of `u0`, though both go into the port `d`."""
+    assert _rows(_build(tmp_path, _INPUT), _INPUT) == set()
+    # The register read in place is one.
+    text = _INPUT.replace("x <= d", "x <= w0")
+    assert {row[:2] for row in _rows(_build(tmp_path / "w", text), text)} == {("cell2.i", "top.x")}
+
+
 _UNSAFE = """module dst (input logic c, d, output logic q);
   always_ff @(posedge c) q <= d;
 endmodule
@@ -124,9 +146,7 @@ def test_right_drivers_tell_no_instances_apart(tmp_path: Path) -> None:
     assert payload["cdc_suspect_count"] == 1
     assert payload["instance_contexts"] == []
     # `b_q` read in place as well is no reason for a row from `a_q`.
-    text = _UNSAFE.replace("endmodule\n", "endmodule\n", 1).replace(
-        "  dst u1", "  logic z;\n  always_ff @(posedge cb) z <= b_q;\n  dst u1"
-    )
+    text = _UNSAFE.replace("  dst u1", "  logic z;\n  always_ff @(posedge cb) z <= b_q;\n  dst u1")
     rows = {row[:2] for row in _rows(_build(tmp_path / "z", text), text)}
     assert ("top.b_q", "top.z") in rows and ("top.a_q", "top.z") not in rows
 

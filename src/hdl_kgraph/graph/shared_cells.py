@@ -38,7 +38,7 @@ from hdl_kgraph.graph import clocks, synchronizers
 from hdl_kgraph.graph.bit_reach import BitReach
 
 #: How many ways into a crossing are looked at one by one. With more, the instances of
-#: the modules on them are told apart unseen.
+#: the modules on them are told apart unseen, whether a wrong driver is there or not.
 MAX_WAYS = 10_000
 
 
@@ -271,14 +271,15 @@ class _JoinedNets:
             for formal, outside in ports
             if where & outside or self._pieces.find(formal) in linked
         }
-        if not mixed and question == "drivers" and len(where) > 1:
+        if not mixed and question == "drivers" and where:
             mixed = self._between(name, where)
         return shared | mixed
 
     def _between(self, name: str, where: set[str]) -> set[str]:
         """The ports of *name* whose instances are connected to different ones of the
-        nets *where*, over nets that only pass them on: a hierarchical name that means
-        another net in each instance (#723)."""
+        nets *where*, or only some to one, over nets that only pass them on: a
+        hierarchical name that means another net in each instance, or an input of the
+        design beside a register behind an output port (#723)."""
         return {
             formal
             for formal, outside in self.ports[name]
@@ -307,7 +308,8 @@ class _JoinedNets:
     def strangers(self, crossing: clocks.Crossing) -> set[synchronizers.Question]:
         """The nets on the way into *crossing* that have a driver which does not get
         there in any instance: what it brings is of another one (#723). A way leaves a
-        module by the instance it came in by."""
+        module by the instance it came in by. With more than :data:`MAX_WAYS` of them the
+        instances are left out, and every net on the way is asked for."""
         sig, _driver, _launch, reader, domain, _conf = crossing
         index, find = self._index, self._pieces.find
         reads = [(sig, find(n)) for root, _c, n in index.reads.get(reader, ()) if root == sig]
@@ -317,12 +319,16 @@ class _JoinedNets:
                 self._walked.add((net, domain))
                 todo.append((name, net, ()))
         seen = set(todo)
+        depth = clocks.MAX_CONTEXT_DEPTH
         met: dict[str, set[str]] = defaultdict(set)  # net -> its pieces on the way
         while todo:
             name, net, path = todo.pop()
             met[name].add(net)
-            if len(seen) > MAX_WAYS:
-                return {(name, "drivers") for name in met}
+            if depth and len(seen) > MAX_WAYS:
+                depth = 0
+                todo = list({(name, net, ()) for name, net, _path in seen})
+                seen = set(todo)
+                continue
             ways: list[tuple[str, str, tuple[str, ...]]] = []
             for proc in index.drivers.get(name, ()):
                 if proc not in index.proc_domain and net in self._driven(proc, name):
@@ -333,15 +339,17 @@ class _JoinedNets:
                     up = [path[-1]] if path and path[-1] in used else used
                     rest = path[:-1] if path and path[-1] in used else path
                     ways += [(name, out, rest) for inst in up for out in used[inst]]
-                if len(path) < clocks.MAX_CONTEXT_DEPTH:
+                if len(path) < depth or not depth:
                     ways += [
-                        (name, find(port), (*path, inst))
+                        (name, find(port), (*path, inst) if depth else ())
                         for inst, nets in used.items()
                         if net in nets
                     ]
             fresh = set(ways) - seen
             seen |= fresh
             todo += fresh
+        if not depth:
+            return {(name, "drivers") for name in met}
         return {
             (name, "drivers")
             for name, nets in met.items()
