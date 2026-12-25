@@ -23,12 +23,13 @@ The smallest piece is written again that is a statement in each compile:
 * a statement between ``begin`` and ``end``, or an item of a ``case``, with all that
   hangs on it (``if (en)``, the ``else``);
 * the only statement of a process, which gets a ``begin`` and an ``end`` for that;
-* a whole process (branches in its event), an ``assign``, a net declaration with a value.
+* a whole process (branches in its event), an ``assign``, a net declaration with a value;
+* an instance with branches in front of its ports: its module, parameters, name, range.
 
-A header (of a module, a port list, a subroutine) or the name in front of an instance is
-not written twice, and neither is a statement whose text with all branches parses, one
-with more than :data:`MAX_CHOICES` choices, or one that is no statement in some choice.
-Then the text stays as it is, and :mod:`.fallback` drops the skipped branches.
+A header (of a module, a port list, a subroutine) is not written twice, and neither is a
+statement whose text with all branches parses, one with more than :data:`MAX_CHOICES`
+choices, or one that is no statement in some choice. Then the text stays as it is, and
+:mod:`.fallback` drops the skipped branches.
 """
 
 from __future__ import annotations
@@ -100,6 +101,7 @@ _CLOSING = frozenset(
     }
 )
 _WORD_RE = re.compile(r"\w+")
+_NAME_RE = re.compile(r"[A-Za-z_][\w$]*")
 
 
 class Token(NamedTuple):
@@ -256,6 +258,30 @@ def _inside(
         return branches[:depth] if depth else known
     held = {test.condition for test in known} | {""}
     return (*known, *(test for test in branches[:depth] if test.condition not in held))
+
+
+def _is_instance(words: Sequence[str]) -> bool:
+    """Whether *words* have the form of an instance: ``cell u (..);``,
+    ``cell #(..) u [1:0] (..);``. Whether they parse is not looked at."""
+
+    def behind(at: int) -> int:
+        """The place behind the bracket that opens at *at*."""
+        depth = 0
+        for place in range(at, len(words)):
+            depth += (words[place] in _OPENING) - (words[place] in _OPENING.values())
+            if not depth:
+                return place + 1
+        return len(words)
+
+    if words[-1] != ";" or not _NAME_RE.fullmatch(words[0]):
+        return False
+    at = behind(2) if words[1] == "#" else 1
+    if at >= len(words) or not _NAME_RE.fullmatch(words[at]):
+        return False
+    at += 1
+    while at < len(words) and words[at] == "[":
+        at = behind(at)
+    return at < len(words) and words[at] == "("
 
 
 class _Reader:
@@ -669,7 +695,11 @@ class _Reader:
                 if first in _NETS:
                     if "=" not in others:
                         return False
-                elif first != "assign" and first not in _PROCESSES:
+                elif (
+                    first != "assign"
+                    and first not in _PROCESSES
+                    and not _is_instance([first, *others])
+                ):
                     return False
         return all(self.parses(self.outline(choice.own, [choice]), kind) for choice in choices)
 

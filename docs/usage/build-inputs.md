@@ -622,12 +622,15 @@ read as if each branch held the whole statement, process or connection:
 - the event of a process: `` always_ff @(posedge `ifdef X ca `else cb `endif) ``;
 - the inside of a connection: `` .c(`ifdef X ca `else cb `endif) ``;
 - the only statement of a process without `begin` and `end`: `always_comb`, then
-  `` `ifdef X b = a; `else b = d; `endif ``.
+  `` `ifdef X b = a; `else b = d; `endif ``;
+- what stands in front of the ports of an instance (#763): its module, parameters, name or range,
+  with or without the first ports: `` `ifdef X fast u ( `else slow u ( `endif .c(ck), .d(a)); ``.
 
 `` `ifndef ``, `` `elsif ``, nested conditionals and several in one statement work the same way, up
 to 8 choices of a statement whose text does not parse with all of them. A crossing over a net of an
 `assign` or a connection has the mark (`only_with`); one over what only a skipped branch of a
 process reads, or over its clock, is listed at 0.6 without it, as between `begin` and `end`.
+The instances of #763 are listed as where each branch holds the whole instance: with no mark.
 
 A branch may test the macro of a branch around it again, for example through a header that is
 included there. The part that no compile reads (the inner `` `else `` of `` `ifdef X `ifdef X a
@@ -646,8 +649,8 @@ compile has stay, at 0.6.
 **What is not followed.** In these places only the code that the compile without defines has is
 read, for clocks as for data:
 
-- the header of an instance that is not whole in the branch:
-  `` `ifdef X dst u (.c(ca), `else dst u (.c(cb), `endif .d(a)); ``, or only the name of the module;
+- what stands in front of the ports of an instance, if that is directly behind the label of a
+  `case` generate item or a loop or `if` without `begin`, is a `bind`, or is of a gate (`and`, `or`);
 - the range of a declaration, and part of the header of a design unit or subroutine;
 - a statement with more than 8 choices.
 
