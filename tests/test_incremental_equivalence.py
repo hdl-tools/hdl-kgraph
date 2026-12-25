@@ -14509,6 +14509,40 @@ def test_the_writer_of_a_bit_edited(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert _listed_pairs(tmp_path) == []
 
 
+def test_what_a_register_glob_names_edited(tmp_path: Path) -> None:
+    """#705: only the names and the widths of the registers change, not the SDC."""
+    (tmp_path / "c.sdc").write_text(
+        "create_clock -name a -period 5 [get_ports ca]\n"
+        "create_clock -name b -period 7 [get_ports cb]\n"
+        "set_false_path -from [get_cells {u/ab_reg* u/v_reg[1?]}]\n"
+    )
+    leaf = (
+        "module leaf(input logic ca, cb, d, output logic q, r);\n"
+        "  logic ab_reg2;\n  logic [12:3] v;\n"
+        "  always_ff @(posedge ca) ab_reg2 <= d;\n"
+        "  always_ff @(posedge ca) v <= {10{d}};\n"
+        "  always_ff @(posedge cb) q <= ab_reg2;\n"
+        "  always_ff @(posedge cb) r <= v[12];\nendmodule\n"
+    )
+    (tmp_path / "leaf.sv").write_text(leaf)
+    (tmp_path / "top.sv").write_text(
+        "module top(input logic ca, cb, d, output logic q, r);\n  leaf u (.*);\nendmodule\n"
+    )
+    run_build(tmp_path)
+    assert _listed_pairs(tmp_path) == []
+    for text, rows in (
+        (leaf.replace("ab_reg2", "ab2"), 1),
+        (leaf.replace("v[12]", "v[9]"), 1),
+        (leaf.replace("v[12]", "v[2]").replace("[12:3] v", "[9:0] v"), 1),
+        (leaf.replace("[12:3] v", "word_t v"), 1),  # not known
+        (leaf.replace("always_ff @(posedge ca) v", "assign v").replace("v <=", "v ="), 0),
+        (leaf, 0),
+    ):
+        (tmp_path / "leaf.sv").write_text(text)
+        _assert_incremental_matches_full(tmp_path, text)
+        assert _listed_pairs(tmp_path) == ["ca -> cb"] * rows, text
+
+
 def test_a_vhdl_component_binding_edited(tmp_path: Path) -> None:
     """#686: the specification or the configuration alone decides which entity an
     instance is of, also when the entity's file comes later."""

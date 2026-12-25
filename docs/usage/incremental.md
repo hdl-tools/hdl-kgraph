@@ -442,7 +442,8 @@ you edited:
 - **False paths on some bits (#692).** Whether `-through [get_nets {w[0]}]` waives a crossing
   depends on the range of `w` and on the bits that the registers read and write. An HDL edit
   that makes a flop read `w[1]` too lists its crossing again, with a `sdc_partial_false_path`
-  entry, though the SDC file did not change.
+  entry, though the SDC file did not change. A glob (`{w_reg[1?]}`, `ab_reg*`, #705) is read
+  again as well: a new width or a new register `ab_reg2` changes what it names.
 - **Instance objects in false paths (#329).** Which flops a `get_cells
   u_sync` object stands for depends on the RTL: renaming the instance
   makes the object match nothing (its crossings listed again, the object
