@@ -3829,8 +3829,13 @@ def _edit_register_rename_y(p: Path) -> None:
 
 
 def _edit_register_sdc_capture(p: Path) -> None:
-    # -to qb_reg becomes -to qc_reg: a_q -> cb listed again, a_q -> cc waived.
-    _replace(p, "c.sdc", "-to [get_cells qb_reg]", "-to [get_cells qc_reg]")
+    # a_q[0] -> qb becomes a_q[1] -> qc: a_q -> cb listed again, a_q -> cc waived.
+    _replace(
+        p,
+        "c.sdc",
+        "-from [get_cells {a_q_reg[0]}] -to [get_cells qb_reg]",
+        "-from [get_cells {a_q_reg[1]}] -to [get_cells qc_reg]",
+    )
 
 
 @pytest.mark.parametrize(
@@ -3890,8 +3895,8 @@ def _edit_forms_reset_pin_to_data(p: Path) -> None:
 
 
 def _edit_inst_to_array(p: Path) -> None:
-    # w_reg becomes an instance array: w_reg[0] names its element, w listed
-    # again and the object said.
+    # w_reg becomes an instance array: w_reg[0] and w_reg[1] name its elements, w is
+    # listed again and the objects said, with the bits of w that are left (#692).
     _replace(p, "inst.sv", "output logic o, qv", "output logic [1:0] o, output logic qv")
     _replace(p, "inst.sv", "sub w_reg(.i(d[0]), .o(o));", "sub w_reg[1:0](.i(d[1:0]), .o(o));")
 
@@ -3902,7 +3907,13 @@ def _edit_inst_to_array(p: Path) -> None:
         ("forms", _edit_forms_scalar_to_vector, {"b_q"}, 0, ["zz_*_reg"]),
         ("forms", _edit_forms_reset_pin_to_data, {"r"}, 1, ["b_q_reg_0_", "zz_*_reg"]),
         ("forms", _edit_unrelated, {"b_q"}, 0, ["b_q_reg_0_", "zz_*_reg"]),
-        ("inst", _edit_inst_to_array, {"v", "w"}, 0, ["v_reg[1]", "w_reg[0]"]),
+        (
+            "inst",
+            _edit_inst_to_array,
+            {"v", "w"},
+            0,
+            ["v_reg[1]", "w_reg[0]", "w_reg[1]", "w_reg[0] w_reg[1] w_reg[2] w_reg[3]"],
+        ),
         ("inst", _edit_unrelated, {"v"}, 0, ["v_reg[1]"]),
     ],
     ids=["dc-scalar-to-vector", "reset-pin-to-data", "forms-unrelated", "to-array", "unrelated"],
@@ -7806,16 +7817,17 @@ def test_incremental_matches_full_source_clock_pin(
 
 
 def test_incremental_matches_full_flat_name_index(tmp_path: Path, fixtures_dir: Path) -> None:
-    """#530: update == build as HDL edits make ``m_s_reg[0]`` of a clean SDC file
-    a bit of the register ``s``, the instance ``s_reg[0]``, and a bit again."""
+    """#530: update == build as HDL edits make ``m_s_reg[0]`` and its three
+    neighbours in a clean SDC file the bits of the register ``s``, two of them
+    instances ``s_reg``, and all bits again."""
     text = (fixtures_dir / "sdc_flat_name_index" / "shadow.sv").read_text()
     leaf, mid, top = text.split("\nmodule ")[-3:]
     (tmp_path / "leaf.sv").write_text(f"module {leaf}")
     (tmp_path / "mid.sv").write_text(f"module {mid}\n".replace("leaf s_reg ", "leaf v "))
     (tmp_path / "top.sv").write_text(f"module {top}")
-    (tmp_path / "c.sdc").write_text(
-        (fixtures_dir / "sdc_flat_name_index" / "shadow.sdc").read_text()
-    )
+    sdc = (fixtures_dir / "sdc_flat_name_index" / "shadow.sdc").read_text()
+    names = " ".join(f"m_s_reg[{bit}]" for bit in range(4))
+    (tmp_path / "c.sdc").write_text(sdc.replace("m_s_reg[0]", names))
 
     def waived() -> list[str]:
         payload = json.loads(_clock_summary(tmp_path) or "{}")
@@ -7828,7 +7840,7 @@ def test_incremental_matches_full_flat_name_index(tmp_path: Path, fixtures_dir: 
     run_build(tmp_path)
     assert waived() == ["b_q"]
     for old, new, names in (
-        ("leaf v ", "leaf s_reg ", ["mid.s_reg[0]"]),
+        ("leaf v ", "leaf s_reg ", ["mid.s_reg[0]", "mid.s_reg[1]"]),
         ("leaf s_reg ", "leaf v ", ["b_q"]),
     ):
         _replace(tmp_path, "mid.sv", old, new)
@@ -11038,9 +11050,9 @@ def test_incremental_matches_full_dc_bit_instance(
     tmp_path: Path, fixtures_dir: Path, obj: str
 ) -> None:
     """#475: update == build when an HDL edit adds the instance array ``s_reg``
-    beside the register ``s``, puts index 0 past its bounds and removes it: the
-    object of a clean SDC file names the register, the element or nothing, and
-    the register again."""
+    beside the register ``s``, puts its indexes past 0 and 1 and removes it: the
+    objects of a clean SDC file name the register's two bits, the elements or
+    nothing, and the bits again."""
     src = fixtures_dir / "sdc_dc_bit_instance"
     text = (src / "mid.sv").read_text()
     leaf, mid, top = text.rsplit("\nmodule ", 2)
@@ -11049,6 +11061,7 @@ def test_incremental_matches_full_dc_bit_instance(
     (tmp_path / "mid.sv").write_text(f"module {mid.replace(array, '')}\n")
     (tmp_path / "top.sv").write_text(f"module {top}")
     line = f"set_false_path -to [get_{obj}]\n"
+    line += line.replace("_0_", "_1_")  # both bits of the register (#692)
     (tmp_path / "c.sdc").write_text((src / "clocks.sdc").read_text() + line)
 
     def check(waived: list[str]) -> None:
@@ -11062,8 +11075,8 @@ def test_incremental_matches_full_dc_bit_instance(
 
     run_build(tmp_path)
     check(["a_q"])
-    element = [] if obj.startswith("pins") else ["mid.s_reg[0]"]
-    past = array.replace("[1:0]", "[2:1]")
+    element = [] if obj.startswith("pins") else ["mid.s_reg[0]", "mid.s_reg[1]"]
+    past = array.replace("[1:0]", "[3:2]")
     for old, new, waived in (
         ("endmodule", array + "endmodule", element),
         (array, past, ["a_q"]),
@@ -13742,6 +13755,16 @@ _HIDDEN_CASES = {
         "always_ff @(posedge cb) a_q <= d;", "assign a_q = r | e;",
         {"n_flop", "logic_before_sync"}, {"n_flop", "logic_before_sync"},
     ),
+    # #685: logic behind the first flop of a cell on one bit of a vector.
+    "synchronizer_bits": (
+        "cdc_synchronizer_bits/top.sv", None, "z <= ov[0] & pe;", "z <= ov[0];",
+        {"n_flop", "logic_in_chain", "no_synchronizer"},
+        {"n_flop", "logic_in_chain", "no_synchronizer"},
+    ),
+    "synchronizer_bits_enable": (
+        "cdc_synchronizer_bits/top.sv", None, "if (en[1])", "if (en[0])",
+        {"n_flop", "logic_in_chain", "no_synchronizer"}, {"n_flop", "logic_in_chain", "handshake"},
+    ),
     # #658: a buffer on a clock and on data, which has no plain net on a port.
     "shared_clock_buffer": (
         "cdc_shared_clock_buffer/top.sv", None, ".i(a_q & e)", ".i(d & e)",
@@ -14663,3 +14686,160 @@ def test_a_vhdl_component_generic_edited(tmp_path: Path) -> None:
         (tmp_path / file).write_text(text)
         _assert_incremental_matches_full(tmp_path, f"{file}: {text}")
         assert _listed_pairs(tmp_path) == listed, text
+
+
+# -- #573: variables of a package and of $unit --------------------------------
+
+_PACKAGE_FILES = {
+    "pk.sv": "package pk;\n  logic v;\n  logic [7:0] w;\n  localparam K = 2;\nendpackage\n",
+    "outer.sv": "package outer;\n  import pk::*;\n  export pk::*;\nendpackage\n",
+    "unit.svh": "logic u;\n",
+    "wr.sv": (
+        "module wr(input logic c, d);\n"
+        "  always_ff @(posedge c) begin pk::v <= d; pk::w <= {8{d}}; end\nendmodule\n"
+    ),
+    "rd.sv": (
+        '`include "unit.svh"\n'
+        "module rd(input logic c, e, d, output logic q, s, output logic [7:0] r);\n"
+        "  import outer::*;\n  logic m;\n  logic [7:0] n;\n"
+        "  always_ff @(posedge e) u <= d;\n"
+        "  always_ff @(posedge c) begin m <= v; q <= m; n <= w; r <= n; s <= u; end\nendmodule\n"
+    ),
+    "sink.sv": (
+        "module sink(input logic c, d, output logic q);\n"
+        "  always_ff @(posedge c) q <= d;\nendmodule\n"
+    ),
+    "top.sv": (
+        "module top(input logic ca, cb, d, output logic q, p, s, output logic [7:0] r);\n"
+        "  wr u_w(.c(ca), .d);\n  rd u_r(.c(cb), .e(ca), .d, .q, .s, .r);\n"
+        "  sink u_f(.c(cb), .d(pk::v), .q(p));\nendmodule\n"
+    ),
+}
+
+
+def _write_package_files(root: Path) -> None:
+    for name, text in _PACKAGE_FILES.items():
+        (root / name).write_text(text)
+
+
+def _package_crossings(root: Path) -> list[tuple[str, str]]:
+    payload = json.loads(_clock_summary(root) or "{}")
+    return sorted(
+        (e["signal_name"], e["synchronizer"]["kind"] if e["synchronizer"] else e["why"])
+        for e in payload["cdc_suspects"]
+    )
+
+
+_ALL = [
+    ("u", "no_synchronizer"),
+    ("v", "n_flop"),
+    ("v", "no_synchronizer"),
+    ("w", "multi_bit_n_flop"),
+]
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["there", "back"])
+@pytest.mark.parametrize(
+    ("file", "old", "new", "without"),
+    [
+        ("pk.sv", "logic v;", "logic [3:0] v;", [("v", "n_flop")]),  # wider
+        ("pk.sv", "logic v;", "logic z;", [("v", "n_flop"), ("v", "no_synchronizer")]),
+        ("pk.sv", "logic v;", "localparam v = 1;", [("v", "n_flop"), ("v", "no_synchronizer")]),
+        ("pk.sv", "logic v;", "const logic v = 1;", [("v", "n_flop"), ("v", "no_synchronizer")]),
+        ("pk.sv", "logic v;", "// moved\n\n  logic v;", []),
+        ("pk.sv", "package pk;", "package pq;", _ALL[1:]),
+        ("pk.sv", None, None, _ALL[1:]),
+        ("outer.sv", "  export pk::*;\n", "", [("v", "n_flop"), _ALL[3]]),
+        ("outer.sv", None, None, [("v", "n_flop"), _ALL[3]]),
+        ("outer.sv", "export pk::*;", "export pk::v;", [_ALL[3]]),
+        ("wr.sv", "pk::v <= d;", "", [("v", "n_flop"), ("v", "no_synchronizer")]),
+        ("wr.sv", None, None, _ALL[1:]),
+        ("rd.sv", "m <= v;", "m <= pk::v;", []),
+        ("rd.sv", "  import outer::*;\n", "", [("v", "n_flop"), _ALL[3]]),
+        ("rd.sv", "logic m;", "logic m, v;", [("v", "n_flop")]),
+        ("top.sv", ".d(pk::v)", ".d(pk::w[pk::K])", [("v", "no_synchronizer")]),
+        ("unit.svh", "logic u;", "logic u2;", []),
+        ("sink.sv", "endmodule", "endmodule // same", []),
+    ],
+)
+def test_incremental_matches_full_package_variables(
+    tmp_path: Path, file: str, old: str | None, new: str | None, without: list, back: bool
+) -> None:
+    """The units that use a package mean other nets once its file is edited, comes or
+    goes, and none of them is parsed again."""
+    _write_package_files(tmp_path)
+    path, text = tmp_path / file, _PACKAGE_FILES[file]
+
+    def edit() -> None:
+        if old is None:
+            path.unlink()
+        else:
+            assert text.count(old) == 1
+            path.write_text(text.replace(old, new or ""))
+
+    if back:
+        edit()
+        run_build(tmp_path)
+        path.write_text(text)
+    else:
+        run_build(tmp_path)
+        edit()
+    _update(tmp_path)
+    updated, listed = _tables(tmp_path), _package_crossings(tmp_path)
+    if back:
+        assert listed == _ALL
+    else:
+        assert not set(without) & set(listed)
+        assert without or listed == _ALL
+    run_build(tmp_path)
+    assert updated == _tables(tmp_path)
+
+
+def test_only_an_edit_of_the_package_links_the_design_as_a_whole(tmp_path: Path) -> None:
+    _write_package_files(tmp_path)
+    run_build(tmp_path)
+    options = BuildOptions(bounded_link=_BOUNDED_LINK)
+    for file, whole in [("rd.sv", False), ("top.sv", False), ("pk.sv", True), ("wr.sv", False)]:
+        path = tmp_path / file
+        path.write_text(path.read_text() + "// edited\n")
+        report = run_update(tmp_path, options=options)
+        assert report.build is not None
+        assert report.build.incremental_link is not whole, file
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_random_edits_of_package_variables(tmp_path: Path, seed: int) -> None:
+    """Each update of a random sequence of edits is as a fresh build."""
+    rng = random.Random(573 + seed)
+    _write_package_files(tmp_path)
+    run_build(tmp_path)
+    names = ["pk::v", "v", "pk::w", "w", "u", "$unit::u", "outer::v", "pk::K", "gone::v", "m"]
+    kinds = ["logic {};", "logic [3:0] {};", "localparam {} = 1;", "const logic {} = 0;", ""]
+    for step in range(5):
+        file = rng.choice(sorted(_PACKAGE_FILES))
+        path = tmp_path / file
+        if path.exists() and rng.random() < 0.2:
+            path.unlink()
+        elif file == "pk.sv":
+            rows = [rng.choice(kinds).format(n) for n in ("v", "w")]
+            path.write_text(f"package pk; {' '.join(rows)} localparam K = 2; endpackage\n")
+        elif file in ("rd.sv", "wr.sv", "top.sv"):
+            text = _PACKAGE_FILES[file]
+            for name in ("pk::v", "m <= v", "n <= w", "u <="):
+                if name in text and rng.random() < 0.5:
+                    head = name.rpartition("<= ")[0]
+                    other = rng.choice(names)
+                    text = text.replace(
+                        name, "u <=" if name == "u <=" else head + "<= " * bool(head) + other
+                    )
+            if rng.random() < 0.3:
+                text = text.replace(
+                    "import outer::*;", rng.choice(["import pk::*;", "import pk::v;"])
+                )
+            path.write_text(text)
+        else:
+            path.write_text(_PACKAGE_FILES[file] + f"// {step}\n")
+        _update(tmp_path)
+        updated = _tables(tmp_path)
+        run_build(tmp_path)
+        assert updated == _tables(tmp_path), (seed, step, file)

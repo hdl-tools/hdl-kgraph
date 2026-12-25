@@ -123,9 +123,9 @@ _SPLIT_LISTED = {
         # Pin forms:
         ("-to [get_pins u_top_u_sync_q_reg/D]", [_TOP_Q], []),
         ("-to [get_pins gen_blk_1__u_sync_q_reg/D]", [_GEN1], []),
-        # Vivado and Design Compiler vector bit forms:
-        ("-to [get_cells {u_top_u_sync_qv_reg[0]}]", [_TOP_QV], []),
-        ("-to [get_cells u_top_u_sync_qv_reg_0_]", [_TOP_QV], []),
+        # Vivado and Design Compiler vector bit forms, both bits (#692):
+        ("-to [get_cells {u_top_u_sync_qv_reg[0] u_top_u_sync_qv_reg[1]}]", [_TOP_QV], []),
+        ("-to [get_cells {u_top_u_sync_qv_reg_0_ u_top_u_sync_qv_reg_1_}]", [_TOP_QV], []),
         # Flattened glob + folded register:
         ("-to [get_cells gen_blk_*__u_sync_q_reg]", [_GEN], []),
         # Array element folded register: sliced port decided (#369), shared port undecided:

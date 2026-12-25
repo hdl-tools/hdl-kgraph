@@ -68,13 +68,16 @@ from hdl_kgraph.graph.elements import (
     odd_connection,
     port_read_from,
 )
+from hdl_kgraph.graph.path_bits import ObjectBits
 from hdl_kgraph.graph.port_expressions import (
     ExpressionRow,
     PortExpression,
     is_expression,
     port_expressions,
 )
-from hdl_kgraph.graph.tie_copies import shape_derived
+from hdl_kgraph.graph.shapes import Shapes
+from hdl_kgraph.graph.tie_bits import tie_bits
+from hdl_kgraph.graph.tie_copies import OpenNets, shape_derived
 from hdl_kgraph.names import vhdl_name
 from hdl_kgraph.schema import CONFIDENCE_RESOLVED, Edge, EdgeKind, Language, NodeKind
 from hdl_kgraph.storage.sqlite_store import (
@@ -194,7 +197,7 @@ def clock_summary_sql(
         other_rows.append((taken, nets, rows, clocks.row_launchers(other)))
         collapsed = collapsed or bool(other_view.collapses)
         found: list[tuple[clocks.AliasView, list[rdc.RdcCrossing]]] = []
-        undecided: set[str] = set()
+        undecided = clocks.UnsettledPaths()
         passed: set[tuple[str, str]] = set()
         fed: dict[clocks.FedPin, set[str]] = {}
         _rdc_keys(
@@ -219,7 +222,7 @@ def clock_summary_sql(
         clocks.note_fed_through(other, fed)
         other_indexes.append(other)
         other_resets += [(taken.label, *each) for each in found]
-    rdc_undecided: set[str] = set()
+    rdc_undecided = clocks.UnsettledPaths()
     rdc_passed: set[tuple[str, str]] = set()
     rdc_fed: dict[clocks.FedPin, set[str]] = {}
     rdc_keys = _rdc_keys(
@@ -594,8 +597,13 @@ def _alias_bindings(conn: sqlite3.Connection) -> list[clocks.Binding]:
     """``(instance, formal, actual, confidence)``: SQL twin of ``clocks.alias_bindings``."""
     conn.create_function("strip", 1, lambda s: s.strip() if s else None)
     conn.create_function("vhdl_name", 1, lambda s: vhdl_name(s) if s else None)
-    return conn.execute(
-        """
+    names = conn.execute(
+        "SELECT '', src, dst, confidence FROM edges WHERE kind = ?", (EdgeKind.REFERS_TO.value,)
+    ).fetchall()
+    return (
+        names
+        + conn.execute(
+            """
         WITH a AS (
           SELECT e.src inst, e.dst actual, e.confidence conf,
                  json_extract(e.attrs,'$.expr_text') expr,
@@ -615,14 +623,15 @@ def _alias_bindings(conn: sqlite3.Connection) -> list[clocks.Binding]:
         JOIN edges d ON d.src=i.dst AND d.kind=?
         JOIN nodes p ON p.id=d.dst AND p.kind=? AND p.name=m.via
         """,
-        (
-            EdgeKind.READS.value,
-            EdgeKind.DRIVES.value,
-            EdgeKind.INSTANTIATES.value,
-            EdgeKind.DECLARES.value,
-            NodeKind.PORT.value,
-        ),
-    ).fetchall()
+            (
+                EdgeKind.READS.value,
+                EdgeKind.DRIVES.value,
+                EdgeKind.INSTANTIATES.value,
+                EdgeKind.DECLARES.value,
+                NodeKind.PORT.value,
+            ),
+        ).fetchall()
+    )
 
 
 def _select_bindings(conn: sqlite3.Connection) -> list[clocks.SelectBinding]:
@@ -837,6 +846,21 @@ class _SqlHierarchy:
 
     def implemented(self, ids: Iterable[str]) -> dict[str, list[str]]:
         return self._collect(ids, EdgeKind.IMPLEMENTS, outgoing=True)
+
+    def shared_nets(self) -> set[str]:
+        marks = ", ".join("?" for _ in clocks.SHARED_SCOPES)
+        return {
+            net
+            for (net,) in self._conn.execute(
+                "SELECT n.id FROM nodes s JOIN edges e ON e.src = s.id AND e.kind = ? "
+                f"JOIN nodes n ON n.id = e.dst AND n.kind = ? WHERE s.kind IN ({marks})",
+                (
+                    EdgeKind.DECLARES.value,
+                    NodeKind.SIGNAL.value,
+                    *(kind.value for kind in clocks.SHARED_SCOPES),
+                ),
+            )
+        }
 
     def kinds(self, ids: Iterable[str]) -> dict[str, str]:
         return _kinds_of(self._conn, set(ids))
@@ -1253,8 +1277,15 @@ def _rdc_keys(
             }
         )
 
+    design = _SqlBitFacts(conn)
     safe = _declared_safe_crossings(
-        conn, view, names, sdc_inactive, sources=generated_sources or {}, top=top_ports
+        conn,
+        view,
+        names,
+        sdc_inactive,
+        sources=generated_sources or {},
+        top=top_ports,
+        shapes=functools.cache(lambda: Shapes(design.design, design.names)),
     )
     keys = rdc.finish_rdc(
         index,
@@ -1276,7 +1307,7 @@ def _rdc_keys(
         found,
         others,
         flow,
-        _SqlBitFacts(conn),
+        design,
     )
     if passed is not None:
         passed |= safe.paths.passed
@@ -1640,6 +1671,8 @@ def _declared_safe_crossings(
     sources: clocks.GeneratedSources | None = None,
     uncovered: set[str] | None = None,
     top: Container[tuple[str, str, str]] = (),
+    *,
+    shapes: Callable[[], Shapes],
 ) -> clocks.DeclaredSafe:
     """SDC-declared safe crossings from SQLite (M10), mirroring
     :func:`hdl_kgraph.graph.clocks._declared_safe_crossings`: ``(async clock-root
@@ -1713,6 +1746,7 @@ def _declared_safe_crossings(
             elements: set[tuple[str, str]] = set()
             pins: dict[tuple[str, str], set[tuple[str, str]]] = defaultdict(set)
             pin_paths: list[tuple[str, str, clocks.PinPath]] = []
+            bits = ObjectBits(shapes)  # #692
             edges = conn.execute(
                 "SELECT json_extract(e.attrs, '$.query'), json_extract(e.attrs, '$.via'), "
                 "json_extract(e.attrs, '$.selects'), e.rowid, e.dst, dn.kind, "
@@ -1747,6 +1781,7 @@ def _declared_safe_crossings(
                         else clocks.PORT_KEPT
                     )
                     obj_roots = frozenset(objects.roots(dst, str(query or ""), obj[1], reg_via))
+                    obj_roots = bits.take(obj, str(dst), str(query or ""), obj_roots)
                     if state in (
                         clocks.PORT_KEPT,
                         clocks.PORT_WARNED,
@@ -1784,6 +1819,8 @@ def _declared_safe_crossings(
             for box_pattern, box in box_objects.get(tc_id, ()):
                 box_roots = frozenset(objects.roots(box.net, box.query, box_pattern, box.via))
                 boxed = clocks.black_box_false_path_objects(attrs, box_pattern, box_roots)
+                for role, *_rest in boxed:
+                    bits.take((role, box_pattern), box.net, box.query, box_roots)
                 found.extend((obj, False) for obj in boxed)
                 if clocks.undecided_box(objects, box) or objects.merged(box_roots):
                     elements.update((role, box_pattern) for role, *_rest in boxed)  # #416
@@ -1799,6 +1836,7 @@ def _declared_safe_crossings(
                 applied_wrong,
                 pins,
                 pin_paths,
+                bits,
             )
     return clocks.DeclaredSafe(async_pairs, *paths.covered(uncovered), paths)
 
@@ -1969,6 +2007,11 @@ def _sql_generated_misses(
     )
 
 
+#: SQL twin of :func:`hdl_kgraph.ids.is_named`.
+_NAMED = (
+    "COALESCE(json_extract(attrs, '$.unresolved'), 0) = 0 "
+    "AND json_extract(attrs, '$.refers_to') IS NULL AND json_extract(attrs, '$.shared') IS NULL"
+)
 #: A node that no generate block declares (#476).
 _OUTSIDE_BLOCKS = "COALESCE(json_array_length(attrs, '$.generate'), 0) = 0"
 
@@ -1976,10 +2019,7 @@ _OUTSIDE_BLOCKS = "COALESCE(json_array_length(attrs, '$.generate'), 0) = 0"
 def _sql_named(conn: sqlite3.Connection) -> Callable[[str, str], list[str]]:
     """The *named* lookup of :func:`hdl_kgraph.graph.clocks.sdc_inactive`
     (#283, #295), mirroring :func:`hdl_kgraph.graph.clocks.graph_named`."""
-    parsed = (
-        "COALESCE(json_extract(attrs, '$.unresolved'), 0) = 0 "
-        "AND COALESCE(json_extract(attrs, '$.source'), '') != 'elaborated'"
-    )
+    parsed = f"{_NAMED} AND COALESCE(json_extract(attrs, '$.source'), '') != 'elaborated'"
 
     def named(query: str, name: str) -> list[str]:
         if query == "ports":
@@ -2280,10 +2320,9 @@ def _sql_nets_named(
     leaf is one indexed lookup (and, with *any_case*, one for the VHDL nets
     it names in any case, #423); a glob scans the PORT/SIGNAL names."""
     kinds = (NodeKind.PORT.value, NodeKind.SIGNAL.value)
-    parsed = (
-        "COALESCE(json_extract(attrs, '$.unresolved'), 0) = 0 "
-        "AND COALESCE(json_extract(attrs, '$.source'), '') != 'elaborated'"
-    ) + (f" AND {_OUTSIDE_BLOCKS}" if any_case else "")
+    parsed = (f"{_NAMED} AND COALESCE(json_extract(attrs, '$.source'), '') != 'elaborated'") + (
+        f" AND {_OUTSIDE_BLOCKS}" if any_case else ""
+    )
     vhdl = Language.VHDL.value
 
     def nets_named(leaf: str, glob: bool) -> list[str]:
@@ -2316,6 +2355,19 @@ def _sql_nets_named(
         ]
 
     return nets_named
+
+
+def _sql_sourceless_pins(conn: sqlite3.Connection) -> list[tuple[str, str]]:
+    """:func:`hdl_kgraph.graph.clocks.graph_sourceless_pins` from SQLite."""
+    return [
+        (str(inst), str(text or ""))
+        for inst, text in conn.execute(
+            "SELECT e.src, json_extract(e.attrs, '$.expr_text') FROM edges e "
+            "JOIN nodes dn ON dn.id = e.dst WHERE e.kind = ? "
+            "AND COALESCE(json_extract(dn.attrs, '$.unresolved'), 0)",
+            (EdgeKind.CONNECTS.value,),
+        )
+    ]
 
 
 def _sql_black_box_nets(
@@ -2623,7 +2675,12 @@ def _cdc_suspects(
     ]
     # The modules with a tied net on some instances only (#657).
     named: dict[str, set[ties.Naming]] = {}
-    clocks.case_analysis_ties(case_refs, lambda: _SqlHierarchy(conn), names.name, tops, named=named)
+    bit_facts = views.bit_facts
+    shapes = functools.cache(lambda: Shapes(bit_facts.design, bit_facts.names))
+    case_values = {ref[0]: ref[4] for ref in case_refs}
+    first = clocks.case_analysis_ties(
+        case_refs, lambda: _SqlHierarchy(conn), names.name, tops, named=named
+    )
     scope = ties.tie_scope(
         named,
         bindings,
@@ -2631,23 +2688,38 @@ def _cdc_suspects(
         lambda: _SqlHierarchy(conn, inactive),
         names.name,
         lambda: views.directions,
+        tie_bits(first, named, case_values, shapes),
+        OpenNets(lambda: _sql_sourceless_pins(conn), lambda: _SqlHierarchy(conn)),
     )
     if ties.apart(scope.modules, view):
         view = views.clock_view(inactive, taken, scope.modules)
 
     reach: list[BitReach] = []
 
+    def reach_of(index: clocks.CdcIndex, view: clocks.AliasView) -> BitReach:
+        if not reach:
+            reach.append(BitReach(bit_facts, index, view, facts))
+        return reach[0].again(index, view)
+
     def analyse(view: clocks.AliasView) -> shared_cells.Analysis:
         half_ids: set[str] = set()
         matched: set[tuple[str, str]] = set()
         case_ambiguous: dict[tuple[str, str], list[str]] = {}
         safe = _declared_safe_crossings(
-            conn, view, names, inactive, sources=sources, uncovered=half_ids, top=top
+            conn,
+            view,
+            names,
+            inactive,
+            sources=sources,
+            uncovered=half_ids,
+            top=top,
+            shapes=shapes,
         )
         objects = clocks.SdcObjects(
             view, lambda: _SqlHierarchy(conn, inactive), names.name, black_box
         )
         namings: dict[str, set[ties.Naming]] = {}
+        unread: set[tuple[str, str]] = set()
         tied = clocks.case_analysis_ties(
             case_refs,
             lambda: _SqlHierarchy(conn),
@@ -2664,18 +2736,21 @@ def _cdc_suspects(
             reads,
             drives,
             resets_whole,
-            ties.Ties(tied, (n for n, by in namings.items() if scope.pin(n, by)), scope),
+            ties.Ties(
+                tied,
+                (n for n, by in namings.items() if scope.pin(n, by)),
+                scope,
+                tie_bits(tied, namings, case_values, shapes, unread),
+                reach_of,
+                unread,
+            ),
             facts,
             defer=True,
         )
         facts.seed(index, raw)
-        if reach:
-            bits = reach[0].again(index, view)
-        else:
-            bits = BitReach(views.bit_facts, index, view, facts)
-        reach[:] = [bits]
+        bits = safe.paths.reach = reach_of(index, view)
         raw = synchronizers.refine_crossings(index, raw, facts, clocks.base_id, bits)
-        unheld = ties.not_held(namings, index.static_nets, matched)
+        unheld = ties.not_held(namings, index, matched)
         return shared_cells.Analysis(
             raw, index, safe, objects, half_ids, matched, case_ambiguous, bits, unheld
         )
@@ -2705,7 +2780,7 @@ def _cdc_suspects(
         if joint or safe.paths.hier_pins  # #391: a pin note's flop
         else set()
     )
-    undecided: set[str] = set()
+    undecided = clocks.UnsettledPaths()
     cones = synchronizers.launch_cones(index, facts, clocks.base_id)
     raw, waived = clocks.timed_launchers(index, raw, safe, resets, cones, undecided)
     # Attrs are needed only for the suspect signal (name/file/line) and the
@@ -2761,7 +2836,7 @@ def _cdc_suspects(
         views.bit_facts.design, index, view, names.name, classes, masters, facts
     )
     syncs, unsyncs = synchronizers.classify_with_reasons(
-        index, raw, facts, clocks.base_id, elements, settled.joined
+        index, raw, facts, clocks.base_id, elements, settled.joined, found.bits
     )
     branches = synchronizers.branch_alternatives(raw, syncs, facts, clocks.base_id)
     clock_ambiguous: dict[clocks.ClockDecl, list[str]] = {}
@@ -2812,6 +2887,7 @@ def _cdc_suspects(
         set(constraint_notes),
         clocks.register_roots(index),
         clocks.clocked_processes(index),
+        shapes,
     )
     # The crossings waived only through the sub-module matches of a get_ports
     # object that also matches a top-level port (#294).
@@ -2825,11 +2901,19 @@ def _cdc_suspects(
     )
     sub_safe = (
         _declared_safe_crossings(
-            conn, view, names, inactive, clocks.mixed_port_drops(mixed), sources, top=top
+            conn,
+            view,
+            names,
+            inactive,
+            clocks.mixed_port_drops(mixed),
+            sources,
+            top=top,
+            shapes=shapes,
         )
         if mixed
         else safe
     )
+    sub_safe.paths.reach = found.bits
     all_waived: list[tuple[clocks.Crossing, bool]] = []
     index.sdc_inactive = inactive
     index.generated_sources = sources

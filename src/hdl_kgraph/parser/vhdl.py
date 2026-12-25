@@ -601,7 +601,7 @@ class _Walker(_WalkerBase[_Scope]):
                 and (first.type == "identifier" or is_library_name(first))
                 and edge_function(node) is None
             ):
-                out.append((vhdl_name(self._text(first)), node))
+                out.append((self._net_name(node, first), node))
             for child in node.children:
                 if child.is_named and child is not first:
                     self._collect_names(child, out)
@@ -669,7 +669,16 @@ class _Walker(_WalkerBase[_Scope]):
         root = next((c for c in target.children if c.is_named), None)
         if root is None or not (root.type == "identifier" or is_library_name(root)):
             return ""
-        return vhdl_name(self._text(root))
+        return self._net_name(target, root)
+
+    def _net_name(self, name: TSNode, first: TSNode) -> str:
+        """The net that the ``name`` node *name* is of, by its *first* identifier:
+        ``work.pk.v`` for a signal of a package (#573)."""
+        root = vhdl_name(self._text(first))
+        steps = [first, *self._children(name, "selection")]
+        if root != "work" or len(steps) < 3:
+            return root
+        return ".".join(vhdl_name(self._text(step).lstrip(". ")) for step in steps[:3])
 
     def _aggregate_targets(self, aggregate: TSNode) -> list[TSNode]:
         out: list[TSNode] = []
