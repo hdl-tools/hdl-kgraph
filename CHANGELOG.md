@@ -771,6 +771,10 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **One bit of a bus that instances drive bit by bit is an `n_flop` (#811).** With
+  `rg u1 (.c(ca), .d(d), .q(w[1]));` two flops on `w[1]` read `multi_bit_n_flop`, for the width of
+  `w`. Now the bits of `w` that get into the clock count; two of them stay a bus, also with a
+  synchronizer each. No schema or IR version change; needs a rebuild, which `update` does.
 - **A VHDL signal named with its package counts as that signal (#804).** Behind `use work.pk;`,
   `pk.s` was read as a field of a net `pk` that nothing declares: a crossing from `s`, or into a
   process clocked by `pk.ck`, was missing without a warning. So was one into a process clocked by

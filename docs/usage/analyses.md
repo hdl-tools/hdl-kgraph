@@ -1643,6 +1643,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   together, also those read in place. One bit stays an `n_flop`, however many synchronizers
   take it, and so do registers of one bit and two bits that go to two clocks. Bits that are not known, as in
   whose bounds have no value, count as a bus; one bit whose index has no value (`q[K]`) is one bit.
+  With an instance per bit in front of the bus (`rg u1 (.c(ca), .d(d), .q(w[1]));`) all bits of
+  `w` count in the same way: `w[1]` alone is an `n_flop`, `w[0]` and `w[1]` are a bus (#811).
 
   **A register that bundles unrelated bits** (two status bits, or the input pins that a test
   harness shifts through one register) reads as a bus, too: nothing in the design says that no one

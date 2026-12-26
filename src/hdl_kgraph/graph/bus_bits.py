@@ -42,6 +42,14 @@ class BusBits:
         self._several: dict[tuple[str, str, str], bool] = {}
         #: The registers of :attr:`_taken` that a process reads through more than one bit.
         self._beside: dict[tuple[str, str], set[str]] = defaultdict(set)
+        #: The parts that get across of each net on the way from a register to a reader,
+        #: and the nets on the ways of each register.
+        self._passed: dict[tuple[str, str], dict[str, set[Part]]] = defaultdict(
+            lambda: defaultdict(set)
+        )
+        self._ways: dict[tuple[str, str], dict[str, set[str]]] = defaultdict(
+            lambda: defaultdict(set)
+        )
 
     def several(self, register: str, launch: str, capture: str) -> bool:
         """Whether more than one bit of the net *register*, or bits that are not
@@ -51,15 +59,23 @@ class BusBits:
             self._several[asked] = self._compare(*asked)
         return self._several[asked]
 
-    def one_bit(self, register: str, launch: str, capture: str) -> bool:
+    def one_bit(self, register: str, launch: str, capture: str, single: bool = False) -> bool:
         """Whether one bit of the net *register*, and it is known which, gets from the
         clock *launch* into *capture*, and nothing reads it there beside other bits
         (#752). Not a register without a range, which is wide for its type name: a one-bit
-        type stays a bus, on the safe side (#514)."""
+        type stays a bus, on the safe side (#514). A *single* one is known to have one bit,
+        and is one if no other bit of a net on its way gets into *capture* (#811)."""
         parts = {bits.part for bits in self._bits_of(register, launch, capture)}
         return (
             self._is_one(register, parts)
-            and all(map(self._reach.box, parts))
+            and (
+                all(
+                    self._is_one(net, self._passed[launch, capture][net])
+                    for net in self._ways[launch, capture][register]
+                )
+                if single
+                else all(map(self._reach.box, parts))
+            )
             and register not in self._beside[launch, capture]
             and not self._reach.is_shared_out(register)
         )
@@ -78,8 +94,12 @@ class BusBits:
             taken: dict[str, set[Launched]] = defaultdict(set)
             for proc, net in sorted(self._readers[key]):
                 found = self._reach.launched(proc, net, launch)
+                crossed = self._reach.crossed(proc, net, launch) if found else ()
+                for held, part in crossed:
+                    self._passed[key][held].add(part)
                 for bits in found:
                     taken[bits.net].add(bits)
+                    self._ways[key][bits.net].update(held for held, _part in crossed)
                 if not self._is_one(net, self._reach.demands(proc, net)):
                     self._beside[key].update(bits.net for bits in found)
             self._taken[key] = taken

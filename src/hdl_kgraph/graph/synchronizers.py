@@ -1941,13 +1941,16 @@ class _Classifier:
     def _one_bit(self, register: str, launch: str, capture: str) -> bool:
         """Whether all of the wide *register* that crosses into *capture* is
         one constant element of one bit (#548), or one bit through copies, part
-        selects and ports with known bounds (#752)."""
+        selects and ports with known bounds (#752). Also whether a *register* of one
+        bit is all that crosses of the bus it is a bit of on its way (#811)."""
         self._readers(register)
         if self._elements is None:
             return False
+        held = self._facts.net(self._base(register))
+        single = held is not None and not held.wide
         if (
             self._buses is not None
-            and self._buses.one_bit(register, launch, capture)
+            and self._buses.one_bit(register, launch, capture, single)
             and self._elements.sees_all(register, capture)
         ):
             return True

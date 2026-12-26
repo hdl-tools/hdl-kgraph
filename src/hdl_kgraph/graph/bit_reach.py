@@ -174,6 +174,7 @@ class BitReach(Shapes):
         self._behind: dict[tuple[str, str, Part], frozenset[Demand]] = {}
         self._clocks: dict[Demand, bool] = {}
         self._launched: dict[tuple[str, str, str], frozenset[Launched]] = {}
+        self._crossed: dict[tuple[str, str, str], frozenset[tuple[str, Part]]] = {}
 
     # -- parts of nets --------------------------------------------------------- #
     def _steps(self, sig: str, text: str, env: Env | None) -> Steps:
@@ -1076,7 +1077,14 @@ class BitReach(Shapes):
                         seen |= before
                         todo += sorted(before)
             self._launched[key] = frozenset(found)
+            self._crossed[key] = frozenset((net, part) for net, part, _link in seen)
         return self._launched[key]
+
+    def crossed(self, proc: str, root: str, launch: str = "") -> frozenset[tuple[str, Part]]:
+        """The nets on the way that :meth:`launched` goes, from *root* to the registers,
+        each with a part of it that *proc* reads (#811)."""
+        self.launched(proc, root, launch)
+        return self._crossed[proc, root, launch]
 
     def takes(self, reader: str, root: str, register: str, clock: str) -> bool:
         """Whether *reader* reads a bit of the net *root* that is made of one that the
