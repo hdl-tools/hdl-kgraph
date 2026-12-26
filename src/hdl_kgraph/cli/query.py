@@ -37,6 +37,7 @@ from hdl_kgraph.graph.clocks import (
 )
 from hdl_kgraph.graph.pin_flops import pin_hint
 from hdl_kgraph.graph.synchronizers import is_unsynchronized
+from hdl_kgraph.parser import clock_macros
 from hdl_kgraph.schema import NodeKind
 from hdl_kgraph.storage.query import GraphQuery
 from hdl_kgraph.storage.sqlite_store import SchemaVersionError
@@ -166,6 +167,14 @@ def _cdc_unread_note(payload: dict) -> str:
     if more > 0:
         lines.append(f"warning: and in {more} more file(s) (`hdl-kgraph status --errors`)")
     return "\n".join(lines)
+
+
+def _cdc_macro_note(payload: dict) -> str:
+    """The warning for clocks that a macro picks otherwise in another build, else ``""``."""
+    text = clock_macros.describe(
+        payload.get("macro_clocks", []), payload.get("macro_clock_count", 0)
+    )
+    return f"warning: {text}" if text else ""
 
 
 def _cdc_static_note(payload: dict) -> str:
@@ -635,7 +644,8 @@ def clock_domains_cmd(db_path: Path | None, as_json: bool) -> None:
     if not domains:
         click.echo("no clocked processes found")
         return
-    for warning in filter(None, (_cdc_unread_note(payload), _cdc_degraded_warning(payload))):
+    notes = (_cdc_unread_note(payload), _cdc_macro_note(payload), _cdc_degraded_warning(payload))
+    for warning in filter(None, notes):
         click.echo(warning)
     for domain in domains:
         label = domain["clock"]
@@ -793,6 +803,7 @@ def cdc_cmd(db_path: Path | None, as_json: bool) -> None:
         n
         for n in (
             _cdc_unread_note(payload),
+            _cdc_macro_note(payload),
             _cdc_capped_note(payload),
             _cdc_static_note(payload),
             _cdc_same_clock_note(payload),
@@ -916,9 +927,8 @@ def rdc_cmd(db_path: Path | None, as_json: bool) -> None:
     unmatched = _cdc_unmatched_note(payload)
     if unmatched:
         click.echo(unmatched)
-    unread = _cdc_unread_note(payload)
-    if unread:
-        click.echo(unread)
+    for warning in filter(None, (_cdc_unread_note(payload), _cdc_macro_note(payload))):
+        click.echo(warning)
     entries = keys.get("rdc_crossings", [])
     if not entries:
         click.echo("no reset-domain crossings found")

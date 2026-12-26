@@ -358,6 +358,11 @@ def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
         files, `unread_statement_count` counts them): those statements are not
         in the graph, so crossings over these nets may be missing. Read them
         in the RTL.
+        `macro_clocks`, present only then, holds the places where a macro
+        picks the clock and has another text in another build (first 5,
+        `macro_clock_count` counts them): `clock` is what this graph has,
+        `other` what it is `compiles` ("with FPGA"). Crossings that only that
+        build has are not listed; they need a build with its defines.
         `clock_capped_count`, present only when above 0, counts crossings NOT
         listed because they are launched more than one combinational process
         before a net that carries a clock to a clock pin (a gated clock, a

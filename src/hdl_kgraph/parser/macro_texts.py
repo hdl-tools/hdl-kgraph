@@ -17,7 +17,7 @@ from its own text and that a compile which reads the code there can have.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -144,25 +144,43 @@ class MacroTexts:
                     for tests, text in texts
                 )
 
-    def differs(
+    def others(
         self, name: str, macro: MacroDef | None, plain: MacroDef | None, where: Tests | None
-    ) -> bool:
-        """Whether a compile that reads code *where* these tests hold can have another
-        text of *name* than *macro*. *plain* is what the compile without defines has."""
+    ) -> Iterator[tuple[str, MacroDef]]:
+        """The texts of *name* other than *macro* that a compile can have which reads code
+        *where* these tests hold, each with the compiles that have it. *plain* is what the
+        compile without defines has."""
         if where == (NEVER,):
-            return False
+            return
         held = {test: holds for test, holds in where or () if (test, holds) != LOST}
         later: list[Tests] = []
         for tests, text in reversed(self.known.get(name, (((), plain),))):
             if text is not None and _text(text) != _text(macro) and _possible(tests, held, later):
-                return True
+                yield _compiles(tests, held, later), text
             if LOST not in tests:
                 later.append(tests)
-        return False
 
 
 def _text(macro: MacroDef | None) -> tuple[str, str] | None:
     return None if macro is None else (repr(macro.params), macro.body)
+
+
+def _compiles(tests: Tests, held: Mapping[str, bool], later: list[Tests]) -> str:
+    """The compiles where *tests* hold beside *held*, and none of *later*, in words:
+    ``with FPGA``."""
+    found = [test for test in tests if test[0] not in held] or list(tests)
+    held = {**held, **dict(tests)}
+    for others in later:
+        if any(held.get(test, holds) != holds for test, holds in others):
+            continue
+        free = [test for test in others if test[0] not in held]
+        if len(free) != 1:
+            return "in another build"
+        found.append((free[0][0], not free[0][1]))
+    found = list(dict.fromkeys(found))
+    if not found or LOST in found:
+        return "in another build"
+    return " and ".join(f"{'with' if holds else 'without'} {test}" for test, holds in found)
 
 
 def _sorted(tests: Iterable[tuple[str, bool]]) -> Tests:

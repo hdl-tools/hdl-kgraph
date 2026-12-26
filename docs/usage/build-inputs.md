@@ -321,7 +321,22 @@ always_ff @(posedge `CAP_CLK) ... // clk_b
 - A macro that only skipped branches define keeps its text, the last one read:
   there is no other to choose from.
 - So a problem that only the FPGA build has in shared code is found by building
-  with `-D FPGA`. No warning points at it.
+  with `-D FPGA`.
+- <a id="clock-macros"></a>**If such a macro picks a clock, a warning says so.** The
+  crossings that only the other build has are not listed, as in the example above:
+
+  ```text
+  warning: 1 clock(s) are picked by a macro that has another text in another build:
+  top.sv:5 (`CAP_CLK: clk_b here, clk_a with FPGA). The crossings that only the other
+  build has are not listed; build with its defines (-D) to see them
+  ```
+
+  `build`, `update`, `query cdc`, `query rdc` and `query clock-domains` print it. It names
+  the clock of a process, and a connection or an assignment that leads to a clock pin,
+  also through other modules, gates and buffers, and one bit of a clock vector
+  (`` ck[`IDX] ``). A macro for data, for `posedge`, for a reset or for a flop with
+  another kind of reset gives none. Not looked at: a line that has a directive beside
+  the code, and a macro that names the module of an instance.
 - An index, range, width or parameter override that is written with such a macro
   (`` w[`IDX] ``, `` #(.I(`IDX)) ``) counts as unknown when clock crossings are told apart
   [bit by bit](analyses.md#vector-bits), so all bits are listed (#664). It does so wherever two

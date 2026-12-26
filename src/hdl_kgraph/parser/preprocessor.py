@@ -206,6 +206,21 @@ class ColumnMap(NamedTuple):
     start: int
 
 
+class OtherText(NamedTuple):
+    """What a source line expands to in the compiles that have another text of a macro."""
+
+    macro: str
+    compiles: str  # ``with FPGA``
+    text: str
+
+
+class OtherTexts(NamedTuple):
+    """The other *texts* of a source line, and how many output lines it has here."""
+
+    rows: int
+    texts: tuple[OtherText, ...]
+
+
 @dataclass(frozen=True)
 class LineOrigin:
     """Original source location of one expanded output line."""
@@ -222,6 +237,8 @@ class LineOrigin:
     branches: tuple[BranchTest, ...] = field(default=(), compare=False)
     # It has the text of a macro that is another one in some compile (#664).
     varied: bool = field(default=False, compare=False)
+    # On the first line of a source line's text: what that is in such compiles.
+    others: OtherTexts | None = field(default=None, compare=False)
 
     def branches_at(self, column: int) -> tuple[BranchTest, ...]:
         """*branches* for the character at *column* of the output line."""
@@ -351,6 +368,10 @@ class PreprocessedFile:
     macro_states: dict[str, list[Any]] = field(default_factory=dict)
     #: ``(file, line, macro)`` of the uses that have another text in some compile.
     varied: set[tuple[str, int, str]] = field(default_factory=set)
+    #: The other texts of those, each with the compiles that have it.
+    others: dict[tuple[str, int, str], tuple[tuple[str, MacroDef], ...]] = field(
+        default_factory=dict
+    )
     #: #446: the macro state this unit read but did not set itself, so an
     #: earlier unit set it (or left it unset). ``tested``: name ->
     #: :meth:`MacroTable.tested` when the unit started, per
@@ -759,6 +780,9 @@ class Preprocessor:
         self._resolved: frozenset[Conditional] | None = frozenset()
         # More uses that count as those of PreprocessedFile.varied (#664).
         self.varied: Container[tuple[str, int, str]] = frozenset()
+        self.others: Mapping[tuple[str, int, str], tuple[tuple[str, MacroDef], ...]] = {}
+        # A macro with the text of another compile, for the line expanded now.
+        self._instead: dict[str, MacroDef] = {}
         # The lines of the file that is read now, and the place in them.
         self._reading: tuple[Sequence[str], Sequence[_Scan], int] = ((), (), 0)
         self._line = ("", 0)
@@ -810,6 +834,7 @@ class Preprocessor:
         #: uses a macro that has another text in some compile (#664).
         self._states: dict[str, list[Any] | None] = {}
         self._varied = False
+        self._other: dict[str, tuple[tuple[str, MacroDef], ...]] = {}
         #: Whether such code undefined all but the command line's.
         self._all_certain = False
         pp.prior_texts = dict(self.macros.texts.known)
@@ -843,6 +868,7 @@ class Preprocessor:
                 _join_condition(lines, scans, i)
             raw, scan = lines[i], scans[i]
             self._varied, self._line = False, (relpath, i + 1)
+            self._other = {}
             self._reading = lines, scans, i
             carried = scan.before
             if hidden:
@@ -917,7 +943,8 @@ class Preprocessor:
                 expanded = self._expand(raw, origin, stack=(), carried=carried, spans=spans)
                 if origin.ambiguous:
                     self._count_units(expanded, [(raw, carried, ())])
-                self._emit_lines(expanded, origin, spans)
+                others = self._other_texts(raw, expanded, origin, carried)
+                self._emit_lines(expanded, origin, spans, others)
                 written = True
             i += consumed
             hidden = scans[i - 1].after == _COMMENT and not written
@@ -1121,15 +1148,51 @@ class Preprocessor:
             count += self._emit_lines(joined.rstrip(), origin, spans)
         return count
 
-    def _emit_lines(self, text: str, origin: LineOrigin, spans: Sequence[ColumnSpan]) -> int:
+    def _other_texts(
+        self, raw: str, expanded: str, origin: LineOrigin, carried: str
+    ) -> tuple[OtherText, ...]:
+        """What the line *raw*, here *expanded*, is where a macro in it has another text."""
+        found: list[OtherText] = []
+        if not self._other:
+            return ()
+        kept, self._pp = self._pp, PreprocessedFile(path=self._pp.path)
+        try:
+            for name, texts in self._other.items():
+                for compiles, macro in texts:
+                    self._instead = {name: macro}
+                    text = self._expand(raw, origin, stack=(), carried=carried)
+                    if text.split() != expanded.split():
+                        found.append(OtherText(name, compiles, text))
+        finally:
+            self._pp, self._instead = kept, {}
+        return tuple(found)
+
+    def _emit_lines(
+        self,
+        text: str,
+        origin: LineOrigin,
+        spans: Sequence[ColumnSpan],
+        others: tuple[OtherText, ...] = (),
+    ) -> int:
         """Write *text*, whose runs come from *spans* (#435), as output lines."""
         lines = text.split("\n")
         self._out += lines
         if self._varied:
             origin = replace(origin, varied=True)
+        first = len(self._pp.line_map)
+        self._map_lines(lines, origin, spans)
+        if others:
+            line_map = self._pp.line_map
+            line_map[first] = replace(line_map[first], others=OtherTexts(len(lines), others))
+        return len(lines)
+
+    def _map_lines(
+        self, lines: Sequence[str], origin: LineOrigin, spans: Sequence[ColumnSpan]
+    ) -> None:
+        """Map the output *lines* of one source line."""
         if not spans:
             self._pp.line_map += [origin] * len(lines)
-            return len(lines)
+            return
         start = 0
         for out_line in lines:
             columns = ColumnMap(spans, start)
@@ -1144,7 +1207,6 @@ class Preprocessor:
                 )
             )
             start += len(out_line) + 1
-        return len(lines)
 
     def _defined(self, name: str, dead: bool) -> tuple[bool, bool]:
         """Whether *name* is defined for a test here, and whether that is
@@ -1174,6 +1236,8 @@ class Preprocessor:
         """The definition a use of *name* here expands (#511): the one of the
         innermost skipped branch open here that sets it, as in a compile that
         reads that branch, else what :meth:`MacroTable.get` finds."""
+        if name in self._instead:
+            return self._instead[name]
         frame = self._setting(name)
         return self.macros.get(name) if frame is None else frame.macros.get(name)
 
@@ -1188,6 +1252,8 @@ class Preprocessor:
     def _note_expand(self, name: str) -> None:
         """Record a use of a name whose definition an earlier unit set, or
         could set (#446), and whether another compile has another (#664)."""
+        if self._instead:
+            return
         macros, use = self.macros, (*self._line, name)
         ours = any(frame.has_set(name) for frame in self._cond)
         if not ours and (name in self._states or name in macros.texts.known):
@@ -1196,8 +1262,14 @@ class Preprocessor:
             state = self._states[name]
             if state is not None:
                 self._pp.macro_states.setdefault(name, state)
-            if macros.texts.differs(name, self._macro(name), macros.plain.get(name), self._where()):
+            found = tuple(
+                macros.texts.others(name, self._macro(name), macros.plain.get(name), self._where())
+            )
+            if found:
                 self._pp.varied.add(use)
+                self._pp.others[use] = found
+        if others := self._pp.others.get(use) or self.others.get(use):
+            self._other[name] = others
         self._varied |= use in self._pp.varied or use in self.varied
         if self._is_settled(name) or self._setting(name) is not None:
             return

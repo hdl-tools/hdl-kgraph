@@ -84,7 +84,7 @@ from hdl_kgraph.graph.shapes import Shapes
 from hdl_kgraph.graph.tie_bits import tie_bits
 from hdl_kgraph.graph.tie_copies import OpenNets, shape_derived
 from hdl_kgraph.names import vhdl_name
-from hdl_kgraph.parser import dropped_statements
+from hdl_kgraph.parser import clock_macros, dropped_statements
 from hdl_kgraph.parser.positional import Branches, read_branches
 from hdl_kgraph.schema import CONFIDENCE_RESOLVED, Edge, EdgeKind, Language, NodeKind
 from hdl_kgraph.storage.sqlite_store import (
@@ -100,6 +100,8 @@ from hdl_kgraph.storage.sqlite_store import (
 _IN_CHUNK = 800
 #: How many entries of :func:`unread_statements` the clock report lists.
 MAX_UNREAD_STATEMENTS = 5
+#: How many entries of :func:`macro_clocks` it lists.
+MAX_MACRO_CLOCKS = 5
 
 
 def unread_statements(conn: sqlite3.Connection) -> list[str]:
@@ -111,6 +113,135 @@ def unread_statements(conn: sqlite3.Connection) -> list[str]:
     )
     held = (text for (warnings,) in rows for text in json.loads(warnings))
     return list(dict.fromkeys(text for text in held if dropped_statements.NOTE in text))
+
+
+def macro_clocks(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Where a macro picks the clock, and another build has another text of it
+    (:mod:`~hdl_kgraph.parser.clock_macros`): ``{file, line, macro, clock, other,
+    compiles}``. Crossings that only the other build has are not listed."""
+    rows = conn.execute(
+        "SELECT id, kind, file, json_extract(attrs, ?) FROM nodes "
+        "WHERE json_extract(attrs, ?) IS NOT NULL",
+        (f"$.{clock_macros.ATTR}",) * 2,
+    ).fetchall()
+    found: dict[tuple[str, int, str, str, str, str], None] = {}
+    carries = _ClockCarriers(conn)
+    for node, kind, file, held in rows:
+        for what, macro, line, clock, other, compiles in json.loads(held):
+            inside = (node,) if kind == NodeKind.INSTANCE.value else ()
+            if inside:
+                nets = carries.formals(node, *what)
+            else:
+                nets = carries.driven(node, what) if what else []
+            if not what or any(carries.is_clock(net, inside) for net in nets):
+                found[file, line, macro, clock, other, compiles] = None
+    keys = ("file", "line", "macro", "clock", "other", "compiles")
+    return [dict(zip(keys, entry, strict=True)) for entry in sorted(found)]
+
+
+#: Instances one in the other that :class:`_ClockCarriers` follows.
+_MAX_LEVELS = 20
+
+
+class _ClockCarriers:
+    """Whether a net leads to a clock pin: through ports, and processes without a clock."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def _all(self, sql: str, *args: Any) -> list[Any]:
+        return self._conn.execute(sql, args).fetchall()
+
+    def formals(self, inst: str, port: str, position: int | None) -> list[str]:
+        """The ports of the units behind *inst* that a connection is to."""
+        return [
+            formal
+            for formal, name, at in self._all(
+                "SELECT dst, json_extract(attrs, '$.port_name'), json_extract(attrs, '$.position') "
+                "FROM edges WHERE src = ? AND kind = ?",
+                inst,
+                EdgeKind.CONNECTS.value,
+            )
+            if (name or "", at) == (port, position)
+        ]
+
+    def driven(self, process: str, name: str | None = None) -> list[str]:
+        """The nets that *process* drives, those called *name* if it is given."""
+        return [
+            net
+            for net, called in self._all(
+                "SELECT e.dst, n.name FROM edges e JOIN nodes n ON n.id = e.dst "
+                "WHERE e.src = ? AND e.kind = ?",
+                process,
+                EdgeKind.DRIVES.value,
+            )
+            if name is None or called == name
+        ]
+
+    def is_clock(self, net: str, inside: tuple[str, ...] = ()) -> bool:
+        """*inside*: the instances around *net*, the innermost last; empty for any."""
+        seen, pending = {(net, inside)}, [(net, inside)]
+        while pending:
+            at, path = pending.pop()
+            readers = self._all(
+                "SELECT e.src, e.kind, n.kind, json_extract(e.attrs, '$.via_port') FROM edges e "
+                "JOIN nodes n ON n.id = e.src WHERE e.dst = ? AND e.kind IN (?, ?)",
+                at,
+                EdgeKind.CLOCKED_BY.value,
+                EdgeKind.READS.value,
+            )
+            if any(edge == EdgeKind.CLOCKED_BY.value for _src, edge, _kind, _port in readers):
+                return True
+            behind: list[tuple[str, tuple[str, ...]]] = []
+            for src, _edge, kind, port in readers:
+                if kind == NodeKind.INSTANCE.value:
+                    if len(path) < _MAX_LEVELS:
+                        behind += [(formal, (*path, src)) for formal in self._ports(src, port)]
+                elif kind == NodeKind.PROCESS.value and not self._is_clocked(src):
+                    behind += [(driven, path) for driven in self.driven(src)]
+            behind += [(actual, path[:-1]) for actual in self._outward(at, path[-1:])]
+            pending += [step for step in dict.fromkeys(behind) if step not in seen]
+            seen.update(behind)
+        return False
+
+    def _ports(self, inst: str, name: str | None) -> list[str]:
+        """The ports called *name* of the units behind *inst*."""
+        return [
+            port
+            for (port,) in self._all(
+                "SELECT e.dst FROM edges e JOIN nodes n ON n.id = e.dst "
+                "WHERE e.src = ? AND e.kind = ? AND n.name = ?",
+                inst,
+                EdgeKind.CONNECTS.value,
+                name,
+            )
+        ]
+
+    def _outward(self, port: str, instances: tuple[str, ...]) -> list[str]:
+        """The nets that the output *port* drives around *instances*, or around all of its
+        unit if there is none."""
+        return [
+            net
+            for net, inst in self._all(
+                "SELECT d.dst, d.src FROM edges c JOIN nodes n ON n.id = c.dst "
+                "JOIN edges d ON d.src = c.src AND d.kind = ? "
+                "AND json_extract(d.attrs, '$.via_port') = n.name "
+                "WHERE c.dst = ? AND c.kind = ?",
+                EdgeKind.DRIVES.value,
+                port,
+                EdgeKind.CONNECTS.value,
+            )
+            if not instances or inst in instances
+        ]
+
+    def _is_clocked(self, process: str) -> bool:
+        return bool(
+            self._all(
+                "SELECT 1 FROM edges WHERE src = ? AND kind = ? LIMIT 1",
+                process,
+                EdgeKind.CLOCKED_BY.value,
+            )
+        )
 
 
 def clock_summary_sql(
