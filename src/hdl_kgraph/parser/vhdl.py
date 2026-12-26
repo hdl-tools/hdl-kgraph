@@ -93,6 +93,8 @@ from hdl_kgraph.graph.selects import (
 from hdl_kgraph.ids import decl_node_id, file_node_id, unique_node_id
 from hdl_kgraph.names import (
     EXTENDED_ID,
+    plain_name,
+    plain_names,
     read_external_names,
     read_new_words,
     vhdl_identifiers,
@@ -999,8 +1001,16 @@ class _Walker(_WalkerBase[_Scope]):
             facts = read_process(site.parent, site, reader) if site.parent is not None else None
         if facts is None:
             return
-        proc.attrs["assigns"] = facts.assigns
-        proc.attrs["cond_reads"] = facts.cond_reads if register is None else register.cond_reads
+        conds = facts.cond_reads if register is None else register.cond_reads
+        used = {str(name) for fact in facts.assigns for name in (fact[0], *fact[2], *fact[3])}
+        used.update(conds)
+        if len(set(map(plain_name, used))) < len(used):
+            return  # ``s`` and ``work.pk.s``: the facts would not say which one
+        proc.attrs["assigns"] = [
+            [plain_name(to), op, plain_names(data), plain_names(index)]
+            for to, op, data, index in facts.assigns
+        ]
+        proc.attrs["cond_reads"] = plain_names(conds)
         parts = (proc.attrs.get("parts") or {}).get("r") or {}
         hidden = {*variables, *((proc.attrs.get("loops") or {}).get("vars") or ())}
         if elements := constant_elements(parts, self._nets, hidden):

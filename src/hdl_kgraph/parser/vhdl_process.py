@@ -75,7 +75,7 @@ _State = dict[str, tuple[frozenset[_Value], bool]]
 
 class ProcessFacts(NamedTuple):
     #: ``[target, op, data, index]``, sorted.
-    assigns: list[list[object]]
+    assigns: list[tuple[str, str, list[str], list[str]]]
     cond_reads: list[str]
 
 
@@ -735,5 +735,5 @@ class _Walk:
         if self.reader.clock:
             conds = {name for name in conds if not RESET_NAME_RE.search(name)}
         return ProcessFacts(
-            [[t, op, list(d), list(i)] for t, op, d, i in sorted(assigns)], sorted(conds)
+            [(t, op, list(d), list(i)) for t, op, d, i in sorted(assigns)], sorted(conds)
         )

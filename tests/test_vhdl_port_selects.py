@@ -90,12 +90,12 @@ def _rows(payload: dict[str, Any]) -> list[tuple[str, str]]:
         # `m(1)` is one element of `m`, but a whole row.
         ("u : entity work.sync2 port map (cb, m(1), w2);", [("d", "multi_bit_n_flop/2")]),
         ("u : entity work.sync port map (cb, q(G), r);", [("d", "multi_bit_n_flop/2")]),
-        # Not known to be a copy of one place: a VHDL constant has no node.
-        ("u : entity work.sync port map (cb, q(K), r);", [("d", "unknown")]),
-        ("u : entity work.sync port map (cb, q(idx), r);", [("d", "unknown")]),
-        ("u : entity work.sync port map (cb, to_x01(q(1)), r);", [("d", "unknown")]),
-        ("u : entity work.sync port map (cb, q(1) and d(0), r);", [("d", "unknown")]),
-        ("u : entity work.sync port map (cb, q(q'high), r);", [("d", "unknown")]),
+        # What an assignment in front of the instance would give (#803).
+        ("u : entity work.sync port map (cb, q(K), r);", [("d", "n_flop/2")]),
+        ("u : entity work.sync port map (cb, q(idx), r);", [("d", "logic_before_sync")]),
+        ("u : entity work.sync port map (cb, to_x01(q(1)), r);", [("d", "n_flop/2")]),
+        ("u : entity work.sync port map (cb, q(1) and d(0), r);", [("d", "logic_before_sync")]),
+        ("u : entity work.sync port map (cb, q(q'high), r);", [("d", "n_flop/2")]),
         # One flop behind it.
         ("u : entity work.cap port map (c => cb, d => q(1), q => r);", [("d", "no_synchronizer")]),
         # Nothing crosses.
@@ -149,6 +149,11 @@ def _copy(net: str, select: str, element: str | None = None) -> dict[str, Any]:
     return {**facts, "elements": {net: [element]}} if element else facts
 
 
+def _logic(data: list[str]) -> dict[str, Any]:
+    parts = {"parts": {"r": {"q": ["[1]"]}}, "elements": {"q": ["1"]}}
+    return {"op": "logic", "data": data, "index": [], **parts}
+
+
 @pytest.mark.parametrize(
     ("actual", "facts"),
     [
@@ -157,9 +162,18 @@ def _copy(net: str, select: str, element: str | None = None) -> dict[str, Any]:
         ("q(2 downto 1)", _copy("q", "[2:1]")),
         ("m(1)(2)", _copy("m", "[1][2]")),
         ("q", None),
-        ("q(idx)", None),
-        ("q(1) and w", None),
-        ("q(1)'delayed", None),
+        (
+            "q(idx)",
+            {
+                "op": "copy",
+                "data": ["q"],
+                "index": ["idx"],
+                "parts": {"r": {"q": ["[idx]"]}},
+                "elements": {"q": ["idx"]},
+            },
+        ),
+        ("q(1) and w", _logic(["q", "w"])),
+        ("q(1)'delayed", _logic(["q"])),
         ("f(1)", None),
         ("unknown_name(1)", None),
         ("'1'", None),

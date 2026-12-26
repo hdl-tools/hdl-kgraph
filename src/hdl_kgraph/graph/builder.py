@@ -173,6 +173,8 @@ from hdl_kgraph.names import (
     hier_steps,
     is_extended,
     is_hier_name,
+    plain_name,
+    plain_names,
     vhdl_identifiers,
     vhdl_name,
 )
@@ -885,8 +887,10 @@ _VHDL_TERM_RE = re.compile(rf"(?:{EXTENDED_ID}|[A-Za-z]\w*)(?:\([^()]*\)|\.\w+)*
 #: One index: no range, no list, no attribute, nothing nested.
 #: A name in the index of a VHDL net, with its library and package, and an attribute of it.
 _VHDL_WORD_RE = re.compile(
-    r"(?<![\w.'\\])((?:[a-z]\w*\.){0,2}[a-z]\w*)(?:\s*'\s*([a-z]\w*))?(?![\w.(\\])", re.IGNORECASE
+    r"(?<![\w.'\"\\])((?:[a-z]\w*\.){0,2}[a-z]\w*)(?:\s*'\s*([a-z]\w*))?(?![\w.(\\])", re.IGNORECASE
 )
+#: A calculation with numbers only.
+_VHDL_SUM_RE = re.compile(r"[\d\s()+*-]+")
 #: The range of a declared vector of VHDL, in numbers.
 _VHDL_RANGE_RE = re.compile(r"\(\s*(\d+)\s+(downto|to)\s+(\d+)\s*\)\s*$", re.IGNORECASE)
 _VHDL_ELEMENT_RE = re.compile(
@@ -2236,7 +2240,19 @@ class _Linker:
         out = unaliased(text, lambda n: None if n in genvars else self._alias_of(unit_id, n))
         if out == text:
             return ref
-        return replace(ref, attrs={**ref.attrs, "expr_text": out, "made_of": None})
+        attrs = {**ref.attrs, "expr_text": out}
+        if made := attrs.get("made_of"):
+
+            def net(name: str) -> str:
+                alias = None if name in genvars else self._alias_of(unit_id, name)
+                return name if alias is None else alias_net(alias)
+
+            attrs["made_of"] = {
+                "op": made["op"],
+                "hidden": made["hidden"],
+                **{key: sorted({net(name) for name in made[key]}) for key in ("data", "index")},
+            }
+        return replace(ref, attrs=attrs)
 
     def check_alias_ranges(self) -> None:
         """Warn of the elements of an alias that may be others: pass 1 takes the range of
@@ -5144,6 +5160,8 @@ class _Linker:
 
         def nets(name: str) -> list[Node]:
             found = [n for n in declared.get(name, []) if n.kind in _SIGNAL_KINDS]
+            if name not in declared:
+                return self._used_nets(unit_id, name)
             return self._seen_from(unit_id, found, ref.src_id, None, 0)[0]
 
         def is_part(net: str, select: str) -> bool:
@@ -5171,12 +5189,15 @@ class _Linker:
             facts["parts"] = {"r": {base: [select]}}
         return facts
 
-    def _in_numbers(self, unit_id: str, text: str, hidden: set[str]) -> str:
+    def _in_numbers(
+        self, unit_id: str, text: str, hidden: set[str], within: frozenset[str] = frozenset()
+    ) -> str:
         """The VHDL expression *text* with the constants of the unit *unit_id*, its entity and
         the packages it uses as numbers, and so the ends of the range of a net (``v'high``),
-        where they are written as numbers (#803). What declares a name of *hidden* is nearer."""
+        where they are written as numbers (#803). What declares a name of *hidden* is nearer;
+        *text* is the value of the constants *within*."""
 
-        def number(match: re.Match[str]) -> str:
+        def in_number(match: re.Match[str]) -> str:
             name = vhdl_name(match[1])
             if hidden.intersection((name, name.split(".")[0])):
                 return match[0]
@@ -5200,19 +5221,23 @@ class _Linker:
                     return match[0]
             elif not any(name in self._constants_of(region) for region in regions):
                 regions = self._packages_with(unit_id, name)
-            for region in regions:
-                if name in (constants := self._constants_of(region)):
-                    text = str(constants[name] or "").strip()
-                    return text if text.isdecimal() else match[0]
-            return match[0]
+                if len([r for r in regions if name in self._constants_of(r)]) > 1:
+                    return match[0]  # neither is visible
+            where = next((r for r in regions if name in self._constants_of(r)), None)
+            if where is None or name in within:
+                return match[0]
+            value = str(self._constants_of(where)[name] or "").strip()
+            value = self._in_numbers(where, value, set(), within | {name})
+            number = eval_const_int(value) if _VHDL_SUM_RE.fullmatch(value) else None
+            return match[0] if number is None or number < 0 else str(number)
 
-        return _VHDL_WORD_RE.sub(number, text)
+        return _VHDL_WORD_RE.sub(in_number, text)
 
     def _constants_of(self, region: str) -> dict[str, str | None]:
         return self.node_obj[region].attrs.get("constants") or {}
 
     def _vhdl_actual_facts(self, ref: UnresolvedRef) -> dict[str, Any] | None:
-        """The ``expr_facts`` of an input of a VHDL instance that is no part of a net (#803),
+        """The ``expr_facts`` of a VHDL actual that is no part of a net (#803),
         ``not a``, ``a and b``, ``to_x01(a)`` or ``v(i)``: what pass 1 says of it, with the
         names that are nets. A name that is none was called."""
         made = ref.attrs.get("made_of")
@@ -5235,8 +5260,13 @@ class _Linker:
         for name in set(made["index"]) - {*index, *fixed}:
             if not self._is_vhdl_constant(unit_id, name):
                 return None  # nothing declares it
-        facts = {key: held for key, held in made.items() if key != "hidden"}
-        return {**facts, "index": index}
+        facts = {"op": made["op"], "data": plain_names(data), "index": plain_names(index)}
+        if len(facts["data"]) == len(data):  # else two nets of one name
+            for key, held in (made.get("parts") or {}).items():
+                facts["parts"] = {key: {plain_name(n): texts for n, texts in held.items()}}
+            if elements := made.get("elements"):
+                facts["elements"] = {plain_name(n): texts for n, texts in elements.items()}
+        return facts
 
     def _is_vhdl_constant(self, unit_id: str, name: str) -> bool:
         """Whether *name*, which is no net of the VHDL unit *unit_id*, is a constant or a
@@ -5619,8 +5649,10 @@ class _Linker:
             facts = self._vhdl_select_facts(ref) if ordered else None
             if facts is not None and "op" not in facts and (made := ref.attrs.get("made_of")):
                 facts["op"] = made["op"]
-            if facts is None and self.node_obj[dst].attrs.get("direction") in ("in", "input"):
+            if facts is None:
                 facts = self._vhdl_actual_facts(ref)
+                if facts and self.node_obj[dst].attrs.get("direction") not in ("in", "input"):
+                    facts = facts if facts["op"] == "copy" else None  # ``q => to_x01(x)``
             if facts:
                 extra = {**(extra or {}), "expr_facts": facts}
             self._emit(ref, dst, confidence, extra=extra)
