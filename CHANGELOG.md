@@ -21,6 +21,15 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **VHDL bits are told apart behind a constant, a variable or a loop parameter, and records and
+  aggregates are copied part by part (#664). False crossings go.** A flop that read `v(K)` with a
+  `constant K`, `v(16#1#)`, `v(v'high)`, `v(n)` with a variable that is set to a constant, or `v(k)`
+  in `for k in 0 to 1 loop` counted as a reader of all of `v`, and so did one behind
+  `w <= (1 => b, 0 => a);`, `(b, a) <= v;` or a record `t <= s;`. Each now crosses only from the bits
+  or fields that it reads. So does the member of a `struct` without a `typedef` in a copy in
+  SystemVerilog. Where a value is not certain, the whole net counts as before. A `union`, and two
+  `` `ifdef `` branches that connect two bits of one net to a port, stay as they were. No schema or
+  IR version change; needs a rebuild, which `update` does.
 - **A VHDL port map that connects a port by its elements or through a conversion is followed
   (#789). Crossings that were hidden come back.** `port map (d(0) => a, d(1) => b)`, `d.x => a`
   for a record and `std_logic_vector(q) => v` named no port for the tool, so the nets were

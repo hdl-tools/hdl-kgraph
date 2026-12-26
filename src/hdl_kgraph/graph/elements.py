@@ -49,7 +49,7 @@ from itertools import product
 from types import MappingProxyType
 from typing import Any, Protocol
 
-from hdl_kgraph.graph.const_expr import eval_const_int, may_wrap, split_array_dims
+from hdl_kgraph.graph.const_expr import based_literals, eval_const_int, may_wrap, split_array_dims
 from hdl_kgraph.graph.layout import Layout
 from hdl_kgraph.graph.selects import range_bounds
 from hdl_kgraph.names import vhdl_name
@@ -145,6 +145,13 @@ class Design(Protocol):
     def imports(self, scope: str) -> list[tuple[str, str]]:
         """``(package, symbol)`` of each import in the unit or file with the id
         *scope*; ``*`` for all symbols."""
+
+    def uses(self, unit: str) -> list[tuple[str, str]]:
+        """``(package, symbol)``, the first by its id, of each ``use`` clause of the VHDL
+        unit with the id *unit*; ``all`` for all symbols."""
+
+    def architectures(self, entity: str) -> list[Decl]:
+        """The architectures of the VHDL entity *entity*."""
 
     def overrides(self, unit: str) -> list[list[Any]]:
         """Per instance of the design unit *unit* (its dotted path), the
@@ -353,6 +360,8 @@ class Declarations:
         #: The parameters of :attr:`_values` that may have a value narrower than 32
         #: bits, from a literal with a size.
         self._sized: set[tuple[str, str]] = set()
+        #: What the default of a VHDL generic can be, for one that knows its constants.
+        self.vhdl_default: Callable[[Decl, str], frozenset[int] | None] | None = None
 
     def lookup(self, name: str) -> list[Decl]:
         if name not in self._named:
@@ -477,6 +486,8 @@ class Declarations:
         if len(decls) != 1 or decls[0].attrs.get("other_type") or is_cut(decls[0].attrs):
             return None
         attrs = decls[0].attrs
+        if attrs.get("members"):  # declared in place: no other net is of this type
+            return None
         dims, named = bit_dimensions(
             str(attrs.get("type_text") or ""), str(attrs.get("unpacked_dims") or "")
         ) or ([], "")
@@ -486,10 +497,18 @@ class Declarations:
         return found.id
 
     def layout(self, net: str) -> Layout | None:
-        """How the bits of the net *net* lie, of a ``typedef struct`` (:meth:`struct`)."""
+        """How the bits of the net *net* lie, of a ``typedef struct`` (:meth:`struct`) or
+        of a ``struct`` declared in place."""
+        held = [d for d in self.lookup(self._name_of(net)) if d.id == net]
+        if len(held) == 1 and held[0].attrs.get("members"):
+            attrs = held[0].attrs
+            if attrs.get("other_type") or is_cut(attrs):
+                return None
+            unpacked = str(attrs.get("unpacked_dims") or "")
+            return self._in_place(str(attrs["type_text"]), unpacked, attrs["members"], held[0], 0)
         if self.struct(net) is None:
             return None
-        decl = next(d for d in self.lookup(self._name_of(net)) if d.id == net)
+        decl = held[0]
         return self._layout_of(str(decl.attrs.get("type_text") or ""), "", decl, 0)
 
     def _fields(self, struct: Decl, depth: int) -> tuple[tuple[str, Layout], ...] | None:
@@ -498,13 +517,32 @@ class Declarations:
         members = struct.attrs.get("members")
         if not members or struct.attrs.get("cut") or struct.attrs.get("fields") != "struct":
             return None
+        return self._members_of(members, struct, depth)
+
+    def _members_of(
+        self, members: list[Any], user: Decl, depth: int
+    ) -> tuple[tuple[str, Layout], ...] | None:
+        """The *members* of a ``struct`` that *user* is or has, as :meth:`_fields`."""
         out: list[tuple[str, Layout]] = []
-        for name, type_text, dims in reversed(members):
-            held = self._layout_of(type_text, dims, struct, depth)
+        for name, type_text, dims, *inner in reversed(members):
+            if inner:
+                held = self._in_place(type_text, dims, inner[0], user, depth)
+            else:
+                held = self._layout_of(type_text, dims, user, depth)
             if held is None or not name:
                 return None
             out.append((name, held))
         return tuple(out)
+
+    def _in_place(
+        self, type_text: str, unpacked: str, members: list[Any], user: Decl, depth: int
+    ) -> Layout | None:
+        """The layout of what is declared with ``struct packed {...} [1:0]``."""
+        outer = self._layout_of(type_text.rpartition("}")[2], unpacked, user, depth + 1)
+        if outer is None or outer.fields is not None:
+            return None
+        fields = self._members_of(members, user, depth + 1)
+        return None if fields is None else Layout(outer.dims, fields)
 
     def _layout_of(self, type_text: str, unpacked: str, user: Decl, depth: int) -> Layout | None:
         """The layout of what *user* declares with this type."""
@@ -655,6 +693,8 @@ class Declarations:
             if len(given) > 1 and (selected or held_in.count(()) > 1):
                 return None
             for text in (str(e[1]) for e in given):
+                if decl.language is Language.VHDL:
+                    text = based_literals(text)
                 if _NAME_RE.search(_PACKAGE_ITEM_RE.sub("", text)):
                     return None
                 if "'" in text:
@@ -806,6 +846,8 @@ class Declarations:
             return None
         if is_cut(decl.attrs) or (decl.attrs.get("cut") and not selected):
             return None
+        if decl.language is Language.VHDL and self.vhdl_default is not None:
+            return self.vhdl_default(decl, str(default))
         scope = self._home(decl)
         found = self.values(scope, str(default), depth + 1, selected)
         names = _ITEM_RE.findall(str(default))

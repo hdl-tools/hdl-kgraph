@@ -3458,10 +3458,15 @@ class _SqlDesign:
     def named(self, name: str) -> list[Decl]:
         # Every kind, for the (kind, name) index.
         kinds = [k.value for k in NodeKind]
+        return self._decls(
+            f"kind IN ({', '.join('?' for _ in kinds)}) AND name = ?", (*kinds, name)
+        )
+
+    def _decls(self, where: str, values: tuple[str, ...]) -> list[Decl]:
         rows = self._conn.execute(
             "SELECT id, kind, name, qualified_name, file, language, attrs, unit FROM nodes "
-            f"WHERE kind IN ({', '.join('?' for _ in kinds)}) AND name = ?",
-            (*kinds, name),
+            f"WHERE {where}",
+            values,
         )
         return [
             decl_from(nid, kind, held, qualified, file, language, json.loads(attrs), unit or file)
@@ -3475,6 +3480,19 @@ class _SqlDesign:
             (scope, EdgeKind.IMPORTS.value),
         )
         return [(package, symbol or "*") for package, symbol in rows.fetchall()]
+
+    def uses(self, unit: str) -> list[tuple[str, str]]:
+        rows = self._conn.execute(
+            "SELECT dst, json_extract(attrs, '$.symbol') FROM edges WHERE src = ? AND kind = ?",
+            (unit, EdgeKind.USES_PACKAGE.value),
+        )
+        return [(package, symbol or "all") for package, symbol in rows.fetchall()]
+
+    def architectures(self, entity: str) -> list[Decl]:
+        return self._decls(
+            "kind = ? AND json_extract(attrs, '$.of_entity') = ?",
+            (NodeKind.ARCHITECTURE.value, entity),
+        )
 
     def instances(self, unit: str) -> list[str]:
         if unit not in self._instances:  # a scan: no index on the name

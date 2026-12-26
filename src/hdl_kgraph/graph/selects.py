@@ -82,6 +82,8 @@ def closing(text: str, at: int) -> int:
 
 _VHDL_MEMBER_RE = re.compile(r"(?:\s*\.\s*[A-Za-z]\w*)+")
 _VHDL_RANGE_RE = re.compile(r"\s+(?:downto|to)\s+", re.IGNORECASE)
+#: Blanks, but those between two words: ``k mod 2``.
+_BLANKS_RE = re.compile(r"(?<!\w)\s+|\s+(?!\w)")
 
 
 def vhdl_select(text: str) -> str:
@@ -100,7 +102,8 @@ def vhdl_select(text: str) -> str:
                 parts.append(inner[at:i])
                 at = i + 1
         for part in [*parts, inner[at:]]:
-            out += f"[{''.join(_VHDL_RANGE_RE.sub(':', part).split()).lower()}]"
+            index = _BLANKS_RE.sub("", _VHDL_RANGE_RE.sub(":", part)).lower()
+            out += f"[{' '.join(index.split())}]"
         member, text = _member(text[end:].strip())
         out += member
     return out + "".join(text.split()).lower()
@@ -339,6 +342,13 @@ def nets_in(expr: NetExpr) -> list[tuple[str, str]]:
     if expr[0] in ("cat", "gate"):
         return [net for part in expr[1] for net in nets_in(part)]
     return nets_in(expr[2]) if expr[0] == "times" else []
+
+
+def is_read(expr: NetExpr) -> bool:
+    """Whether every part of *expr* is understood."""
+    if expr[0] in ("cat", "gate"):
+        return all(map(is_read, expr[1]))
+    return is_read(expr[2]) if expr[0] == "times" else expr[0] in ("net", "constant")
 
 
 def is_part_copy(lhs: str, rhs: str) -> bool:

@@ -154,16 +154,11 @@ def test_fields_and_elements_are_told_apart(tmp_path: Path, one: str, other: str
     "body",
     [
         _reg("ca", "x <= v(n);"),  # a run-time index
-        _reg("ca", "x <= v(v'low);"),
         _reg("ca", "w <= v;"),
-        _reg("ca", "for i in 0 to 0 loop w(i) <= v(i); end loop;"),
         "process (ca) variable t : std_logic_vector(1 downto 0); begin"
         " if rising_edge(ca) then t := v; x <= t(0); end if; end process;",
-        "process (ca) variable k : natural := 0; begin"
-        " if rising_edge(ca) then x <= v(k); end if; end process;",
-        # The constant hides a net, port or generic of the name, so its value is not known.
+        # The constant of a block hides a net, port or generic of the name.
         "bl : block constant k : natural := 1; begin" + _reg("ca", "x <= v(k);") + " end block;",
-        "w <= (1 => v(1), 0 => v(0));" + _reg("ca", "x <= w(0);"),
         "a <= v(0) when v(1) = '1' else i0;" + _reg("ca", "x <= a;"),
         "with v(1) select a <= v(0) when '1', i0 when others;" + _reg("ca", "x <= a;"),
     ],

@@ -14683,6 +14683,7 @@ class GraphDesign:
     def __init__(self, g: nx.MultiDiGraph) -> None:
         self._g = g
         self._by_name: dict[str, list[Decl]] | None = None
+        self._bodies: dict[str, list[Decl]] | None = None
 
     def named(self, name: str) -> list[Decl]:
         if self._by_name is None:
@@ -14708,6 +14709,23 @@ class GraphDesign:
             for _u, package, d in self._g.out_edges(scope, data=True)
             if d["kind"] is EdgeKind.IMPORTS
         ]
+
+    def uses(self, unit: str) -> list[tuple[str, str]]:
+        return [
+            (package, str(d["attrs"].get("symbol") or "all"))
+            for _u, package, d in self._g.out_edges(unit, data=True)
+            if d["kind"] is EdgeKind.USES_PACKAGE
+        ]
+
+    def architectures(self, entity: str) -> list[Decl]:
+        if self._bodies is None:
+            self._bodies = defaultdict(list)
+            self.named("")
+            for held in (self._by_name or {}).values():
+                for d in held:
+                    if d.kind is NodeKind.ARCHITECTURE:
+                        self._bodies[str(d.attrs.get("of_entity"))].append(d)
+        return self._bodies.get(entity, [])
 
     def instances(self, unit: str) -> set[str]:
         g = self._g

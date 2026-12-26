@@ -1987,17 +1987,33 @@ class _Walker(_WalkerBase[_Scope]):
             finally:
                 self.scopes.pop()
 
-    def _members_of(self, data_type: TSNode) -> list[list[str]]:
+    def _members_of(self, data_type: TSNode) -> list[list[Any]]:
         """``[name, type, unpacked dimensions]`` of each member of a ``struct``, in the order
-        of the text: the last one has the lowest bits (#765)."""
-        out: list[list[str]] = []
+        of the text: the last one has the lowest bits (#765). With its own members for one
+        that is a ``struct`` without a name."""
+        out: list[list[Any]] = []
         for member in self._children(data_type, "struct_union_member"):
             held = self._child(member, "data_type_or_void")
             names = self._child(member, "list_of_variable_decl_assignments")
             for one in self._children(names, "variable_decl_assignment") if names else ():
                 dims = "".join(self._text(d) for d in self._children(one, *_UNPACKED_DIMS))
-                out.append([self._identifier(one) or "", self._text(held) if held else "", dims])
+                entry: list[Any] = [self._identifier(one) or "", "", dims]
+                if held is not None:
+                    entry[1] = self._text(held)
+                    if inner := self._members_in_place(held):
+                        entry.append(inner)
+                out.append(entry)
         return out
+
+    def _members_in_place(self, type_node: TSNode | None) -> list[list[Any]] | None:
+        """:meth:`_members_of` the ``struct`` that the type *type_node* declares itself, one
+        without a ``typedef`` (#664); ``None`` for any other type."""
+        while type_node is not None and type_node.type != "data_type":
+            type_node = next((c for c in type_node.children if c.is_named), None)
+        keyword = self._child(type_node, "struct_union") if type_node is not None else None
+        if type_node is None or keyword is None or self._text(keyword).strip() != "struct":
+            return None
+        return self._members_of(type_node)
 
     def _on_type_parameters(self, node: TSNode, is_localparam: bool = False) -> None:
         """``parameter type b_t = logic``: parameters like others, at a place among
@@ -6397,6 +6413,7 @@ class _Walker(_WalkerBase[_Scope]):
             is_net=declared_net,
             attributes=attributes,
             shared=shared,
+            members=self._members_in_place(type_node),
         )
         if in_body:
             self.scope.signals.setdefault(name, []).append((signal, declared))
