@@ -102,6 +102,7 @@ from hdl_kgraph.parser.base import (
 )
 from hdl_kgraph.parser.vhdl_alias import without_aliases
 from hdl_kgraph.parser.vhdl_copies import UNREAD, copies_of
+from hdl_kgraph.parser.vhdl_process import Reader, constant_elements, read_process
 from hdl_kgraph.parser.vhdl_register import CLOCK_NAME_RE as _CLOCK_NAME_RE
 from hdl_kgraph.parser.vhdl_register import (
     ClockedAssignment,
@@ -902,6 +903,8 @@ class _Walker(_WalkerBase[_Scope]):
         roots = [(self._target_root(target), target) for target in targets]
         reads_ = [(name, ref) for name, ref in names if ref.id not in target_ids]
         self._data_parts(proc, body, reads_, roots, values)
+        if len(clock_names) == 1 and clocks and not released:
+            self._register_facts(proc, body, clock_names, variables)
         if targets and unclear and not clock_names:
             proc.attrs["unclear_clock"] = sorted(unclear)
         reads = {name for kind, name in emitted if kind is EdgeKind.READS}
@@ -914,6 +917,39 @@ class _Walker(_WalkerBase[_Scope]):
                     confidence=CONFIDENCE_HEURISTIC,
                     evidence="name",
                 )
+
+    def _register_facts(
+        self, proc: Node, body: TSNode, clocks: set[str], variables: set[str]
+    ) -> None:
+        """``attrs["assigns"]``, ``["cond_reads"]`` and ``["elements"]`` of a clocked process,
+        as the SystemVerilog parser records them (:mod:`.vhdl_process`, #796)."""
+
+        def names(node: TSNode) -> list[tuple[str, TSNode]]:
+            out: list[tuple[str, TSNode]] = []
+            self._collect_names(node, out)
+            return out
+
+        (clock,) = clocks
+        reader = Reader(
+            names=names,
+            targets=self._targets,
+            root=self._target_root,
+            select=self._select_text,
+            branches=self._branches,
+            type_of=self._type_of,
+            variables=variables,
+            nets=self._nets,
+            clock=clock,
+        )
+        facts = read_process(body.parent, body, reader) if body.parent is not None else None
+        if facts is None:
+            return
+        proc.attrs["assigns"] = facts.assigns
+        proc.attrs["cond_reads"] = facts.cond_reads
+        parts = (proc.attrs.get("parts") or {}).get("r") or {}
+        hidden = {*variables, *((proc.attrs.get("loops") or {}).get("vars") or ())}
+        if elements := constant_elements(parts, self._nets, hidden):
+            proc.attrs["elements"] = elements
 
     def _select_text(self, ref: TSNode, name: str) -> str:
         """What the ``name`` node *ref* has behind the *name* of its net, without an
