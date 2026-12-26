@@ -134,7 +134,7 @@ def test_port_map_directions(hier: Path, module: str) -> None:
     assert [(p["name"], p["direction"]) for p in unit["ports"]] == _DIRECTIONS[module]
     # The stored-graph path (MCP port_map, `tools port-map`) agrees.
     result = CliRunner().invoke(
-        main, ["tools", "port-map", module, "--db", str(default_db_path(hier))]
+        main, ["tools", "port-map", module, "--verbose", "--db", str(default_db_path(hier))]
     )
     assert result.exit_code == 0, result.output
     (stored,) = json.loads(result.output)["units"]

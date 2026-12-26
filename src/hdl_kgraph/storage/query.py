@@ -234,7 +234,9 @@ class GraphQuery:
 
         return _page(self.instances_of(name), limit, offset)
 
-    def port_map(self, module: str, instance: str | None) -> dict[str, Any]:
+    def port_map(self, module: str, instance: str | None, verbose: bool = False) -> dict[str, Any]:
+        """Ports and parameters of the units named *module*, one line each, or one
+        record each if *verbose* (#182); with *instance*, its connections too."""
         from hdl_kgraph.mcp.server import _port_map_impl
 
         with self._store._connect() as conn:
@@ -257,7 +259,7 @@ class GraphQuery:
                 ]
                 self._hydrate_out_edges(graph, conn, matching, (EdgeKind.CONNECTS,))
             self._ensure_endpoints(graph, conn)
-            return _port_map_impl(graph, module, instance)
+            return _port_map_impl(graph, module, instance, verbose)
 
     def signal_drivers(
         self, signal: str, module: str | None, readers: bool

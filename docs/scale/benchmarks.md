@@ -16,15 +16,16 @@ section named alongside it. Read the section before quoting the number.
 | Incremental update, 1 file edited in a 2000-file design | **1.29 s** (budget < 1.8 s) | [M4 target](#m4-target-incremental-update-of-1-file-in-a-2k-file-design-1-s) |
 | Localized query on 140 940 nodes / 323 831 edges | **0.7–3.7 ms**, vs ~5000 ms for a full load | [Read latency](#read-latency-bounded-queries-vs-a-full-graph-load) |
 | Whole-design `clock_domains` / `uvm_topology` | **<0.5 ms** (precomputed at build) | [Read latency](#read-latency-bounded-queries-vs-a-full-graph-load) |
-| Offline context saving, RV32I SoC | **97.9% median** per question — but **82.4% mean**, and one question is −32.8% | [Context savings](#context-savings-what-an-assistant-pays-per-question) |
+| Offline context saving, RV32I SoC | **97.9% median** per question — but **82.4% mean**, and one question is −32.8% ([+83.4% since #182](#re-measured-2026-12-26-port-map-after-182)) | [Context savings](#context-savings-what-an-assistant-pays-per-question) |
 | Live agent A/B through Claude Code | **51.6%** faster, 46.8% fewer tokens (32 runs, 30 valid) — **2 of 4 tasks lost** | [Live agent A/B](#live-agent-ab-opt-in-spends-api-budget) |
 
 Two things the table cannot convey, and which the sections say plainly:
 **localized query latency tracks the answer size, not the design size** (so it
 does not degrade as the graph grows), and **the graph loses on some questions** —
-`port-map` on hand-written RTL is cheaper to grep, and the clock-domains task
-costs about 45% more with the graph, with no reliable speedup
-([live re-run after #193](#live-re-run-after-193)). The offline figures are an upper bound
+the clock-domains task costs about 45% more with the graph, with no reliable speedup
+([live re-run after #193](#live-re-run-after-193)), and `port-map` on hand-written RTL was
+cheaper to grep until its answer became compact
+([#182](#re-measured-2026-12-26-port-map-after-182)). The offline figures are an upper bound
 on the saving, not a prediction of it: a live agent greps far more cleverly than
 any scripted baseline.
 
@@ -361,7 +362,7 @@ rules are enforced in code and reprinted under every report:
 3. **Published recipe.** Every `rg` command and every file read is listed in
    `--json`, so the search can be reproduced or disputed by hand.
 4. **Losses are shown.** Questions where grep is *cheaper* are printed, not
-   suppressed — `port-map` is consistently one of them.
+   suppressed — `port-map` was consistently one of them until #182.
 5. **Cost only.** Correctness is not scored here; the graph would be both
    contestant and judge. That is what `bench fidelity` is for.
 
@@ -459,7 +460,8 @@ Absolute numbers grow on both sides across a 12× jump in corpus size, but the
 ratio barely moves. That is the point: the graph's cost tracks the *answer*,
 the baseline's tracks the *design*.
 
-**Where the graph loses.** `port-map` costs *more* than grep. The
+**Where the graph loses.** `port-map` costs *more* than grep (until #182, see
+[below](#re-measured-2026-12-26-port-map-after-182)). The
 question localizes perfectly — `rg '^\s*module foo\b'` finds one file, and
 reading it is cheap — while the graph returns every port and parameter as
 structured JSON, which is more verbose than the declaration it came from. The
@@ -468,6 +470,21 @@ that, what breaks if this changes) and loses where it is already in one place.
 That is the honest shape of the result. Note it flips in regime B, where the
 same question wins ~77% — not because the graph got better, but because a P&R
 netlist is a large file to read for one port list.
+
+#### Re-measured 2026-12-26: port-map after #182
+
+`port_map` now gives one line for each port and parameter (`"input logic [7:0] d"`, `"WIDTH=8"`),
+and the records with `verbose` only. On regime A of the same SoC, a later commit of it, so that the
+grep column differs a little from the table above:
+
+| question | target | records | compact | grep | saved before | saved now |
+|---|---|---|---|---|---|---|
+| `port-map` | cdc_sync | 897 | 129 | 1 562 | 42.6% | **91.7%** |
+| `port-map` | apb4_register_bank | 1 978 | 246 | 1 479 | **−33.7%** | **83.4%** |
+
+The compact answer was smaller than the module's file for each of 75 modules of that SoC; the
+records were larger than it for 27 of them. The live runs further down are from before #182 and
+have not been repeated.
 
 **The saving scales with the design, and on a small one it inverts.** Run
 against a 200-file synthetic corpus from `scripts/gen_corpus.py` — 39 KB
@@ -567,8 +584,8 @@ Per task, median of 4 repetitions:
 
 **Two of four tasks lose.** That is the result, not a caveat buried under one.
 
-- `port-map` loses by 30% on wall clock and 38% on tokens — exactly what tier 1
-  predicts offline (-32.8%). The answer already lives in one file; fetching it
+- `port-map` loses by 30% on wall clock and 38% on tokens (measured before #182) — exactly
+  what tier 1 predicts offline (-32.8%). The answer already lives in one file; fetching it
   as structured JSON is more expensive than reading the declaration.
 - `clock-domains` loses by 45%, and gets *worse* with more samples (an earlier
   3-task run measured -8%). The graph arm ran 4-8 tool calls over 10-14 turns

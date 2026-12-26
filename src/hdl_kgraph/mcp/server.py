@@ -33,7 +33,7 @@ from collections import Counter, deque
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from hdl_kgraph.schema import EdgeKind, NodeKind
+from hdl_kgraph.schema import CONFIDENCE_RESOLVED, EdgeKind, NodeKind
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     import networkx as nx
@@ -222,7 +222,77 @@ def _validate_kinds(kinds: list[str] | None) -> list[NodeKind] | None:
         raise ValueError(f"unknown node kind in {kinds!r}; valid kinds: {valid}") from None
 
 
-def _port_map_impl(g: nx.MultiDiGraph, module: str, instance: str | None) -> dict[str, Any]:
+def _port_line(port: dict[str, Any]) -> str:
+    """One port as its declaration reads: ``output logic [7:0] q [0:3]``. The type comes
+    before the name for VHDL too (``in std_logic d``)."""
+    attrs = port["attrs"]
+    type_text, direction = attrs.get("type_text") or "", port["direction"] or ""
+    if direction in type_text.split(None, 1)[:1]:
+        direction = ""  # an ANSI port's type has it already
+    words = [direction, type_text, port["name"], attrs.get("unpacked_dims") or ""]
+    return " ".join(word for word in words if word) + _conditional_mark(attrs)
+
+
+def _parameter_line(parameter: dict[str, Any]) -> str:
+    """One parameter or generic: ``W=8``, ``type T=logic``, ``integer w=8``."""
+    attrs = parameter["attrs"]
+    type_text = "type" if attrs.get("is_type") else attrs.get("type_text")
+    line = f"{type_text} {parameter['name']}" if type_text else str(parameter["name"])
+    if attrs.get("default") is not None:
+        line += f"={attrs['default']}"
+    if attrs.get("branches"):
+        return line + " (another value in another `ifdef branch)"
+    return line + _conditional_mark(attrs)
+
+
+def _conditional_mark(attrs: dict[str, Any]) -> str:
+    return " (only in an `ifdef branch not taken)" if attrs.get("conditional") else ""
+
+
+def _connection_lines(bindings: list[dict[str, Any]]) -> list[str]:
+    """The connections of one instance as named ones, ``.d(a_q)``; those of a ``.*`` are
+    one line, ``.* (clk, rst_n)``. A connection that is not certain says how sure it is."""
+    lines: list[str] = []
+    wild: list[str] = []
+    for binding in bindings:
+        port = binding["port"]
+        sure = binding["confidence"] >= CONFIDENCE_RESOLVED
+        if binding["wildcard"] and sure and port:
+            wild.append(port)
+            continue
+        name = f".{port}" if port else f"position {binding['position']}: "
+        line = f"{name}({binding['actual'] or ''})"
+        lines.append(line if sure else f"{line} (confidence {binding['confidence']:g})")
+    return [*lines, f".* ({', '.join(wild)})"] if wild else lines
+
+
+def _compact_unit(unit: dict[str, Any]) -> dict[str, Any]:
+    """A unit of :func:`analysis.port_map` with one line for each port, parameter and
+    connection (#182): about a sixth of the tokens of the records."""
+    out: dict[str, Any] = {key: unit[key] for key in ("name", "kind", "file", "line")}
+    parameters = unit["parameters"]
+    out["parameters"] = [_parameter_line(p) for p in parameters if not p["is_localparam"]]
+    if local := [_parameter_line(p) for p in parameters if p["is_localparam"]]:
+        out["localparams"] = local
+    out["ports"] = [_port_line(port) for port in unit["ports"]]
+    if "instances" in unit:
+        out["instances"] = [
+            {
+                "name": instance["qualified_name"],
+                "file": instance["file"],
+                "line": instance["line"],
+                "connections": _connection_lines(instance["bindings"]),
+            }
+            for instance in unit["instances"]
+        ]
+    if "instances_truncated" in unit:
+        out["instances_truncated"] = unit["instances_truncated"]
+    return out
+
+
+def _port_map_impl(
+    g: nx.MultiDiGraph, module: str, instance: str | None, verbose: bool = False
+) -> dict[str, Any]:
     from hdl_kgraph.graph import analysis
 
     units = analysis.port_map(g, module, instance=instance)
@@ -233,6 +303,8 @@ def _port_map_impl(g: nx.MultiDiGraph, module: str, instance: str | None) -> dic
         if instances is not None and len(instances) > 20:
             unit["instances"] = instances[:20]
             unit["instances_truncated"] = len(instances) - 20
+    if not verbose:
+        units = [_compact_unit(unit) for unit in units]
     return {"units": _jsonable(units)}
 
 
@@ -318,10 +390,12 @@ def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
         return ctx.run(lambda q: q.who_instantiates(name, limit, offset))
 
     @mcp.tool
-    def port_map(module: str, instance: str | None = None) -> dict[str, Any]:
-        """Ports and parameters of `module` in declaration order; with
-        `instance`, also that instance's port connection bindings."""
-        return ctx.run(lambda q: q.port_map(module, instance))
+    def port_map(module: str, instance: str | None = None, verbose: bool = False) -> dict[str, Any]:
+        """Ports and parameters of `module` in declaration order, one line each
+        (`input logic [7:0] d`, `WIDTH=8`); with `instance`, also that
+        instance's connections (`.d(a_q)`). `verbose` gives a record for each
+        instead, with node id, line and all attributes."""
+        return ctx.run(lambda q: q.port_map(module, instance, verbose))
 
     @mcp.tool
     def impact_of_change(

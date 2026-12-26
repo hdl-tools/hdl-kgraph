@@ -134,10 +134,15 @@ def test_get_hierarchy_node_cap(server: Any) -> None:
 
 
 def test_port_map_tool(server: Any) -> None:
-    result = _call(server, "port_map", {"module": "adder", "instance": "u_adder"})
-    (unit,) = result["units"]
-    assert [p["name"] for p in unit["ports"]]
-    assert unit["instances"][0]["instance_name"] == "u_adder"
+    arguments = {"module": "adder", "instance": "u_adder"}
+    (unit,) = _call(server, "port_map", arguments)["units"]
+    assert unit["ports"][0] == "input [WIDTH-1:0] a"
+    assert unit["instances"][0]["name"].endswith(".u_adder")
+    assert unit["instances"][0]["connections"][0].startswith(".a(")
+    (full,) = _call(server, "port_map", {**arguments, "verbose": True})["units"]
+    assert [p["name"] for p in full["ports"]][0] == "a"
+    assert full["ports"][0]["attrs"]["type_text"]
+    assert full["instances"][0]["instance_name"] == "u_adder"
 
 
 def test_clock_domains_tool(server: Any) -> None:

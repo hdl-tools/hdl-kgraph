@@ -86,7 +86,8 @@ the tool usable well beyond this size.
 measures that on *your* design rather than asking you to take it on faith. Run
 live through Claude Code over 32 runs, the graph was **51.6% faster** with 46.8%
 fewer tokens at the median — but **two of the four tasks lost**, and the docs say
-which and why. → [benchmarks](docs/scale/benchmarks.md)
+which and why. (One of them, `port-map`, has had a compact answer since #182, which
+the live runs below do not have yet.) → [benchmarks](docs/scale/benchmarks.md)
 
 <img src="docs/img/bench-live-ab.svg" alt="Live A/B per task: who-instantiates +56.6% time / +60.1% tokens; impact +74.0% / +70.1%; clock-domains −45.3% / −34.1%; port-map −29.9% / −37.6%" width="720">
 
