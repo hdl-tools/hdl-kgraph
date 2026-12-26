@@ -373,6 +373,9 @@ class ProcFacts:
     #: read or write, where the variable of a loop is still in an index of ``assigns``
     #: (``attrs["loop_parts"]``, #773).
     loop_parts: Mapping[str, Any] = field(default_factory=dict, hash=False)
+    #: The variables of the ``for`` loops in it that ``parts`` names, each with its bounds
+    #: (``attrs["inner_loops"]``, #797).
+    inner_loops: Mapping[str, Any] = field(default_factory=dict, hash=False)
     #: It stands for a constant value in a declaration (``logic [1:0] v = 0;``).
     initial: bool = False
     #: ``(net, source, inverted)``: the nets it only copies or inverts another net
@@ -413,6 +416,7 @@ class NetFacts:
 _OF_ONE_COMPILE = (
     "parts",
     "loop_parts",
+    "inner_loops",
     "net_aliases",
     "moves",
     "part_copies",
@@ -451,6 +455,7 @@ def proc_facts_from(language: str | None, attrs: Mapping[str, Any]) -> ProcFacts
         parts=attrs.get("parts") or {},
         loops=attrs.get("loops") or attrs.get("index_loops") or {},
         loop_parts=attrs.get("loop_parts") or {},
+        inner_loops=attrs.get("inner_loops") or {},
         initial=bool(attrs.get("decl_init"))
         and not any(data or index for _lhs, _op, data, index in attrs.get("assigns") or ()),
         moves=()

@@ -35,6 +35,8 @@ _TOKEN_RE = re.compile(
 _WIDTH_RE = re.compile(r"\d+")
 #: Deeper texts are left unknown.
 _MAX_DEPTH = 64
+#: The most copies that a replication is written out as.
+_MAX_TIMES = 256
 
 
 _COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
@@ -364,7 +366,7 @@ def is_part_copy(lhs: str, rhs: str) -> bool:
 def moved_parts(expr: NetExpr) -> list[NetExpr] | None:
     """The nets and constants of *expr*, the leftmost first, when it only puts them side
     by side or inverts them (``{b, ~a[1:0]}``), so that no bit is made of two; ``None``
-    for anything else, a replication included."""
+    for anything else, such as a replication whose count is no number (#798)."""
     if expr[0] in ("net", "constant"):
         return [expr]
     if expr[0] == "cat" or (expr[0] == "gate" and len(expr[1]) == 1):
@@ -375,6 +377,9 @@ def moved_parts(expr: NetExpr) -> list[NetExpr] | None:
                 return None
             out += found
         return out
+    if expr[0] == "times" and expr[1].isdecimal() and 0 < int(expr[1]) <= _MAX_TIMES:
+        found = moved_parts(expr[2])
+        return None if found is None else found * int(expr[1])
     return None
 
 

@@ -64,14 +64,6 @@ module u_empty_module_behind (input logic ca, cb, d, e, input logic [1:0] i, out
   always_ff @(posedge cb) p <= v[1];
 endmodule
 
-module u_constant (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
-  logic [2:0] v;
-  always_ff @(posedge cb) v[0] <= e;
-  always_ff @(posedge ca) v[2] <= d;
-  assign v[1] = 1'b0;
-  always_ff @(posedge cb) p <= v[1];
-endmodule
-
 module u_initial (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
   logic [2:0] v;
   always_ff @(posedge cb) v[0] <= e;

@@ -77,10 +77,11 @@ _FUNCTION = "function automatic logic f(input logic a); return a {}; endfunction
         ("automatic logic t; t = 0; t ^= v[1]; y = t; z = v[2];", "", "y"),
         ("logic t; y = t; t = v[1]; z = v[2];", "", "y"),
         ("automatic logic t; t = v[1]; y = f(t); z = v[2];", _FUNCTION.format(""), "y"),
-        # The whole of `v` where the function or the loop names it.
+        # The whole of `v` where the function names it.
         ("automatic logic t; t = f(x); y = t; z = v[2];", _FUNCTION.format("& v[1]"), "yz"),
+        # The bits that the iterations of the loop name (#797).
         ("automatic logic t; t = 0; for (int i = 0; i < 2; i++) t ^= v[i]; y = t; z = v[2];",)
-        + ("", "yz"),
+        + ("", "y"),
         ("automatic logic t; {t, z} = {v[1], v[2]}; y = t;", "", "yz"),
         # A condition is one of all that the process does.
         ("automatic logic t; t = v[1]; y = 0; if (t) y = x; z = v[2];", "", "yz"),

@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from itertools import product
+from math import prod
 from typing import Any
 
 from hdl_kgraph.graph.const_expr import eval_const_int, eval_loop_range, may_wrap, split_array_dims
@@ -19,6 +20,8 @@ from hdl_kgraph.schema import Language
 
 #: Iterations or elements past which a loop is not expanded.
 MAX_ITERATIONS = 64
+#: The values of the variables of loops in a process past which they count as not known.
+MAX_VALUES = 256
 WORD_RE = re.compile(r"(?<![\w.$'])[A-Za-z_]\w*")
 
 #: The VHDL types of one bit.
@@ -38,6 +41,7 @@ def instance_loops(attrs: Mapping[str, Any]) -> dict[str, Any] | None:
         "vars": names,
         "ranges": attrs.get("loop_ranges"),
         "exprs": attrs.get("loop_exprs"),
+        "strides": attrs.get("loop_strides"),
         "conds": attrs.get("loop_conds"),
         "nets": {
             net: sum(scope.endswith("[]") for scope in scopes[:depth])
@@ -147,31 +151,54 @@ class Shapes:
         not known or too many. One whose conditions are not known is there."""
         spec = loops or {}
         names = [str(v) for v in spec.get("vars", ())]
-        ranges: list[tuple[int, int]] = []
+        ranges: list[Sequence[int]] = []
         if len(set(names)) != len(names) or "" in names:
             return None
         literal, exprs = spec.get("ranges") or (), spec.get("exprs") or ()
+        strides = spec.get("strides") or ()
         for n in range(len(names)):
             bounds = tuple(literal[n]) if n < len(literal) and literal[n] else None
             if bounds is None and n < len(exprs) and exprs[n]:
                 bounds = self._range(net, exprs[n])
-            if bounds is None:
+            if bounds is not None:
+                ranges.append(range(int(bounds[0]), int(bounds[1]) + 1))
+            elif n < len(strides) and strides[n]:
+                stepped = self.loop_values(net, strides[n])
+                if stepped is None:
+                    return None
+                ranges.append(stepped)
+            else:
                 return None
-            ranges.append((int(bounds[0]), int(bounds[1])))
         for n, bounds in enumerate(array or ()):
             names.append(f"#{n}")
-            ranges.append(bounds)
-        total = 1
-        for low, high in ranges:
-            total *= high - low + 1
-        if total > MAX_ITERATIONS:
+            ranges.append(range(bounds[0], bounds[1] + 1))
+        if prod(map(len, ranges)) > MAX_ITERATIONS:
             return None
         out: list[dict[str, int]] = []
-        for values in product(*(range(low, high + 1) for low, high in ranges)):
+        for values in product(*ranges):
             env = dict(zip(names, values, strict=True))
             if False not in [self._holds(net, str(c), env) for c in spec.get("conds") or ()]:
                 out.append(env)
         return out
+
+    def loop_values(self, net: str, spec: Sequence[Any]) -> list[int] | None:
+        """The values that the variable of a loop with the bounds *spec*
+        (:func:`hdl_kgraph.parser.loop_heads.stepped`) has in any instance of the unit of
+        *net* (#797); ``None`` when they are not known, none or too many."""
+        first, op, last, way, step = map(str, spec)
+        ends = [self._values(net, text, {}) for text in (first, last, step)]
+        out: set[int] = set()
+        for a, b, by in product(*(found or () for found in ends)):
+            if by <= 0:
+                return None
+            if way == "+":
+                values = range(a, b + (op == "<="), by)
+            else:
+                values = range(a, b - (op == ">="), -by)
+            if len(values) > MAX_VALUES:
+                return None
+            out.update(values)
+        return sorted(out) if 0 < len(out) <= MAX_VALUES else None
 
     def _range(self, net: str, spec: Sequence[Any]) -> tuple[int, int] | None:
         """The least and the greatest index of a loop with the bounds *spec*

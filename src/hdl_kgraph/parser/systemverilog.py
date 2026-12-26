@@ -171,6 +171,7 @@ from hdl_kgraph.parser.base import (
 from hdl_kgraph.parser.branch_statements import Kind, split_statements
 from hdl_kgraph.parser.dropped_statements import SyntaxErrorAt
 from hdl_kgraph.parser.holds import Declared, UnitCopies, declared_range
+from hdl_kgraph.parser.loop_heads import stepped
 from hdl_kgraph.parser.package_tasks import (
     CALL_PATH_SEP,
     Formal,
@@ -681,6 +682,13 @@ _LOOP_EXPR_HEAD_RE = re.compile(
 )
 
 
+def _loop_stride(head: str) -> list[str] | None:
+    """The bounds of the generate loop with the header *head* if its step is not 1
+    (:func:`~hdl_kgraph.parser.loop_heads.stepped`, #797)."""
+    found = stepped(head) if _loop_range(head) is None and _loop_expr(head) is None else None
+    return found[1] if found is not None and found[1][4] != "1" else None
+
+
 def _loop_expr(head: str) -> list[str] | None:
     """Symbolic bound specification ``[a_expr, op, b_expr, dir]`` of a
     generate ``for`` loop whose bounds are not plain integer literals (#370),
@@ -695,6 +703,18 @@ def _loop_expr(head: str) -> list[str] | None:
     if (up and op in ("<", "<=")) or (not up and op in (">", ">=")):
         return [m["a"].strip(), op, m["b"].strip(), "+" if up else "-"]
     return None
+
+
+class InnerLoop(NamedTuple):
+    """A ``for`` or ``foreach`` loop of a process (#797)."""
+
+    #: The extent of its body.
+    start: int
+    end: int
+    #: Its variables: each with its name in ``attrs["inner_loops"]``, which no other loop,
+    #: net or parameter has, and its bounds (:func:`~hdl_kgraph.parser.loop_heads.stepped`,
+    #: or ``["in", net, dimension]``).
+    vars: dict[str, tuple[str, list[str]]]
 
 
 class _Argument(NamedTuple):
@@ -1072,6 +1092,8 @@ class _Walker(_WalkerBase[_Scope]):
         #: The parts of nets that the assignments of the process in hand read or write
         #: in a generate loop (#773), ``None`` when they are not all known.
         self._loop_parts: _Parts | None = None
+        #: The :meth:`_find_inner_loops` of the process in hand.
+        self._inner_loops: list[InnerLoop] = []
         #: The :meth:`_loop_variables` of the process in hand.
         self._own_loops: frozenset[str] = frozenset()
         #: Name -> the extents that a process declares it in, where the name alone does
@@ -3712,6 +3734,7 @@ class _Walker(_WalkerBase[_Scope]):
         implicit = self._implicit_blocks(node) if generate and _has_unnamed(generate) else None
         loop_ranges = self._loop_ranges(node) if generate else None
         loop_exprs = self._loop_exprs(node) if generate else None
+        strides = [_loop_stride(head) for head in self._loop_heads(node)] if generate else []
         loop_vars, loop_conds = self._loop_conds(node) if generate else (None, None)
         inst_params = [
             # And the `ifdef branches it is in (#487, #579, #539).
@@ -3747,6 +3770,7 @@ class _Walker(_WalkerBase[_Scope]):
                 generate=generate,
                 loop_ranges=loop_ranges,
                 loop_exprs=loop_exprs,
+                loop_strides=strides if any(strides) else None,
                 loop_vars=loop_vars,
                 loop_conds=loop_conds,
                 param_overrides=inst_params,
@@ -4006,7 +4030,12 @@ class _Walker(_WalkerBase[_Scope]):
         ``>``, ``>=``, ``--``, ``+= 1``, ``= i + 1``) with integer literals
         ``A`` and ``B``, or that runs no iteration. ``None`` when no loop's
         bounds are known."""
-        out: list[list[int] | None] = []
+        out = [_loop_range(head) for head in self._loop_heads(node)]
+        return out if any(out) else None
+
+    def _loop_heads(self, node: TSNode) -> list[str]:
+        """The header of each generate ``for`` loop around *node*, outermost first."""
+        out: list[str] = []
         parent = node.parent
         while parent is not None and parent.type not in _UNIT_DECL_TYPES:
             loop = parent.parent
@@ -4015,28 +4044,16 @@ class _Walker(_WalkerBase[_Scope]):
                 and loop is not None
                 and loop.type == "loop_generate_construct"
             ):
-                head = self._text_before(parent, loop)
-                out.append(_loop_range(head))
+                out.append(self._text_before(parent, loop))
             parent = parent.parent
-        return out[::-1] if any(out) else None
+        return out[::-1]
 
     def _loop_exprs(self, node: TSNode) -> list[list[str] | None] | None:
         """Symbolic bound specs ``[a_expr, op, b_expr, dir]`` for enclosing
         generate ``for`` loops whose bounds are not plain integer literals
         (#370), outermost first, parallel to ``loop_ranges``."""
-        out: list[list[str] | None] = []
-        parent = node.parent
-        while parent is not None and parent.type not in _UNIT_DECL_TYPES:
-            loop = parent.parent
-            if (
-                parent.type == "generate_block"
-                and loop is not None
-                and loop.type == "loop_generate_construct"
-            ):
-                head = self._text_before(parent, loop)
-                out.append(_loop_expr(head))
-            parent = parent.parent
-        return out[::-1] if any(out) else None
+        out = [_loop_expr(head) for head in self._loop_heads(node)]
+        return out if any(out) else None
 
     def _loop_conds(self, node: TSNode) -> tuple[list[str] | None, list[str] | None]:
         """Loop variables and enclosing ``if``/``case``-generate condition
@@ -4178,11 +4195,15 @@ class _Walker(_WalkerBase[_Scope]):
         if not held or genvars.isdisjoint(n for fact in proc.attrs["assigns"] for n in fact[3]):
             return
         loops = self._loop_facts(site, " ".join([*genvars, *held]))
-        if loops is None or not all(map(any, zip(loops["ranges"], loops["exprs"], strict=True))):
+        if loops is None:
+            return
+        strides = loops.get("strides") or [None] * len(loops["vars"])
+        if not all(map(any, zip(loops["ranges"], loops["exprs"], strides, strict=True))):
             return
         constants = genvars | self._plain_constants(site)
         texts = [_SELECTED_MEMBER_RE.sub("", text) for parts in held.values() for text in parts]
         texts += [spec[at] for spec in loops["exprs"] if spec for at in (0, 2)]
+        texts += [spec[at] for spec in strides if spec for at in (0, 2, 4)]
         if not constants.issuperset(_WORD_RE.findall(" ".join(texts))):
             return
         loops["conds"] = [
@@ -5096,7 +5117,9 @@ class _Walker(_WalkerBase[_Scope]):
         shared: set[str] = set()
         decls: list[TSNode] = []
         self._find_all(
-            body, frozenset({"variable_decl_assignment", "for_variable_declaration"}), decls
+            body,
+            frozenset({"variable_decl_assignment", "for_variable_declaration", "loop_variables"}),
+            decls,
         )
         for decl in decls:
             around = decl.parent
@@ -5134,7 +5157,12 @@ class _Walker(_WalkerBase[_Scope]):
         self._find_all(
             body,
             frozenset(
-                {"variable_decl_assignment", "net_decl_assignment", "for_variable_declaration"}
+                {
+                    "variable_decl_assignment",
+                    "net_decl_assignment",
+                    "for_variable_declaration",
+                    "loop_variables",
+                }
             ),
             decls,
         )
@@ -5232,6 +5260,7 @@ class _Walker(_WalkerBase[_Scope]):
         words = set(_WORD_RE.findall(self._text(body)))
         if "loops" not in proc.attrs and not words.isdisjoint(self._loop_genvars(body)):
             proc.attrs["index_loops"] = self._loop_facts(body, " ".join(words))
+        self._inner_loops = self._find_inner_loops(body, spelled)
         spelled |= self._own_loops
         # The parts of each net that it takes (#632), with those of the skipped
         # declarations: they may be the ones that are compiled.
@@ -5239,9 +5268,9 @@ class _Walker(_WalkerBase[_Scope]):
         written: _Parts = {}
         read: _Parts = {}
         for node in [*sites.drives, *sites.skipped_drives]:
-            self._add_part(written, self._root_name(node), node, variable)
+            self._add_part(written, self._root_name(node), node, variable, True)
         for node in [*sites.reads, *sites.skipped_reads]:
-            self._add_part(read, self._hier_root(node), node, variable)
+            self._add_part(read, self._hier_root(node), node, variable, True)
         for _call, _callee, flow in calls:
             for name in flow.effects.writes:
                 self._add_part(written, name, None)
@@ -5351,7 +5380,14 @@ class _Walker(_WalkerBase[_Scope]):
             self._record_moves(proc, body, assignments, spelled)
             self._record_copies(proc, assignments, variable)
         parts: dict[str, Any] = {"r": _known_parts(read), "w": _known_parts(written)}
-        if not clocked and any(parts.values()) and len(facts) > 1:
+        texts = {text for part in (read, written) for held in part.values() for text in held}
+        words = set(_WORD_RE.findall(" ".join(texts)))
+        bounds = dict(pair for loop in self._inner_loops for pair in loop.vars.values())
+        if bounds := {key: spec for key, spec in bounds.items() if key in words}:
+            proc.attrs["inner_loops"] = bounds
+        # ``w = '0; w[1] = a;`` names all of ``w`` and a part of it.
+        some = any(parts.values()) or any(any(held) for held in written.values())
+        if not clocked and some and (len(facts) > 1 or bounds):
             entries = [
                 e for a in assignments for e in self._part_entries(a, locals_, variable, made)
             ]
@@ -5577,14 +5613,73 @@ class _Walker(_WalkerBase[_Scope]):
         return ""
 
     def _add_part(
-        self, parts: _Parts, name: str, node: TSNode | None, variable: Container[str] = ()
+        self,
+        parts: _Parts,
+        name: str,
+        node: TSNode | None,
+        variable: Container[str] = (),
+        inner: bool = False,
     ) -> None:
         """Note in *parts* the part of the net *name* that *node* names, all of it for
-        no node and where one of *variable* is in the select."""
+        no node and where one of *variable* is in the select. *inner*: the variables of the
+        :attr:`_inner_loops` have their names there."""
         part = "" if node is None else self._part_of(node)
+        if inner and part and node is not None:
+            part = self._by_loop(part, node)
         if any(word in variable for word in _WORD_RE.findall(part)):
             part = ""
         parts.setdefault(name, set()).add(part)
+
+    def _by_loop(self, part: str, node: TSNode) -> str:
+        """*part* of a net at *node* with the variables of the loops around it as
+        :attr:`_inner_loops` names them."""
+        around = [loop for loop in self._inner_loops if loop.start <= node.start_byte < loop.end]
+        names: dict[str, str] = {}
+        for loop in around:  # the innermost is the last
+            names.update({name: key for name, (key, _spec) in loop.vars.items()})
+        return _WORD_RE.sub(lambda m: names.get(m[0], m[0]), part) if names else part
+
+    def _find_inner_loops(self, body: TSNode, locals_: set[str]) -> list[InnerLoop]:
+        """The ``for`` and ``foreach`` loops of the process *body* whose variables have
+        known values in it (#797), by their start: nothing but the head of the loop writes
+        them, and the bounds are no variables. *locals_* are the names that *body* declares."""
+        found: list[TSNode] = []
+        self._find_all(body, frozenset({"loop_statement"}), found)
+        out: list[InnerLoop] = []
+        hidden = {*locals_, *self._own_loops, *self._loop_genvars(body)}
+        for loop in sorted(found, key=lambda each: (each.start_byte, -each.end_byte)):
+            inside = loop.children[-1]
+            vars_: dict[str, tuple[str, list[str]]] = {}
+            if (names := self._child(loop, "loop_variables")) is not None:
+                array = self._child(loop, *_IDENTIFIER_TYPES, "hierarchical_identifier")
+                net = self._hier_root(array) if array is not None else ""
+                texts = [self._text(n).strip() for n in names.children]
+                plain = len(texts) % 2 == 1 and set(texts[1::2]) <= {","}
+                for n, name in enumerate(texts[::2] if plain and "," not in texts[::2] else ()):
+                    if net and net not in hidden and array is not None:
+                        vars_[name] = "", ["in", net, str(n)]
+            elif (read := stepped(self._text_before(inside, loop))) is not None:
+                name, spec = read
+                if hidden.isdisjoint(_WORD_RE.findall(" ".join((spec[0], spec[2], spec[4])))):
+                    vars_[name] = "", spec
+            begins = self._child(loop, "for_initialization")
+            steps = self._child(loop, "for_step")
+            heads = [at for at in (begins, steps, names) if at is not None]
+            vars_ = {
+                name: (f"{name}__for{len(out)}", spec)
+                for name, (_key, spec) in vars_.items()
+                if name in hidden
+                and name not in self._homonyms
+                and all(self._inside(node, heads) for node in self._writes_to(loop, name))
+            }
+            # One that is not known hides that of a loop around it.
+            other = {self._text(n).strip() for n in names.children} if names is not None else set()
+            if begins is not None:
+                other |= set(_WORD_RE.findall(self._text(begins))) & hidden
+            for name in other - vars_.keys():
+                vars_[name] = name, []
+            out.append(InnerLoop(inside.start_byte, loop.end_byte, vars_))
+        return out
 
     def _part_entries(
         self,
@@ -5602,13 +5697,13 @@ class _Walker(_WalkerBase[_Scope]):
         to: _Parts = {}
         for node in roots:
             name = self._root_name(node)
-            self._add_part(to, name, node, variable)
+            self._add_part(to, name, node, variable, True)
         inner: list[TSNode] = []
         self._collect_signal_idents(assignment, inner)
         sources: _Parts = {}
         for node in inner:
             if node.id not in {n.id for n in roots}:
-                self._add_part(sources, self._hier_root(node), node, variable)
+                self._add_part(sources, self._hier_root(node), node, variable, True)
         for name in sources.keys() & made.keys():
             sources = _merged(sources, made[name][1])
         return [
@@ -7555,9 +7650,9 @@ class _Walker(_WalkerBase[_Scope]):
         """The generate ``for`` loops around *node*, outermost first, when *text*
         names the variable of one or a net that is declared in one, else ``None``:
         ``vars``, ``ranges`` (:func:`_loop_range`), ``exprs`` (:func:`_loop_expr`),
-        ``conds``, the ``if``/``case`` conditions around it that name such a
-        variable (:meth:`_loop_conds`), ``others`` when some do not, and ``nets``,
-        how many of the loops each net of *text* is declared in."""
+        ``strides`` (:func:`_loop_stride`) if there are any, ``conds``, the ``if``/``case``
+        conditions around it that name such a variable (:meth:`_loop_conds`), ``others`` when
+        some do not, and ``nets``, how many of the loops each net of *text* is declared in."""
         words = set(_WORD_RE.findall(text))
         names: list[str] = []
         heads: list[str] = []
@@ -7589,6 +7684,9 @@ class _Walker(_WalkerBase[_Scope]):
             "ranges": [_loop_range(head) for head in heads[::-1]],
             "exprs": [_loop_expr(head) for head in heads[::-1]],
         }
+        strides = [_loop_stride(head) for head in heads[::-1]]
+        if any(strides):
+            out["strides"] = strides
         if conds:
             out["conds"] = conds
         if len(conds) < len(every):

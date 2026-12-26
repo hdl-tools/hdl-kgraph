@@ -526,3 +526,12 @@ module b_loop_logic (input logic ca, cb, d, e, input logic [1:0] i, output logic
   always_ff @(posedge ca) q <= y[1];
   always_ff @(posedge cb) p <= y[2];
 endmodule
+
+// #798: bit 1 of `v` is a constant.
+module constant_bit (input logic ca, cb, d, e, input logic [1:0] i, output logic q, p, output logic [3:0] w);
+  logic [2:0] v;
+  always_ff @(posedge cb) v[0] <= e;
+  always_ff @(posedge ca) v[2] <= d;
+  assign v[1] = 1'b0;
+  always_ff @(posedge cb) p <= v[1];
+endmodule
