@@ -268,8 +268,8 @@ def test_two_instances_of_a_reader_on_one_bit_are_two_readers(
     assert found["b"] == verdict
 
 
-def test_vhdl_has_no_verdict(tmp_path: Path, fixtures_dir: Path) -> None:
-    """No transfer facts are recorded for VHDL: ``unknown``, on a bit or a net."""
+def test_the_bits_of_a_vhdl_vector(tmp_path: Path, fixtures_dir: Path) -> None:
+    """Logic behind ``ov(0)`` is none behind ``ov(1)`` (#796)."""
     head = "library ieee;\nuse ieee.std_logic_1164.all;\n"
     cell = (
         f"{head}entity at is port (ck, d : in std_logic; q : out std_logic); end entity;\n"
@@ -292,5 +292,7 @@ def test_vhdl_has_no_verdict(tmp_path: Path, fixtures_dir: Path) -> None:
         + "end architecture;\n"
     )
     payload = _build(tmp_path, fixtures_dir, text, "top.vhd")
-    assert payload["cdc_suspects"]
-    assert {row.get("why") for row in payload["cdc_suspects"]} == {"unknown"}
+    assert sorted(
+        (row.get("why") or "", (row["synchronizer"] or {}).get("stages") or 0)
+        for row in payload["cdc_suspects"]
+    ) == [("", 2), ("logic_in_chain", 0)]

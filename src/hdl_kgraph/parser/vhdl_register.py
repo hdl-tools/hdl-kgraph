@@ -51,6 +51,8 @@ class ClockedAssignment:
     #: records them; ``None``: the facts cannot be told.
     assigns: list[list[object]] | None = None
     cond_reads: list[str] = field(default_factory=list)
+    #: ``s <= s(0) & a``: what it loads is to be read with the range of `s` (#796).
+    shifts: bool = False
     #: Ids of the ``name`` nodes that only make up the clock edge: no reads.
     clock_sites: set[int] = field(default_factory=set)
 
@@ -371,7 +373,7 @@ def read_register(
     assigns: list[list[object]] = []
     sources: set[str] = set()
     tested: set[str] = set()
-    shifts = False
+    shifts = loaded = False
     for i, ((value, cond), edges) in enumerate(zip(branches, tests, strict=True)):
         reads = {_root(n) for n in _names(cond, objects) if n.id not in out.clock_sites}
         copied = _copied(value, objects)
@@ -390,6 +392,8 @@ def read_register(
             continue  # it holds its value, which is no further stage
         if i >= first and not gate and not edges:
             template = False  # loaded whenever there is no edge
+        if i < first and copied != []:
+            loaded = True
         shifts = shifts or (copied is not None and target in copied)
         names = {_root(n) for n in _names(value, objects)}
         sources |= names
@@ -409,8 +413,8 @@ def read_register(
     sources = {n for n in out.async_tests if not RESET_NAME_RE.search(n)}
     if sources:
         assigns.append([target, "logic", sorted(sources), []])
+    out.cond_reads = sorted(n for n in tested if not RESET_NAME_RE.search(n))
+    out.shifts = template and shifts and not sources and not loaded
     if target and not (template and shifts):
-        # Whether ``s <= s(0) & a`` shifts depends on the range of `s`: not judged.
         out.assigns = assigns
-        out.cond_reads = sorted(n for n in tested if not RESET_NAME_RE.search(n))
     return out

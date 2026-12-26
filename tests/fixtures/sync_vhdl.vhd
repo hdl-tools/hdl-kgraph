@@ -1,6 +1,5 @@
--- #190: a VHDL 2-FF synchronizer. The VHDL parser records no
--- register-transfer facts, so only the meta/sync names are evidence:
--- {n_flop, stages null, name, <= 0.6}.
+-- #190, #796: a VHDL 2-FF synchronizer: {n_flop, stages 2, structure, 1.0}.
+-- Where a process is not understood, only the meta/sync names are evidence.
 library ieee;
 use ieee.std_logic_1164.all;
 

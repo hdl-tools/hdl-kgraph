@@ -2216,3 +2216,11 @@ generate loop with a step other than 1; its entry in `ranges` and `exprs` is `nu
 variable of a `foreach` has no READS edge. No table, column, metadata key or IR encoding changes.
 `update` rebuilds a database another version of the tool wrote (#526); until then the false rows
 stay.
+
+### The transfer facts of VHDL processes need no bump (#796)
+
+A VHDL PROCESS that is understood has the attrs that one of SystemVerilog has: `assigns`,
+`cond_reads`, `elements`, and, without a clock, `copies` and `inner_loops`. `parts` has a list `a` of
+what a net is given. All are optional, and a reader takes a process without them as before. No table,
+column, metadata key or IR encoding changes. `update` rebuilds a database another version of the tool
+wrote (#526); until then a crossing into a VHDL process stays `unknown`.

@@ -1,18 +1,20 @@
-"""What the registers of a clocked VHDL process are loaded from (#796).
+"""What the signals of a VHDL process are made of (#796).
 
-:func:`read_process` gives the register-transfer facts of a process, as the SystemVerilog
-parser records them: ``[target, op, data, index]`` for each value that a signal is given, and
-the nets that its conditions read. :mod:`hdl_kgraph.graph.synchronizers` judges a
-synchronizer by them.
+:func:`read_process` gives the transfer facts of a process, as the SystemVerilog parser
+records them: ``[target, op, data, index]`` for each value that a signal is given, and the
+nets that its conditions read. :func:`read_assignment` does so for a concurrent assignment.
+:mod:`hdl_kgraph.graph.synchronizers` judges a synchronizer by them.
 
-**Only a process whose every signal assignment is a register has facts**: behind ``if
+**A clocked process has facts if each signal assignment in it is a register**: behind ``if
 rising_edge(clk)`` or ``wait until``, or in a branch in front of the edge, which is a reset if
-it only loads constants. For any other form, and for a statement that is not read here (a call
-of a procedure, ``force``), there are none, and a crossing into the process is not judged.
+it only loads constants. For any other form, and for a process with a statement that is not
+read here (a call of a procedure, ``force``), there are none, and a crossing into it is not
+judged.
 
 The statements are read in order. A read of a variable is one of what it was given on each way
-to that place; where it may still have the value of an earlier edge, it is a register itself,
-and what is made of it counts as logic of all that the process gives it.
+to that place. Where it may still have the value of an earlier edge, it is a register of its
+own: what is made of a counter in it is logic, but one that takes the value of a net may be a
+stage of a synchronizer, which the facts can not say, so that there are none.
 """
 
 from __future__ import annotations
@@ -93,8 +95,8 @@ class Reader:
     type_of: Callable[[str], str]
     variables: Collection[str]
     nets: Collection[str]
-    #: The one clock of the process.
-    clock: str
+    #: The one clock of the process; empty for a combinational one.
+    clock: str = ""
 
 
 class _NotRead(Exception):
@@ -102,7 +104,7 @@ class _NotRead(Exception):
 
 
 def read_process(process: TSNode, body: TSNode, reader: Reader) -> ProcessFacts | None:
-    """The facts of the clocked process *process* with the statements *body*."""
+    """The facts of the process *process* with the statements *body*."""
     head = next((c for c in process.children if c.type == "process_head"), None)
     inner = head.children if head is not None else ()
     if process.has_error or any(c.type.startswith("subprogram") for c in inner):
@@ -111,10 +113,20 @@ def read_process(process: TSNode, body: TSNode, reader: Reader) -> ProcessFacts 
         return None
     walk = _Walk(reader)
     try:
-        walk.block(body, {}, "")
+        walk.block(body, {}, "" if reader.clock else "comb")
+        return walk.facts() if walk.clocked or not reader.clock else None
     except _NotRead:
         return None
-    return walk.facts() if walk.clocked else None
+
+
+def read_assignment(node: TSNode, reader: Reader) -> ProcessFacts | None:
+    """The facts of the concurrent assignment *node*, which waits for no clock."""
+    walk = _Walk(reader)
+    try:
+        walk.signal(node, {}, "comb")
+        return walk.facts()
+    except _NotRead:
+        return None
 
 
 def constant_elements(
@@ -134,7 +146,7 @@ def constant_elements(
 @dataclass
 class _Walk:
     reader: Reader
-    #: A signal assignment is behind the clock edge.
+    #: The clock edge was found.
     clocked: bool = False
     facts_: set[tuple[str, _Value]] = field(default_factory=set)
     conds: set[str] = field(default_factory=set)
@@ -145,14 +157,17 @@ class _Walk:
     # -- the statements -------------------------------------------------------- #
     def block(self, node: TSNode, state: _State, region: str) -> _State:
         """The variables after the statements in *node*. *region*: ``clock`` behind the
-        edge, ``async`` in a branch in front of it, else empty."""
-        for n, child in enumerate(c for c in node.children if c.is_named):
-            if child.type == "wait_statement":
-                if n or region or node.type != "sequential_block":
-                    raise _NotRead
-                self._wait(child)
-                region = "clock"
-                continue
+        edge, ``async`` in a branch in front of it, ``comb`` if there is none, else empty."""
+        statements = [c for c in node.children if c.is_named and c.type != "comment"]
+        waits = [n for n, child in enumerate(statements) if child.type == "wait_statement"]
+        if waits:  # one for all of the process, at its start or its end
+            if len(waits) > 1 or waits[0] not in (0, len(statements) - 1):
+                raise _NotRead
+            if region or node.type != "sequential_block":
+                raise _NotRead
+            self._wait(statements.pop(waits[0]))
+            region = "clock"
+        for child in statements:
             state = self._statement(child, state, region)
         return state
 
@@ -161,7 +176,7 @@ class _Walk:
         if kind in _IGNORED:
             return state
         if kind in _ASSIGNMENTS:
-            self._signal(node, state, region)
+            self.signal(node, state, region)
             return state
         if kind.endswith("variable_assignment"):
             return self._variable(node, state)
@@ -180,7 +195,11 @@ class _Walk:
         parts = named_children(node)
         if len(parts) != 1 or parts[0].type != "condition_clause":
             raise _NotRead
-        self._edge(next(c for c in reversed(named_children(parts[0])) if c.type != "until"), {})
+        cond = next(c for c in reversed(named_children(parts[0])) if c.type != "until")
+        if {name for name, _ref in self.reader.names(cond)} == {self.reader.clock}:
+            self.clocked = True  # ``wait until clk = '1'``, too
+        else:
+            self._edge(cond, {})
 
     def _edge(self, cond: TSNode, state: _State) -> None:
         """Take *cond* as the test for the clock edge; the rest of it is a condition."""
@@ -227,6 +246,8 @@ class _Walk:
             elif not region and cond is not None and self._has_edge(None, body):
                 raise _NotRead  # a gate in front of the edge
             elif cond is not None:
+                if clock_edges(cond, self.reader.nets):
+                    raise _NotRead
                 self._condition(cond, state)
             ways.append(self.block(body, dict(state), inside))
         return self._joined(ways if total else [*ways, state])
@@ -293,11 +314,13 @@ class _Walk:
         return out
 
     # -- the assignments ------------------------------------------------------- #
-    def _signal(self, node: TSNode, state: _State, region: str) -> None:
+    def signal(self, node: TSNode, state: _State, region: str) -> None:
         targets = [(self.reader.root(t), t) for t in self.reader.targets(node)]
         if not region or not targets or any(not root for root, _t in targets):
             raise _NotRead
-        picks = {name for root, t in targets for name, ref in self.reader.names(t) if ref.id != t.id}
+        picks = {
+            name for root, t in targets for name, ref in self.reader.names(t) if ref.id != t.id
+        }
         selected = next((c for c in node.children if c.type == "selected_waveforms"), None)
         if selected is not None:
             self._condition(next(c for c in node.children if c.type == "with_expression"), state)
@@ -316,7 +339,7 @@ class _Walk:
             op, data, index = self._value(value)
             for root, target in targets:
                 kind, taken = op, set(data)
-                if root in taken and op in _MOVES:
+                if root in taken and op == "copy":  # ``not`` makes it a toggle
                     if len(targets) > 1:
                         kind = "logic"
                     else:
@@ -328,6 +351,13 @@ class _Walk:
                             if not taken:
                                 continue
                 fact = self._now(kind, taken, index | picks, state)
+                if fact[0] == "copy" and root in fact[1] and root not in taken:
+                    # Its own value, through a variable: one bit has one place.
+                    if self.reader.type_of(root).strip().lower() not in _SCALARS:
+                        raise _NotRead
+                    if not (rest := fact[1] - {root}):
+                        continue
+                    fact = fact[0], rest, fact[2]
                 if region == "async" and (fact[1] or fact[2]):
                     fact = "logic", fact[1] | fact[2], frozenset()
                 self.facts_.add((root, fact))
@@ -480,8 +510,12 @@ class _Walk:
         return self._worst(kinds) if kinds else "logic"
 
     def _converted(self, node: TSNode) -> TSNode | None:
-        """The argument of the conversion that the ``name`` node *node* is."""
+        """The argument of the conversion, or of the type (``unsigned'(a & b)``), that the
+        ``name`` node *node* is."""
         parts = named_children(node)
+        if parts and parts[-1].type == "attribute":
+            typed = named_children(parts[-1])
+            return typed[0] if [c.type for c in typed] == ["parenthesis_expression"] else None
         if len(parts) < 2 or parts[-1].type != "parenthesis_group":
             return None
         if any(part.type == "parenthesis_group" for part in parts[:-1]):
@@ -624,7 +658,12 @@ class _Walk:
         is known tells it: ``s(N-2 downto 0) & d`` moves up, for any ``N``."""
         step = to or self._range(root)
         steps = split_select(select) or []
-        if step is None or len(steps) != 1 or steps[0][0] != "[" or len(split_select(step) or ()) != 1:
+        if (
+            step is None
+            or len(steps) != 1
+            or steps[0][0] != "["
+            or len(split_select(step) or ()) != 1
+        ):
             return None
         first, _op, last = range_bounds(step)
         left, op, right = range_bounds(steps[0])
@@ -657,11 +696,30 @@ class _Walk:
                     todo += sorted(new)
             return seen - set(self.reader.variables)
 
+        def moved(names: Collection[str]) -> bool:
+            """Whether one of the registers *names* takes the value of a net."""
+            seen, todo = set(names) & variables, list(set(names) & variables)
+            while todo:
+                for op, data, _index in self.given.get(todo.pop(), ()):
+                    if op != "logic" and data - variables:
+                        return True
+                    todo += (new := (data & variables) - seen)
+                    seen |= new
+            return False
+
         variables = set(self.reader.variables)
+        if moved(self.conds):
+            raise _NotRead
         assigns: set[tuple[str, str, tuple[str, ...], tuple[str, ...]]] = set()
         for target, (op, data, index) in self.facts_:
+            if moved(data | index):
+                raise _NotRead
             if not variables.isdisjoint(data):
                 op = "logic"
             assigns.add((target, op, tuple(sorted(made(data))), tuple(sorted(made(index)))))
-        conds = {name for name in made(self.conds) if not RESET_NAME_RE.search(name)}
-        return ProcessFacts([[t, op, list(d), list(i)] for t, op, d, i in sorted(assigns)], sorted(conds))
+        conds = made(self.conds)
+        if self.reader.clock:
+            conds = {name for name in conds if not RESET_NAME_RE.search(name)}
+        return ProcessFacts(
+            [[t, op, list(d), list(i)] for t, op, d, i in sorted(assigns)], sorted(conds)
+        )

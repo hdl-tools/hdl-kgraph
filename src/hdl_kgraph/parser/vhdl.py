@@ -57,13 +57,15 @@ Implementation notes:
   sensitivity list or reads → RESETS at 0.4 (``evidence: "name"``).
   Architecture-level concurrent signal assignments become PROCESS nodes
   named ``assign@<line>`` (``style="concurrent_assignment"``) with the same
-  DRIVES/READS treatment. Process variables (``:=``) are local and carry no
-  graph dataflow (documented limitation). These refs resolve in pass 2
+  DRIVES/READS treatment. Process variables (``:=``) are local: no
+  edge names them. These refs resolve in pass 2
   against the enclosing unit's PORT/SIGNAL children.
 * A concurrent assignment that waits for a clock edge, ``q <= '0' when rst =
   '1' else d when rising_edge(clk);``, is a register (#519): CLOCKED_BY its
   clock, which it does not read, RESETS from the constants loaded before the
-  edge, and register-transfer facts (:mod:`hdl_kgraph.parser.vhdl_register`).
+  edge (:mod:`hdl_kgraph.parser.vhdl_register`).
+* What a process or an assignment gives its signals is in the attrs ``assigns`` and
+  ``cond_reads``, as for SystemVerilog (:mod:`hdl_kgraph.parser.vhdl_process`, #796).
 """
 
 from __future__ import annotations
@@ -81,7 +83,13 @@ from tree_sitter import Node as TSNode
 from tree_sitter import Parser as TSParser
 
 from hdl_kgraph.graph import protocols
-from hdl_kgraph.graph.selects import closing, nets_in, read_net_expr, vhdl_select
+from hdl_kgraph.graph.selects import (
+    closing,
+    is_part_copy,
+    nets_in,
+    read_net_expr,
+    vhdl_select,
+)
 from hdl_kgraph.ids import decl_node_id, file_node_id, unique_node_id
 from hdl_kgraph.names import (
     EXTENDED_ID,
@@ -102,7 +110,12 @@ from hdl_kgraph.parser.base import (
 )
 from hdl_kgraph.parser.vhdl_alias import without_aliases
 from hdl_kgraph.parser.vhdl_copies import UNREAD, copies_of
-from hdl_kgraph.parser.vhdl_process import Reader, constant_elements, read_process
+from hdl_kgraph.parser.vhdl_process import (
+    Reader,
+    constant_elements,
+    read_assignment,
+    read_process,
+)
 from hdl_kgraph.parser.vhdl_register import CLOCK_NAME_RE as _CLOCK_NAME_RE
 from hdl_kgraph.parser.vhdl_register import (
     ClockedAssignment,
@@ -903,8 +916,10 @@ class _Walker(_WalkerBase[_Scope]):
         roots = [(self._target_root(target), target) for target in targets]
         reads_ = [(name, ref) for name, ref in names if ref.id not in target_ids]
         self._data_parts(proc, body, reads_, roots, values)
-        if len(clock_names) == 1 and clocks and not released:
-            self._register_facts(proc, body, clock_names, variables)
+        if not released and not (clock_names and not clocks) and len(clock_names) < 2:
+            self._transfer_facts(proc, body, "".join(clock_names), variables)
+            if not clock_names and not unclear and "assigns" in proc.attrs:
+                self._copied_parts(proc, body, variables, values)
         if targets and unclear and not clock_names:
             proc.attrs["unclear_clock"] = sorted(unclear)
         reads = {name for kind, name in emitted if kind is EdgeKind.READS}
@@ -918,18 +933,24 @@ class _Walker(_WalkerBase[_Scope]):
                     evidence="name",
                 )
 
-    def _register_facts(
-        self, proc: Node, body: TSNode, clocks: set[str], variables: set[str]
+    def _transfer_facts(
+        self,
+        proc: Node,
+        site: TSNode,
+        clock: str,
+        variables: set[str],
+        register: ClockedAssignment | None = None,
     ) -> None:
-        """``attrs["assigns"]``, ``["cond_reads"]`` and ``["elements"]`` of a clocked process,
-        as the SystemVerilog parser records them (:mod:`.vhdl_process`, #796)."""
+        """``attrs["assigns"]``, ``["cond_reads"]`` and ``["elements"]`` of the statements
+        *site* of a process or of a concurrent assignment, as the SystemVerilog parser records
+        them (:mod:`.vhdl_process`, #796). *register*: what is known of the assignment, a
+        shift register that waits for a clock."""
 
         def names(node: TSNode) -> list[tuple[str, TSNode]]:
             out: list[tuple[str, TSNode]] = []
             self._collect_names(node, out)
             return out
 
-        (clock,) = clocks
         reader = Reader(
             names=names,
             targets=self._targets,
@@ -941,15 +962,114 @@ class _Walker(_WalkerBase[_Scope]):
             nets=self._nets,
             clock=clock,
         )
-        facts = read_process(body.parent, body, reader) if body.parent is not None else None
+        if site.type != "sequential_block":
+            facts = read_assignment(site, reader)
+        else:
+            facts = read_process(site.parent, site, reader) if site.parent is not None else None
         if facts is None:
             return
         proc.attrs["assigns"] = facts.assigns
-        proc.attrs["cond_reads"] = facts.cond_reads
+        proc.attrs["cond_reads"] = facts.cond_reads if register is None else register.cond_reads
         parts = (proc.attrs.get("parts") or {}).get("r") or {}
         hidden = {*variables, *((proc.attrs.get("loops") or {}).get("vars") or ())}
         if elements := constant_elements(parts, self._nets, hidden):
             proc.attrs["elements"] = elements
+
+    def _copied_parts(
+        self, proc: Node, body: TSNode, variables: set[str], values: ProcessValues
+    ) -> None:
+        """Which part goes with which in the combinational process *proc*, as the
+        SystemVerilog parser records it: ``attrs["parts"]["a"]`` with ``["inner_loops"]``
+        (#797), and ``["copies"]`` if it has no condition (#664)."""
+        found: list[TSNode] = []
+
+        def find(node: TSNode) -> None:
+            for child in node.children:
+                if child.type in _SEQUENTIAL_ASSIGNMENTS:
+                    found.append(child)
+                else:
+                    find(child)
+
+        find(body)
+        made = self._made_of(body, variables, values)
+        constants = self._block_constants(body)
+        entries: list[list[Any]] = []
+        copies: list[list[str]] = []
+        loops: dict[str, list[str]] = {}
+        plain = not proc.attrs["cond_reads"]
+        for node in found:
+            targets = self._targets(node)
+            names: list[tuple[str, TSNode]] = []
+            self._collect_names(node, names)
+            ids = {target.id for target in targets}
+            sources = [(name, ref) for name, ref in names if ref.id not in ids]
+            local = [n for n, ref in names if n in variables or n in self._loop_parameters(ref)]
+            through = {n for n, ref in sources if n in variables and not values.is_known(ref, n)}
+            sources = [(n, ref) for n, ref in sources if n not in local]
+            roots = [self._target_root(target) for target in targets]
+            taken = {*(name for name, _ref in sources), *(n for v in through for n in made[v])}
+            if any("." in name for name in (*roots, *taken)):
+                return
+            selects = [
+                (ref, vhdl_select(self._select_text(ref, name)))
+                for name, ref in [*zip(roots, targets, strict=True), *sources]
+            ]
+            for texts in values.together(selects, loops):
+                reads: dict[str, set[str]] = {}
+                for variable in through:
+                    for name, held in made[variable].items():
+                        reads.setdefault(name, set()).update(held)
+                for (name, _ref), text in zip(sources, texts[len(targets) :], strict=True):
+                    reads.setdefault(name, set()).add(text)
+                parts = {name: sorted(held) for name, held in sorted(reads.items())}
+                for root, text in zip(roots, texts, strict=False):
+                    entries.append([root, [text], parts])
+            target = self._child(node, "name", "aggregate")
+            value = self._branches(node)
+            words = {word for _ref, text in selects for word in vhdl_identifiers(text)}
+            if target is None or len(value) != 1 or local or not constants.isdisjoint(words):
+                plain = False
+            elif pairs := copies_of(target, value[0][0], self._type_of):
+                copies += map(list, pairs)
+            else:
+                plain = False
+        wide = [entry for entry in entries if entry[1] != [""]]
+        if wide and len(entries) > 1:
+            proc.attrs.setdefault("parts", {})["a"] = entries
+            if loops:
+                proc.attrs["inner_loops"] = loops
+        if plain and any(is_part_copy(left, right) for left, right in copies):
+            proc.attrs["copies"] = copies
+
+    def _made_of(
+        self, body: TSNode, variables: set[str], values: ProcessValues
+    ) -> dict[str, dict[str, set[str]]]:
+        """What each of the *variables* takes anywhere in *body*: net -> its selects."""
+        made: dict[str, dict[str, set[str]]] = {name: {} for name in variables}
+        by: dict[str, set[str]] = {name: set() for name in variables}
+
+        def find(node: TSNode) -> None:
+            for child in node.children:
+                if not child.type.endswith("variable_assignment"):
+                    find(child)
+                    continue
+                names: list[tuple[str, TSNode]] = []
+                self._collect_names(child, names)
+                for target in {name for name, _ref in names} & variables:
+                    for name, ref in names:
+                        if name in variables:
+                            by[target].add(name)
+                        elif name not in self._loop_parameters(ref):
+                            select = vhdl_select(self._select_text(ref, name))
+                            made[target].setdefault(name, set()).update(values.selects(ref, select))
+
+        find(body)
+        for _ in variables:
+            for target, others in by.items():
+                for other in others - {target}:
+                    for name, held in made[other].items():
+                        made[target].setdefault(name, set()).update(held)
+        return made
 
     def _select_text(self, ref: TSNode, name: str) -> str:
         """What the ``name`` node *ref* has behind the *name* of its net, without an
@@ -1094,6 +1214,8 @@ class _Walker(_WalkerBase[_Scope]):
         if register is None and targets and guard is None:
             self._part_copy(proc, node, targets)
         self._data_parts(proc, node, reads, driven)
+        if targets and (guard is None if register is None else register.shifts):
+            self._transfer_facts(proc, node, "", set(), register)
 
     def _part_copy(self, proc: Node, node: TSNode, targets: list[TSNode]) -> None:
         """``attrs["part_copies"]`` of a concurrent assignment that copies or gates

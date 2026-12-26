@@ -241,7 +241,11 @@ def test_vhdl_package_signals(tmp_path: Path, fixtures_dir: Path) -> None:
     for name in ("pkg.vhd", "units.vhd"):
         (tmp_path / name).write_text((fixtures_dir / "package_nets" / name).read_text())
     graph, payload, _warnings = _payload(tmp_path)
-    assert _rows(payload) == [("v", "unknown"), ("v", "unknown"), ("w", "unknown")]
+    assert _rows(payload) == [
+        ("v", "logic_in_chain"),
+        ("v", "no_synchronizer"),
+        ("w", "no_synchronizer"),
+    ]
     # ``work.vpk.w`` is no net called ``work``, ``work.vpk.K`` none at all.
     assert not [n for n in graph if n.startswith("unresolved:signal:")]
 
