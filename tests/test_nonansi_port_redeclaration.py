@@ -282,7 +282,9 @@ def test_port_map_gives_the_declared_type(tmp_path: Path, fixtures_dir: Path) ->
     assert [(p["name"], p["direction"], p["attrs"].get("type_text")) for p in unit["ports"]] == (
         expected
     )
-    (stored,) = json.loads(_cli(tmp_path / "multibit", "tools", "port-map", "m"))["units"]
+    (stored,) = json.loads(_cli(tmp_path / "multibit", "tools", "port-map", "m", "--verbose"))[
+        "units"
+    ]
     assert [
         (p["name"], p["direction"], p["attrs"].get("type_text")) for p in stored["ports"]
     ] == expected
