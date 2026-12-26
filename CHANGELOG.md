@@ -33,6 +33,11 @@ the major version, and schema changes ship with a migration.
   The records cost more tokens than reading the module's file (`bench context`: 33.7% more for
   `apb4_register_bank`); the lines cost 83.4% less than that. `--verbose` prints what was printed
   before, unchanged. No schema or IR version change, and no rebuild.
+- **A gray code that is written with a concatenation is recognized (#800).** A correct pointer behind
+  `gray <= bin ^ {1'b0, bin[3:1]}` or `gray <= {bin[3], bin[3:1] ^ bin[2:0]}` read
+  `multi_bit_n_flop`; it is `gray` now, as behind `bin ^ (bin >> 1)`. A vector whose range the tool
+  does not see at the declaration (a `typedef`) stays as it was in the first form. No schema or IR
+  version change; needs a rebuild, which `update` does.
 - **A synchronizer in a VHDL process is recognized by its structure (#796).** The tool recorded
   nothing of what a VHDL process loads its registers with. So two correct flops read `unknown`, or
   `n_flop` with a confidence of 0.6 if they had a name like `sync` or `meta`, and logic in front of or
