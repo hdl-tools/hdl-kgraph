@@ -127,7 +127,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
 from hdl_kgraph.graph.bus_bits import BusBits
-from hdl_kgraph.graph.elements import ElementReads, is_cut
+from hdl_kgraph.graph.elements import ElementReads, is_cut, is_output
 
 if TYPE_CHECKING:
     from hdl_kgraph.graph.bit_reach import BitReach
@@ -657,6 +657,9 @@ class _Classifier:
         self.unsync: Unsynchronized | None = None
         #: The last :meth:`source` walk followed a select link (#224).
         self._linked = False
+        #: Several iterations of a generate loop gave it a bit each, of a register of
+        #: their own (#812).
+        self._in_turns = False
         #: (launch root, capture root) -> synchronized nets in the capture domain,
         #: with that synchronizer's confidence; the handshake qualifiers.
         self.sync_out: dict[tuple[str, str], dict[str, float]] = {}
@@ -1570,6 +1573,7 @@ class _Classifier:
         """
         self._linked = False
         self._through = False
+        self._in_turns = False
         if driver in self._drivers(sig):
             return sig, None
         links: dict[str, tuple[str, str]] = getattr(self._ix, "links", {})
@@ -1579,6 +1583,7 @@ class _Classifier:
         bits = self._bits if reader is not None else None
         wanted: dict[str, set[Any]] = defaultdict(set)
         judged: dict[str, set[Any]] = {}
+        given: dict[str, tuple[str, str]] = {}
         narrowed = beside = False
         if bits is not None and reader is not None:
             wanted[sig] = bits.demands(reader, sig)
@@ -1621,11 +1626,21 @@ class _Classifier:
                         return None, Unsynchronized("unknown")
                     if net in shape.logic_lhs or shape.cond:
                         return None, Unsynchronized("logic_before_sync", self._base(proc))
-                    copied = shape.copy_srcs.get(net, set()) - seen
+                    held = shape.copy_srcs.get(net, set())
+                    copied = held - seen
                     if made is not None and not copied <= made[proc].keys():
                         narrowed = True
                         copied = copied & made[proc].keys()
                     nxt |= copied
+                    # The output of a module that two ways lead to may be that of two
+                    # instances, a bit of a bus each (#812).
+                    for source in held if made is None else held & made[proc].keys():
+                        if given.setdefault(source, (net, proc)) != (net, proc):
+                            self.ask(source, "net")
+                    if bits is not None and not self._in_turns:
+                        self._in_turns = bits.in_turns(proc, held)
+                    if proc in self._ix.expressions and is_output(proc):
+                        self._linked = True  # ``q => w(1)`` is ``.q(w[1])``, a select link
             seen |= nxt
             # A net that a second way asks for more bits of is judged again.
             frontier = nxt | {net for net in judged if wanted[net] - judged[net]}
@@ -1891,6 +1906,7 @@ class _Classifier:
         wide = net is None or net.wide
         if not wide and (narrowed or (self._bits is not None and self._bits.is_shared_out(src))):
             wide = self._is_bus(src, launch, capture)
+        wide = wide or self._in_turns
         if status == "ok":
             if not wide:
                 return Synchronizer("n_flop", stages, conf, "structure")

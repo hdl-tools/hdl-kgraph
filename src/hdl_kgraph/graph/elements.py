@@ -57,6 +57,11 @@ from hdl_kgraph.parser.positional import covers_every_compile, is_skipped, read_
 from hdl_kgraph.schema import Language, NodeKind
 
 _NAME_RE = re.compile(r"(?<![\w$'])[A-Za-z_]\w*")
+#: Separates the parts of the process id of a port expression
+#: (:mod:`~hdl_kgraph.graph.port_expressions`): instance, port, ``i`` or ``o`` for an
+#: output, text and copy.
+EXPR_SEP = "\x1c"
+
 #: A name of an expression with the package it is said to be of (``pk::K``).
 _ITEM_RE = re.compile(r"(?<![\w$'])(?<!::)(?:(?:\$unit|[A-Za-z_]\w*)::)?[A-Za-z_]\w*")
 #: ``@`` and a file: the scope of what its ``$unit`` holds.
@@ -134,6 +139,7 @@ class PortRead:
     select: bool
     arrayed: bool  # of an instance array
     cut: bool = False  # of an instance that lost an `ifdef branch (#664)
+    loop: bool = False  # the net is the variable of a generate loop around it (#812)
 
 
 class Design(Protocol):
@@ -222,12 +228,22 @@ def overrides_of(held: Iterable[Any] | None, cut: Any) -> list[Any]:
 
 
 def port_read_from(
-    inst: str, formal: str, net: str, net_name: str, expr: Any, select: Any, array: Any, cut: Any
+    inst: str,
+    formal: str,
+    net: str,
+    net_name: str,
+    expr: Any,
+    select: Any,
+    array: Any,
+    cut: Any,
+    loops: Any,
 ) -> PortRead:
     """The :class:`PortRead` of one edge's columns."""
     text = str(expr or "").strip()
+    loop = net.startswith("unresolved:") and net_name in (loops or ())
+    fixed = select == "static"
     return PortRead(
-        inst, formal, net, net_name, text, select == "static", bool(array), is_cut({"cut": cut})
+        inst, formal, net, net_name, text, fixed, bool(array), is_cut({"cut": cut}), loop
     )
 
 
@@ -860,6 +876,11 @@ class Declarations:
         return found
 
 
+def is_output(expression: str) -> bool:
+    """Whether the process *expression* stands for one on an output port."""
+    return expression.split(EXPR_SEP)[2] == "o"
+
+
 class ElementReads(Declarations):
     """The element reads of one CDC analysis (*index*, a ``clocks.CdcIndex``)."""
 
@@ -1005,13 +1026,21 @@ class ElementReads(Declarations):
                         return False  # another clock that is declared the same
                     continue
                 onward = self._driven(proc)
-                if proc in self._ix.ambiguous or proc in self._ix.expressions:
+                if proc in self._ix.ambiguous or self._is_opaque(proc):
                     return False
                 if any(gate is not None for _net, gate in onward):
                     return False
                 frontier += sorted({held for held, _gate in onward} - seen)
                 seen.update(held for held, _gate in onward)
         return True
+
+    def _is_opaque(self, proc: str) -> bool:
+        """Whether *proc* is an expression on a port that may be more than a net, or nets
+        side by side, that an output writes (``.q({w[1]})``, ``q => w(1)``, #812)."""
+        if proc not in self._ix.expressions:
+            return False
+        facts = self._ix.expressions[proc]
+        return not is_output(proc) or facts is None or not facts.assigns
 
     def _launches(self, root: str) -> frozenset[str]:
         """The clocks that the net *root* is written on."""
@@ -1256,6 +1285,8 @@ class ElementReads(Declarations):
         }
         linked = set(self._ix.links.values())
         for read in self._design.port_reads():
+            if read.loop:
+                continue
             if read.net.startswith("unresolved:"):  # a `bind` in another unit
                 nets.update(self._nets_named(read.net_name))
                 continue

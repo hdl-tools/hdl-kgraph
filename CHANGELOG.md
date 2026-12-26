@@ -771,6 +771,13 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A bus whose bits come from instances of one module is a bus (#812). Crossings that read
+  `n_flop` are listed as unsafe now.** With `rg r0 (.q(x0)); rg r1 (.q(x1));` and `assign w[0] = x0;
+  assign w[1] = x1;` both bits seemed to come from the one register `rg.q`, so two flops on all of
+  `w` read `n_flop`. The same in VHDL (`q => w(0)`, `q => w(1)`), and with a register or an instance
+  per iteration of a generate loop. Also, a net with the name of a generate loop's variable, in any
+  module, kept one bit of a bus wide. No schema or IR version change; needs a rebuild, which
+  `update` does.
 - **One bit of a bus that instances drive bit by bit is an `n_flop` (#811).** With
   `rg u1 (.c(ca), .d(d), .q(w[1]));` two flops on `w[1]` read `multi_bit_n_flop`, for the width of
   `w`. Now the bits of `w` that get into the clock count; two of them stay a bus, also with a

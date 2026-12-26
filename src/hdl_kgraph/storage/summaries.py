@@ -3519,7 +3519,7 @@ class _SqlDesign:
         rows = self._conn.execute(
             "SELECT e.src, p.id, e.dst, n.name, json_extract(e.attrs, '$.expr_text'), "
             "json_extract(e.attrs, '$.select'), json_extract(i.attrs, '$.array'), "
-            "json_extract(i.attrs, '$.cut') "
+            "json_extract(i.attrs, '$.cut'), json_extract(i.attrs, '$.loop_vars') "
             "FROM edges e JOIN nodes n ON n.id = e.dst JOIN nodes i ON i.id = e.src "
             "JOIN edges u ON u.src = e.src AND u.kind = ? "
             "JOIN edges d ON d.src = u.dst AND d.kind = ? "
@@ -3533,8 +3533,9 @@ class _SqlDesign:
                 EdgeKind.READS.value,
             ),
         )
-        for row in rows.fetchall():
-            yield port_read_from(*row)
+        for inst, formal, net, name, expr, select, array, cut, loops in rows.fetchall():
+            held = json.loads(loops or "[]")
+            yield port_read_from(inst, formal, net, name, expr, select, array, cut, held)
 
     def connections(self) -> Iterator[tuple[str, str, Any]]:
         yield from self._conn.execute(
