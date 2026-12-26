@@ -771,6 +771,12 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **VHDL flops in a generate loop are stages (#813).** In `for i in 0 to 3 generate` the parameter in
+  `m(i) <= aw(i); z(i) <= m(i);` was taken for a run-time index, so the crossing read
+  `logic_in_chain`; behind a copy (`w(i) <= aw(i);`) it read `logic_before_sync`. Now it is judged as
+  in SystemVerilog, also with another index (`aw(3 - i)`) and with signals of the loop. A PROCESS of
+  a VHDL file may have the attr `loop_parts`. No schema or IR version change; needs a rebuild, which
+  `update` does.
 - **A bus whose bits come from instances of one module is a bus (#812). Crossings that read
   `n_flop` are listed as unsafe now.** With `rg r0 (.q(x0)); rg r1 (.q(x1));` and `assign w[0] = x0;
   assign w[1] = x1;` both bits seemed to come from the one register `rg.q`, so two flops on all of

@@ -2155,6 +2155,7 @@ index of its `assigns` and not in a form that #749 knows: `nets`, the selects of
 assignments read or write, and the `loops` around them (as in the attr of that name). No table,
 column, metadata key or IR encoding changes. `update` rebuilds a database another version of the
 tool wrote (#526), and until then the old facts read as logic, the strict side.
+#813 gives it to a PROCESS of a VHDL file, too.
 
 
 ### Lists with a struct member need no bump (#757)
