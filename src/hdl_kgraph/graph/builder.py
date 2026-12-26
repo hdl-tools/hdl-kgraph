@@ -263,7 +263,9 @@ _SCOPED_REF_KINDS = frozenset(
 #: (#579; the edges that derive from it have the branches, #639), and the
 #: generate blocks that a called subroutine's names are looked up from (#476), and
 #: the component configuration around a binding (#686).
-_LINK_ONLY = frozenset({"branches", "compile", "blocks", "call_blocks", "net_bits", "outer"})
+_LINK_ONLY = frozenset(
+    {"branches", "compile", "blocks", "call_blocks", "made_of", "net_bits", "outer"}
+)
 
 #: Unit kinds that own the port/signal namespace scoped refs resolve in.
 _SCOPED_UNIT_KINDS = frozenset(
@@ -881,6 +883,12 @@ _DIRECTION_RE = re.compile(r"\s(downto|to)\s", re.IGNORECASE)
 #: What needs no parentheses beside a ``&``.
 _VHDL_TERM_RE = re.compile(rf"(?:{EXTENDED_ID}|[A-Za-z]\w*)(?:\([^()]*\)|\.\w+)*|'.'|\"[^\"]*\"")
 #: One index: no range, no list, no attribute, nothing nested.
+#: A name in the index of a VHDL net, with its library and package, and an attribute of it.
+_VHDL_WORD_RE = re.compile(
+    r"(?<![\w.'\\])((?:[a-z]\w*\.){0,2}[a-z]\w*)(?:\s*'\s*([a-z]\w*))?(?![\w.(\\])", re.IGNORECASE
+)
+#: The range of a declared vector of VHDL, in numbers.
+_VHDL_RANGE_RE = re.compile(r"\(\s*(\d+)\s+(downto|to)\s+(\d+)\s*\)\s*$", re.IGNORECASE)
 _VHDL_ELEMENT_RE = re.compile(
     r"\(((?:(?!\b(?:downto|to|range)\b)[^(),'])+)\)", re.IGNORECASE | re.DOTALL
 )
@@ -2226,7 +2234,9 @@ class _Linker:
             return ref
         genvars = ref.attrs.get("genvars") or ()
         out = unaliased(text, lambda n: None if n in genvars else self._alias_of(unit_id, n))
-        return ref if out == text else replace(ref, attrs={**ref.attrs, "expr_text": out})
+        if out == text:
+            return ref
+        return replace(ref, attrs={**ref.attrs, "expr_text": out, "made_of": None})
 
     def check_alias_ranges(self) -> None:
         """Warn of the elements of an alias that may be others: pass 1 takes the range of
@@ -5123,18 +5133,18 @@ class _Linker:
         without a loop parameter is the ``elements`` entry of ``q`` (#548)."""
         if ref.edge_kind is not EdgeKind.CONNECTS or self._src_language(ref) is not Language.VHDL:
             return None
-        text = str(ref.attrs.get("expr_text") or "").strip()
-        shape = _vhdl_select(text)
         unit_id = self._enclosing_unit_id(ref.src_id)
         if unit_id is None:
             return None
+        genvars = set(ref.attrs.get("genvars") or ())
+        hidden = {*genvars, *((ref.attrs.get("made_of") or {}).get("hidden") or ())}
+        text = self._in_numbers(unit_id, str(ref.attrs.get("expr_text") or "").strip(), hidden)
+        shape = _vhdl_select(text)
         declared = self._scope_index_for(unit_id)
 
         def nets(name: str) -> list[Node]:
             found = [n for n in declared.get(name, []) if n.kind in _SIGNAL_KINDS]
             return self._seen_from(unit_id, found, ref.src_id, None, 0)[0]
-
-        genvars = set(ref.attrs.get("genvars") or ())
 
         def is_part(net: str, select: str) -> bool:
             """Whether *net* is declared, and the *select* of it is static."""
@@ -5160,6 +5170,83 @@ class _Linker:
         if genvars.isdisjoint(names):
             facts["parts"] = {"r": {base: [select]}}
         return facts
+
+    def _in_numbers(self, unit_id: str, text: str, hidden: set[str]) -> str:
+        """The VHDL expression *text* with the constants of the unit *unit_id*, its entity and
+        the packages it uses as numbers, and so the ends of the range of a net (``v'high``),
+        where they are written as numbers (#803). What declares a name of *hidden* is nearer."""
+
+        def number(match: re.Match[str]) -> str:
+            name = vhdl_name(match[1])
+            if hidden.intersection((name, name.split(".")[0])):
+                return match[0]
+            if match[2]:
+                held = self._scope_index_for(unit_id).get(name, [])
+                ends = {_VHDL_RANGE_RE.search(str(n.attrs.get("type_text") or "")) for n in held}
+                found = ends.pop() if len(ends) == 1 else None
+                if found is None:
+                    return match[0]
+                left, right = int(found[1]), int(found[3])
+                values = {"left": left, "right": right}
+                values |= {"high": max(left, right), "low": min(left, right)}
+                return str(values.get(match[2].lower(), match[0]))
+            regions = self._vhdl_scopes(unit_id)
+            if self._scope_index_for(unit_id).get(name.split(".")[0]):
+                return match[0]
+            if "." in name:
+                package, name = name.split(".")[-2:]
+                regions = list(self.definitions.get((NodeKind.VHDL_PACKAGE, package), ()))
+                if len(regions) != 1:
+                    return match[0]
+            elif not any(name in self._constants_of(region) for region in regions):
+                regions = self._packages_with(unit_id, name)
+            for region in regions:
+                if name in (constants := self._constants_of(region)):
+                    text = str(constants[name] or "").strip()
+                    return text if text.isdecimal() else match[0]
+            return match[0]
+
+        return _VHDL_WORD_RE.sub(number, text)
+
+    def _constants_of(self, region: str) -> dict[str, str | None]:
+        return self.node_obj[region].attrs.get("constants") or {}
+
+    def _vhdl_actual_facts(self, ref: UnresolvedRef) -> dict[str, Any] | None:
+        """The ``expr_facts`` of an input of a VHDL instance that is no part of a net (#803),
+        ``not a``, ``a and b``, ``to_x01(a)`` or ``v(i)``: what pass 1 says of it, with the
+        names that are nets. A name that is none was called."""
+        made = ref.attrs.get("made_of")
+        unit_id = self._enclosing_unit_id(ref.src_id)
+        if not made or unit_id is None or ref.edge_kind is not EdgeKind.CONNECTS:
+            return None
+        fixed = {*(ref.attrs.get("genvars") or ()), *made["hidden"]}
+
+        def is_net(name: str) -> bool:
+            if held := self._scope_index_for(unit_id).get(name):
+                return any(n.kind in _SIGNAL_KINDS for n in held)
+            return bool(self._used_nets(unit_id, name)) or external_path(name) is not None
+
+        data = [name for name in made["data"] if is_net(name)]
+        index = [name for name in made["index"] if name not in fixed and is_net(name)]
+        if not data and not index:
+            return None
+        if len(data) < len(made["data"]):
+            return {"op": "logic", "data": sorted({*data, *index}), "index": []}
+        for name in set(made["index"]) - {*index, *fixed}:
+            if not self._is_vhdl_constant(unit_id, name):
+                return None  # nothing declares it
+        facts = {key: held for key, held in made.items() if key != "hidden"}
+        return {**facts, "index": index}
+
+    def _is_vhdl_constant(self, unit_id: str, name: str) -> bool:
+        """Whether *name*, which is no net of the VHDL unit *unit_id*, is a constant or a
+        generic that it sees."""
+        return (
+            bool(self._scope_index_for(unit_id).get(name))
+            or name.startswith("work.")
+            or any(name in self._constants_of(scope) for scope in self._vhdl_scopes(unit_id))
+            or self._is_shared_constant(unit_id, name)
+        )
 
     def _emit_edge(
         self, src: str, dst: str, kind: EdgeKind, confidence: float, attrs: dict[str, Any]
@@ -5404,7 +5491,7 @@ class _Linker:
         texts = [actual for _select, actual in pieces if actual]
         if len(texts) > 1:
             texts = [t if _VHDL_TERM_RE.fullmatch(t) else f"({t})" for t in texts]
-        attrs = {k: v for k, v in ref.attrs.items() if k != "pieces"}
+        attrs = {k: v for k, v in ref.attrs.items() if k not in ("pieces", "made_of")}
         attrs["expr_text"] = " & ".join(texts)
         return replace(ref, attrs=attrs), ordered
 
@@ -5529,7 +5616,12 @@ class _Linker:
             if self._any_alias and ref.edge_kind is EdgeKind.CONNECTS:
                 ref = self._unaliased(ref)
             ref, ordered = self._joined(ref, self.node_obj[dst])
-            if facts := self._vhdl_select_facts(ref) if ordered else None:
+            facts = self._vhdl_select_facts(ref) if ordered else None
+            if facts is not None and "op" not in facts and (made := ref.attrs.get("made_of")):
+                facts["op"] = made["op"]
+            if facts is None and self.node_obj[dst].attrs.get("direction") in ("in", "input"):
+                facts = self._vhdl_actual_facts(ref)
+            if facts:
                 extra = {**(extra or {}), "expr_facts": facts}
             self._emit(ref, dst, confidence, extra=extra)
             port = self.node_obj.get(dst)

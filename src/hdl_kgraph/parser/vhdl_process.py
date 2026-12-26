@@ -129,6 +129,13 @@ def read_assignment(node: TSNode, reader: Reader) -> ProcessFacts | None:
         return None
 
 
+def read_expression(node: TSNode, reader: Reader) -> tuple[str, list[str], list[str]]:
+    """How the actual *node* of a port map is made, the names it takes, and those in an index
+    (#803)."""
+    op, data, index = _Walk(reader)._value(node)
+    return op, sorted(data), sorted(index - data)
+
+
 def constant_elements(
     parts: dict[str, list[str]], nets: Collection[str], hidden: Collection[str]
 ) -> dict[str, list[str]]:

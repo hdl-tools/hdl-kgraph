@@ -72,7 +72,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -114,6 +114,7 @@ from hdl_kgraph.parser.vhdl_process import (
     Reader,
     constant_elements,
     read_assignment,
+    read_expression,
     read_process,
 )
 from hdl_kgraph.parser.vhdl_register import CLOCK_NAME_RE as _CLOCK_NAME_RE
@@ -991,22 +992,7 @@ class _Walker(_WalkerBase[_Scope]):
         them (:mod:`.vhdl_process`, #796). *register*: what is known of the assignment, a
         shift register that waits for a clock."""
 
-        def names(node: TSNode) -> list[tuple[str, TSNode]]:
-            out: list[tuple[str, TSNode]] = []
-            self._collect_names(node, out)
-            return out
-
-        reader = Reader(
-            names=names,
-            targets=self._targets,
-            root=self._target_root,
-            select=self._select_text,
-            branches=self._branches,
-            type_of=self._type_of,
-            variables=variables,
-            nets=self._nets,
-            clock=clock,
-        )
+        reader = self._reader(clock, variables)
         if site.type != "sequential_block":
             facts = read_assignment(site, reader)
         else:
@@ -1019,6 +1005,50 @@ class _Walker(_WalkerBase[_Scope]):
         hidden = {*variables, *((proc.attrs.get("loops") or {}).get("vars") or ())}
         if elements := constant_elements(parts, self._nets, hidden):
             proc.attrs["elements"] = elements
+
+    def _reader(self, clock: str = "", variables: Collection[str] = ()) -> Reader:
+        def names(node: TSNode) -> list[tuple[str, TSNode]]:
+            out: list[tuple[str, TSNode]] = []
+            self._collect_names(node, out)
+            return out
+
+        return Reader(
+            names=names,
+            targets=self._targets,
+            root=self._target_root,
+            select=self._select_text,
+            branches=self._branches,
+            type_of=self._type_of,
+            variables=variables,
+            nets=self._nets,
+            clock=clock,
+        )
+
+    def _actual_facts(self, expr: TSNode, genvars: set[str]) -> dict[str, Any] | None:
+        """What the actual *expr* of a port map makes of the names in it, as an assignment
+        in front of the instance would (#803). Pass 2 knows which of them are nets."""
+        reader = self._reader()
+        names = reader.names(expr)
+        if not names or re.fullmatch(r"\w+", self._text(expr).strip()):
+            return None
+        op, data, index = read_expression(expr, reader)
+        hidden = sorted(self._block_constants(expr))
+        facts: dict[str, Any] = {"op": op, "data": data, "index": index, "hidden": hidden}
+        parts: dict[str, set[str]] = {}
+        for name, ref in names:
+            if name in data:
+                parts.setdefault(name, set()).add(vhdl_select(self._select_text(ref, name)))
+        known = {
+            name: sorted(held)
+            for name, held in sorted(parts.items())
+            if "" not in held
+            and genvars.isdisjoint(w for text in held for w in re.findall(r"\w+", text))
+        }
+        if known:
+            facts["parts"] = {"r": known}
+            if elements := constant_elements(known, data, genvars):
+                facts["elements"] = elements
+        return facts
 
     def _copied_parts(
         self, proc: Node, body: TSNode, variables: set[str], values: ProcessValues
@@ -1755,6 +1785,8 @@ class _Walker(_WalkerBase[_Scope]):
                 attrs["position"] = position
                 position += 1
             if kind is EdgeKind.CONNECTS:
+                if expr is not None and expr.type != "open":
+                    attrs["made_of"] = self._actual_facts(expr, genvars)
                 port, select = self._formal(formal) if formal is not None else ("", "")
                 if select:  # one connection for all pieces of a port (#789)
                     attrs[name_key] = port
