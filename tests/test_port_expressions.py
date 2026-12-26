@@ -351,31 +351,36 @@ def test_a_select_with_any_index_is_followed(
 
 
 @pytest.mark.parametrize(
-    "expr",
+    ("expr", "assigned"),
     [
-        "not a_q",
-        "(a_q)",
-        "a_q and en",
-        "to_x01(a_q)",
-        "s.a",
-        "not s.a",
-        "s.b(1)",
-        "to_x01(s.a)",
-        "not v(1)",
-        "v(sel_pkg.BIT)",
-        "v(work.sel_pkg.BIT)",
+        ("not a_q", "n_flop/2"),
+        ("(a_q)", "n_flop/2"),
+        ("a_q and en", "logic_before_sync"),
+        ("to_x01(a_q)", "n_flop/2"),
+        ("s.a", "multi_bit_n_flop/2"),
+        ("not s.a", "multi_bit_n_flop/2"),
+        ("s.b(1)", "multi_bit_n_flop/2"),
+        ("to_x01(s.a)", "multi_bit_n_flop/2"),
+        ("not v(1)", "n_flop/2"),
+        ("v(work.sel_pkg.BIT)", "n_flop/2"),
+        # Nothing makes the package visible without its library.
+        ("v(sel_pkg.BIT)", "logic_before_sync"),
     ],
 )
 def test_a_vhdl_expression_is_followed_and_never_a_synchronizer(
-    tmp_path: Path, fixtures_dir: Path, expr: str
+    tmp_path: Path, fixtures_dir: Path, expr: str, assigned: str
 ) -> None:
+    """What it does is known for an assignment in front only (#796)."""
     for cell in ("cap", "sync"):
         inst = f"u : entity work.{cell} port map (cb => cb, d => %s, q => q);"
         found = _built_vhdl(fixtures_dir, tmp_path / cell, inst % expr)
         control = _built_vhdl(
             fixtures_dir, tmp_path / f"{cell}_assign", f"t <= {expr};\n  {inst % 't'}"
         )
-        assert _rows(found) == _rows(control) == _one("unknown", "r.process")
+        assert _rows(found) == _one("unknown", "r.process")
+        one_flop = cell == "cap" and assigned != "logic_before_sync"
+        verdict = "no_synchronizer" if one_flop else assigned
+        assert _rows(control) == _one(verdict, "r.process")
 
 
 def test_a_vhdl_reset_expression_is_a_reset_crossing(tmp_path: Path, fixtures_dir: Path) -> None:
@@ -490,7 +495,6 @@ def test_update_parses_an_older_database_again_once(
         "logic_before_sync",
         "n_flop/2",  # sync behind an inverter, apart from the gated one (#656)
         "no_synchronizer",
-        "unknown",
     }
     assert run_update(tmp_path).up_to_date
 
