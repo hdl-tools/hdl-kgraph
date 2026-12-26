@@ -28,6 +28,7 @@ bit that is not understood may be a clock of its own.
 from __future__ import annotations
 
 import copy
+import re
 from collections import defaultdict
 from collections.abc import Callable, Container, Iterable, Mapping, Sequence
 from itertools import product, takewhile
@@ -39,6 +40,7 @@ from hdl_kgraph.graph.elements import Decl, is_cut
 from hdl_kgraph.graph.layout import Layout, Step, Steps, indexes
 from hdl_kgraph.graph.selects import (
     NetExpr,
+    is_read,
     moved_parts,
     nets_in,
     range_bounds,
@@ -60,6 +62,9 @@ Demand = tuple[str, Part]
 Split = Callable[[str, Part], "list[tuple[Part, Cell]]"]
 #: Launch root -> register -> processes between it and the reader.
 Reached = dict[str, dict[str, int]]
+
+#: A VHDL type that is named without a range.
+_TYPE_NAME_RE = re.compile(r"[a-z]\w*(?:\s*\.\s*[a-z]\w*)*")
 
 #: Bits of one demand looked at one by one; past it nothing is decided.
 _MAX_BITS = 256
@@ -94,6 +99,18 @@ class PortOnPart(NamedTuple):
     root: str
     net: str
     bits: dict[tuple[int, ...], list[Part]]
+
+
+def _under(want: Steps, target: Steps) -> Steps | None:
+    """The steps of *want* behind those of *target*, a part of the same net; ``None`` when
+    it is more than that part, ``()`` when it is that part or another one."""
+    for one, other in zip(want, target, strict=False):
+        if one == other and (one[0] or one[1] == one[2]):
+            continue
+        if (one[0] and other[0]) or (not one[0] and not other[0] and _disjoint((one,), (other,))):
+            return ()
+        return None
+    return want[len(target) :] if len(want) >= len(target) else None
 
 
 def _disjoint(one: Steps, other: Steps) -> bool:
@@ -245,12 +262,35 @@ class BitReach(Shapes):
         return self._structs[net]
 
     def _is_one_struct(self, root: str) -> bool:
-        """Whether every name of the net is of one and the same ``typedef`` struct, so
-        that a member has the same bits in each."""
+        """Whether every name of the net is of one and the same ``typedef`` struct, or
+        VHDL type, so that a member has the same bits in each."""
         if root not in self._alike:
-            kinds = {self._decls.struct(clocks.base_id(net)) for net in self._names_of(root)}
+            nets = {clocks.base_id(net) for net in self._names_of(root)}
+            kinds = {self._decls.struct(net) or self._vhdl_type(net) for net in nets}
             self._alike[root] = len(kinds) == 1 and None not in kinds and not self._is_cut(root)
         return self._alike[root]
+
+    def _vhdl_type(self, net: str) -> str | None:
+        """The name of the VHDL type of *net*, if that says all of it: a record, or an array
+        with a range. VHDL lets no net of another type be connected to it or copied."""
+        decl = self._declared(net)
+        if decl is None or decl.language is not Language.VHDL:
+            return None
+        text = str(decl.attrs.get("type_text") or "").lower().strip()
+        return text.rpartition(".")[2] if _TYPE_NAME_RE.fullmatch(text) else None
+
+    def _is_declared(self, net: str) -> bool:
+        """Whether *net* is a signal or port, no constant or function of its name."""
+        decl = self._declared(clocks.base_id(net))
+        return decl is None or not decl.attrs.get("unresolved")
+
+    def _is_alike(self, one: str, other: str) -> bool:
+        """Whether two nets are of one VHDL array type with a range of its own. Two ports
+        may have a type without one, and each the range of the net on it."""
+        kinds = {self._vhdl_type(clocks.base_id(net)) for net in (one, other)}
+        decls = [self._declared(clocks.base_id(net)) for net in (one, other)]
+        ranged = any(d is not None and d.kind is NodeKind.SIGNAL for d in decls)
+        return len(kinds) == 1 and None not in kinds and ranged
 
     def _is_cut(self, root: str) -> bool:
         """Whether an instance that lost an `ifdef branch (#664) hands on the net *root*:
@@ -779,6 +819,53 @@ class BitReach(Shapes):
                     place += width
         return out if out or len(constant) == high - low + 1 else None
 
+    def _copied_fields(self, proc: str, root: str, want: Part) -> set[Demand] | None:
+        """:meth:`_copied` of a VHDL net whose layout is not known: ``t <= s;`` makes the
+        field ``t.a`` of ``s.a`` if both are of one type, and ``t <= (a => x, b => y);`` of
+        ``x``. ``None`` when a value that may make the bits is not known."""
+        moves = self._moves(proc)
+        if not moves or not want[1] or not self.is_vhdl(clocks.base_id(want[0])):
+            return None
+        if proc in self._index.expressions:
+            return None
+        drives = [(self._net_name(sig), sig, held) for held, _c, sig in self._index.drives[proc]]
+        onto = {sig for _name, sig, held in drives if held == root}
+        if onto != {want[0]} and not self._is_one_struct(root):
+            return None
+        reads: dict[str, set[Demand]] = defaultdict(set)
+        for held, _conf, sig in self._index.reads.get(proc, ()):
+            reads[self._net_name(sig)].add((held, (sig, ())))
+        here = {name for name, sig, _held in drives if sig in onto}
+        out: set[Demand] = set()
+        for (to, of), env in product(moves, self._envs(proc, min(onto))):
+            if to[0] != "net":
+                return None
+            if to[1] not in here:
+                continue
+            target = self._steps(min(onto), to[2], env)
+            if len(target) != len(split_select(to[2]) or ()):
+                return None
+            rest = _under(want[1], target)
+            if rest is not None and not rest and target != want[1][: len(target)]:
+                continue  # another field
+            if not is_read(of):
+                return None
+            moved = moved_parts(of) is not None  # else logic: of all that it reads
+            for name, select in nets_in(of):
+                if len(reads[name]) != 1:
+                    return None
+                ((held, (sig, _all)),) = reads[name]
+                # An index, or the argument of a function: ``f(a)`` looks like a net.
+                for word in WORD_RE.findall(select):
+                    out |= {part for part in reads.get(word, ()) if self._is_declared(part[0])}
+                steps = self._steps(sig, select, env)
+                known = moved and bool(rest) and len(steps) == len(split_select(select) or ())
+                whole = not steps and not target
+                if known and rest and (rest[0][0] or whole and self._is_alike(sig, want[0])):
+                    steps = (*steps, *rest)
+                out.add((held, (sig, steps)))
+        return out or None
+
     def _at(self, parts: list[tuple[str, int, int]], low: int, high: int) -> list[Part]:
         """What stands at the places *low* to *high* of *parts* (:meth:`_laid_out`), less
         the constants."""
@@ -1288,6 +1375,8 @@ class BitReach(Shapes):
                 for end in self._connections(proc)
             }
         if (copied := self._copied(proc, root, want)) is not None:
+            return copied
+        if (copied := self._copied_fields(proc, root, want)) is not None:
             return copied
         every = self._demands(proc, None, self._envs_onto(proc, root, want))
         entries = self._parts(proc).get("a")

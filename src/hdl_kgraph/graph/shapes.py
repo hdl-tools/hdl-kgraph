@@ -13,8 +13,9 @@ from typing import Any
 from hdl_kgraph.graph.const_expr import eval_const_int, eval_loop_range, may_wrap, split_array_dims
 from hdl_kgraph.graph.elements import Decl, Declarations, Design
 from hdl_kgraph.graph.selects import range_bounds
+from hdl_kgraph.graph.vhdl_constants import VhdlConstants
 from hdl_kgraph.names import vhdl_name
-from hdl_kgraph.schema import Language, NodeKind
+from hdl_kgraph.schema import Language
 
 #: Iterations or elements past which a loop is not expanded.
 MAX_ITERATIONS = 64
@@ -54,6 +55,8 @@ class Shapes:
         self._decls = Declarations(design, self._name)
         self._decl: dict[str, Decl | None] = {}
         self._dims: dict[str, list[tuple[int | None, int | None]] | None] = {}
+        self._constants = VhdlConstants(design, self._decls, self._dimensions)
+        self._decls.vhdl_default = lambda decl, text: self._constants.values(decl, text, True)
 
     def _name(self, net: str) -> str:
         if net not in self._names:
@@ -81,13 +84,15 @@ class Shapes:
             self._decl[net] = decls[0] if len(decls) == 1 else None
         return self._decl[net]
 
-    def _value(self, net: str, text: str, env: Env) -> int | None:
+    def _value(self, net: str, text: str, env: Env, declared: bool = False) -> int | None:
         """The value of an index of *net*, an expression of its unit, when it is
-        the same in every instance."""
-        found = self._values(net, text, env)
+        the same in every instance. *declared*: of a range in its declaration."""
+        found = self._values(net, text, env, declared)
         return next(iter(found)) if found is not None and len(found) == 1 else None
 
-    def _values(self, net: str, text: str, env: Env) -> frozenset[int] | None:
+    def _values(
+        self, net: str, text: str, env: Env, declared: bool = False
+    ) -> frozenset[int] | None:
         """The values *text* has in the instances of the unit of *net*."""
 
         def number(word: re.Match[str]) -> str:
@@ -97,23 +102,20 @@ class Shapes:
         decl = self._declared(net)
         vhdl = decl is not None and decl.language is Language.VHDL
         text = WORD_RE.sub(number, vhdl_name(text) if vhdl else text)
+        if vhdl and decl is not None:
+            return self._constants.values(decl, text, declared)
         if not WORD_RE.search(text):
             value = None if may_wrap(text, False) else eval_const_int(text)
             return None if value is None else frozenset({value})
         if decl is None:
             return None
-        found = self._decls.values(decl.scope, text)
-        if found is None and vhdl:  # of an architecture: a generic of its entity
-            for unit in self._decls.lookup(decl.scope):
-                if unit.kind is NodeKind.ARCHITECTURE and unit.file == decl.file:
-                    held = self._decls.values(str(unit.attrs.get("of_entity")), text)
-                    found = held if found is None else held and found | held
-        return found
+        return self._decls.values(decl.scope, text)
 
     def _dimensions(self, net: str) -> list[tuple[int | None, int | None]] | None:
         """``(left, right)`` of each dimension of *net*, one that differs per
         instance as ``None``; ``None`` for a type that is no array of bits."""
         if net not in self._dims:
+            self._dims[net] = None  # one that reads itself has none
             shape = self._decls.shape(net, False, by_block=True)
             dims: list[tuple[int | None, int | None]] | None = None
             decl = self._declared(net)
@@ -124,9 +126,10 @@ class Shapes:
                 for text in shape[1]:
                     left, _op, right = range_bounds(f"[{text}]")
                     if right:
-                        dims.append((self._value(net, left, {}), self._value(net, right, {})))
+                        first, last = (self._value(net, end, {}, True) for end in (left, right))
+                        dims.append((first, last))
                     else:  # ``[4]`` is ``[0:3]``
-                        size = self._value(net, left, {})
+                        size = self._value(net, left, {}, True)
                         dims.append((0, None if size is None else size - 1))
             self._dims[net] = dims
         return self._dims[net]

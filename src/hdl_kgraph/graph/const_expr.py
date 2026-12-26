@@ -25,8 +25,25 @@ _TOKEN_RE = re.compile(
 #: A VHDL extended identifier (#436).
 _EXTENDED_RE = re.compile(rf"\s*(?P<ident>{EXTENDED_ID})")
 _BASED_RE = re.compile(r"'(?:[sS])?([dDhHbBoO])([0-9a-fA-F_]+)$")
+#: ``16#1F#`` of VHDL.
+_VHDL_BASED_RE = re.compile(
+    r"(?<![\w#])(\d[\d_]*)#([0-9a-f_]+)#(?:e\+?(\d+))?(?!\w)", re.IGNORECASE
+)
 _BASES = {"d": 10, "h": 16, "b": 2, "o": 8}
 _MAX_SHIFT = 64
+
+
+def based_literals(text: str) -> str:
+    """*text* with ``16#1F#`` as ``31``."""
+
+    def number(found: re.Match[str]) -> str:
+        base = int(found[1].replace("_", ""))
+        try:
+            return str(int(found[2].replace("_", ""), base) * base ** min(int(found[3] or 0), 64))
+        except ValueError:
+            return found[0]
+
+    return _VHDL_BASED_RE.sub(number, text) if "#" in text else text
 
 
 def _tokenize(expr: str, ci: bool) -> list[tuple[str, str]] | None:
@@ -284,7 +301,7 @@ def eval_const_int(
     """Evaluate constant integer expression *expr* in *env*, or ``None``."""
     if not expr or not expr.strip():
         return None
-    tokens = _tokenize(expr.strip(), ci)
+    tokens = _tokenize(based_literals(expr.strip()) if ci else expr.strip(), ci)
     if not tokens:
         return None
     return _Parser(tokens, dict(env or {}), ci).parse()

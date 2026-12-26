@@ -2239,7 +2239,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   - The members of a `typedef struct` are told apart behind a port, too, when both sides have
     this one type, and in a copy or a concatenation (#765): behind `assign w = {s, y};` or
     `assign w = {s, y.a, y.b};`, `w[1]` is the member `a`. It needs a known width of every member
-    of the type. A `union` and a `struct` without a `typedef` are not followed.
+    of the type. So are those of a `struct` without a `typedef` in a copy or a concatenation
+    (#664), but not behind a port. A `union` is not followed.
   - A process in a generate loop reads and writes the bits of each of its iterations (#664):
     `for (genvar g = 0; g < 2; g++) always_ff @(posedge ca) v[g] <= d[g];` writes `v[0]` and
     `v[1]`, no other bit. A bound may be a parameter, an `if (g > 1)` around the process counts.
@@ -2249,12 +2250,21 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     concurrent assignment or a port map, also in a `for ... generate` and with a generic as index.
     A copy (`w <= b & a;`, `w <= (b, a);`, `w <= v;`) is followed bit by bit, from the left end of
     both sides, on a port as well (`d => b & a`).
-    The whole net counts behind a `constant` as index (it has no node in the graph), a
-    variable, the parameter of a `for ... loop`, an attribute (`v'low`), a based literal
-    (`16#1#`) and in an aggregate with names (`(1 => b, 0 => a)`), and for a record that is copied
-    as a whole.
-  - Not told apart yet (#664): a `union` or a `struct` without a `typedef` in a copy, and two
-    `` `ifdef `` branches that connect two bits of one net to a port. Their false rows stay.
+    An index may be a `constant` of the architecture, the entity or a package (`v(K)`,
+    `v(pk.K + 1)`), a based literal (`16#1#`), an attribute of a net (`v'high`, `v'length - 1`),
+    the parameter of a `for ... loop` (the bits of all its iterations), or a variable. A variable
+    has a value where each way to the place has set it to a constant expression in the same run
+    of the process; `if` and `case` give it one per branch. An aggregate may have names, also with
+    `others` if the range of its target is in numbers (`w <= (1 => b, others => a);`), or be the
+    target (`(b, a) <= v;`). A record is copied field by field (`t <= s;`,
+    `t <= (a => x, b => y);`), through a port of the type as well.
+    The whole net counts behind a run-time index, a variable that a loop or a procedure changes
+    or that keeps its value from the run before, a constant with no value in the build (its
+    package gives it in the body, or a function makes it), a constant of a block, a copy in a
+    process, and where fields of a record stand side by side (`w <= r.a & r.b;`) or a field that is
+    a vector is copied to another net (`w <= r.d;`).
+  - Not told apart (#664): a `union` in a copy, and two `` `ifdef `` branches that connect two
+    bits of one net to a port. Their false rows stay.
 - <a id="port-expressions"></a>**An expression on a port is followed like an `assign` in front of the
   instance (#520).** `sync u (.d(~a_q), ...);` lists what `assign t = ~a_q;`
   and `.d(t)` list, with the same verdict: logic (`&`, `?:`, a cast, a

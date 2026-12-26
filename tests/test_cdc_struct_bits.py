@@ -172,3 +172,50 @@ def test_the_bits_of_a_layout() -> None:
             spans = [both.span(steps) for steps in both.parts(low, high)]
             bits = [n for span in spans if span for n in range(span[0], span[1] + 1)]
             assert sorted(bits) == list(range(low, high + 1))
+
+
+_IN_PLACE = """module top(input logic ca, cb, i0, output logic o);
+  {decls}
+  always_ff @(posedge ca) s.x <= i0;
+  always_ff @(posedge cb) s.y <= i0;
+  {body}
+endmodule
+"""
+
+
+@pytest.mark.parametrize(
+    ("decls", "body", "same", "other"),
+    [
+        ("struct packed {logic y, x;} s, t;", "assign t = s;", "t.x", "t.y"),
+        ("struct packed {logic y, x;} s; logic [1:0] w;", "assign w = s;", "w[0]", "w[1]"),
+        ("struct packed {logic y; logic [2:0] x;} s, t;", "assign t = s;", "t.x[1]", "t.y"),
+        (
+            "struct packed {logic y, x;} s; struct packed {struct packed {logic b, a;} in;"
+            " logic c;} t;",
+            "assign t = {s, i0};",
+            "t.in.a",
+            "t.in.b",
+        ),
+    ],
+)
+def test_a_struct_without_a_typedef(
+    tmp_path: Path, decls: str, body: str, same: str, other: str
+) -> None:
+    """Its members are told apart in a copy, as those of a ``typedef`` (#664)."""
+    for n, (read, expected) in enumerate(((same, set()), (other, {"cb"}))):
+        root = tmp_path / str(n)
+        root.mkdir()
+        text = _IN_PLACE.replace("{decls}", decls).replace("{body}", body)
+        flop = f"always_ff @(posedge ca) o <= {read};\nendmodule"
+        (root / "top.sv").write_text(text.replace("endmodule", flop))
+        run_build(root)
+        assert {row["driver_domain"] for row in _payload(root)["cdc_suspects"]} == expected, read
+
+
+def test_a_union_without_a_typedef_stays_whole(tmp_path: Path) -> None:
+    decls = "union packed {logic [1:0] x; logic [1:0] y;} s, t;"
+    text = _IN_PLACE.replace("{decls}", decls).replace("{body}", "assign t = s;")
+    flop = "always_ff @(posedge ca) o <= t.x[0];\nendmodule"
+    (tmp_path / "top.sv").write_text(text.replace("endmodule", flop))
+    run_build(tmp_path)
+    assert {row["driver_domain"] for row in _payload(tmp_path)["cdc_suspects"]} == {"cb"}

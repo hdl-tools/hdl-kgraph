@@ -70,7 +70,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -81,7 +81,7 @@ from tree_sitter import Node as TSNode
 from tree_sitter import Parser as TSParser
 
 from hdl_kgraph.graph import protocols
-from hdl_kgraph.graph.selects import closing, nets_in, read_net_expr, vhdl_net_text, vhdl_select
+from hdl_kgraph.graph.selects import closing, nets_in, read_net_expr, vhdl_select
 from hdl_kgraph.ids import decl_node_id, file_node_id, unique_node_id
 from hdl_kgraph.names import (
     EXTENDED_ID,
@@ -101,6 +101,7 @@ from hdl_kgraph.parser.base import (
     validate_grammar,
 )
 from hdl_kgraph.parser.vhdl_alias import without_aliases
+from hdl_kgraph.parser.vhdl_copies import UNREAD, copies_of
 from hdl_kgraph.parser.vhdl_register import CLOCK_NAME_RE as _CLOCK_NAME_RE
 from hdl_kgraph.parser.vhdl_register import (
     ClockedAssignment,
@@ -110,6 +111,7 @@ from hdl_kgraph.parser.vhdl_register import (
     process_clocks,
     read_register,
 )
+from hdl_kgraph.parser.vhdl_values import ProcessValues, constants_of
 from hdl_kgraph.schema import (
     CONFIDENCE_HEURISTIC,
     CONFIDENCE_RESOLVED,
@@ -156,6 +158,21 @@ _SEQUENTIAL_ASSIGNMENTS = frozenset(
         "selected_waveform_assignment",
         "simple_force_assignment",
         "selected_force_assignment",
+    }
+)
+#: The attributes of an object that its declaration tells.
+_TYPE_ATTRIBUTES = frozenset(
+    {
+        "ascending",
+        "element",
+        "high",
+        "left",
+        "length",
+        "low",
+        "range",
+        "reverse_range",
+        "right",
+        "subtype",
     }
 )
 #: A label or loop parameter, basic or extended.
@@ -279,6 +296,10 @@ class _Walker(_WalkerBase[_Scope]):
         #: The object aliases of the entities and packages of the file (#691).
         self.aliases: dict[int, dict[str, dict[str, Any]]] = {}
         self.assumed_ranges: dict[int, list[list[str]]] = {}
+        #: The architecture that is read: its first node and its entity.
+        self._architecture: tuple[int, str] = (0, "")
+        #: By name, the entity and the signals of each architecture (:meth:`_tell_apart`).
+        self._architectures: dict[str, list[tuple[str, list[Node]]]] = {}
 
     # -- small helpers -------------------------------------------------------
 
@@ -435,6 +456,7 @@ class _Walker(_WalkerBase[_Scope]):
             aliases=self.aliases.get(row),
             alias_ranges=self.assumed_ranges.get(row),
         )
+        self._constants(entity, node)
         self._flush_uses(entity, node)
         self._visit_in_scope(node, entity)
 
@@ -453,13 +475,26 @@ class _Walker(_WalkerBase[_Scope]):
             of_entity=of_entity or None,
             alias_ranges=self.assumed_ranges.get(node.start_point[0]),
         )
+        self._constants(arch, node)
         self._flush_uses(arch, node)
         if of_entity:
             self._ref(EdgeKind.IMPLEMENTS, arch.id, of_entity, node, library=self.library)
         first = len(self.ir.nodes)
+        self._architecture = first, of_entity
         self._visit_in_scope(node, arch)
+        self._architecture = 0, ""
+        self._tell_apart(arch.name, of_entity, self.ir.nodes[first:])
         if node.has_error and any("blocks" in n.attrs for n in self.ir.nodes[first:]):
             arch.attrs["blocks_unsure"] = True  # as the SV parser does (#476)
+
+    def _tell_apart(self, name: str, of_entity: str, nodes: list[Node]) -> None:
+        """``attrs["architecture_of"]``, the entity, of the signals of each architecture
+        *name* when the file has several: each may have constants of its own (#664)."""
+        held = self._architectures.setdefault(name, [])
+        held.append((of_entity, [n for n in nodes if n.kind is NodeKind.SIGNAL]))
+        for entity, signals in held if len(held) > 1 else ():
+            for signal in signals:
+                signal.attrs["architecture_of"] = entity
 
     def _on_package(self, node: TSNode) -> None:
         # ``package_declaration`` is a package header; the *body* is the
@@ -478,8 +513,16 @@ class _Walker(_WalkerBase[_Scope]):
         if is_body:
             attrs["of_package"] = vhdl_name(name)
         pkg = self._new_node(kind, name, node, **attrs)
+        if not is_body:
+            self._constants(pkg, node)
         self._flush_uses(pkg, node)
         self._visit_in_scope(node, pkg)
+
+    @staticmethod
+    def _constants(unit: Node, node: TSNode) -> None:
+        """``attrs["constants"]`` of the entity, architecture or package *unit* (#664)."""
+        if found := constants_of(node):
+            unit.attrs["constants"] = found
 
     def _on_context(self, node: TSNode) -> None:
         name = self._unit_name(node)
@@ -604,7 +647,9 @@ class _Walker(_WalkerBase[_Scope]):
         proc = self._new_node(NodeKind.PROCESS, name, node, sensitivity=sensitivity)
         body = self._child(node, "sequential_block")
         if body is not None:
-            self._process_dataflow(proc, body, sensitivity or [], self._variables(node))
+            variables = self._variables(node)
+            values = ProcessValues(node, variables, self._nets, self._block_constants(body))
+            self._process_dataflow(proc, body, sensitivity or [], variables, values)
         self._visit_in_scope(node, proc)
 
     def _variables(self, process: TSNode) -> set[str]:
@@ -660,12 +705,20 @@ class _Walker(_WalkerBase[_Scope]):
         is none; argument lists always are. An edge function is no reference,
         with or without its library before it.
         """
+        arrow = self._child(node, "=>") if node.type == "element_association" else None
+        if arrow is not None and node.parent is not None and node.parent.named_child_count > 1:
+            # ``K => a``: only an aggregate of one element may have a net before the arrow.
+            for child in node.children:
+                if child.start_byte > arrow.start_byte:
+                    self._collect_names(child, out)
+            return
         if node.type == "name":
             first = next((c for c in node.children if c.is_named), None)
             if (
                 first is not None
                 and (first.type == "identifier" or is_library_name(first))
                 and edge_function(node) is None
+                and not self._is_of_type(node)
             ):
                 out.append((self._net_name(node, first), node))
             for child in node.children:
@@ -674,6 +727,13 @@ class _Walker(_WalkerBase[_Scope]):
             return
         for child in node.children:
             self._collect_names(child, out)
+
+    def _is_of_type(self, name: TSNode) -> bool:
+        """Whether *name* is ``v'length`` or another attribute that says something of the
+        type of ``v`` and reads no value of it (#664)."""
+        attribute = self._child(name, "attribute")
+        text = self._text(attribute).lstrip("' \t\n").lower() if attribute is not None else ""
+        return text in _TYPE_ATTRIBUTES
 
     def _edge_function_clocks(self, body: TSNode) -> list[tuple[str, str, TSNode]]:
         """(clock name, edge, site) for rising_edge/falling_edge calls."""
@@ -759,7 +819,12 @@ class _Walker(_WalkerBase[_Scope]):
         return out
 
     def _process_dataflow(
-        self, proc: Node, body: TSNode, sensitivity: list[str], variables: set[str]
+        self,
+        proc: Node,
+        body: TSNode,
+        sensitivity: list[str],
+        variables: set[str],
+        values: ProcessValues,
     ) -> None:
         targets: list[TSNode] = []
         released: list[TSNode] = []
@@ -836,7 +901,7 @@ class _Walker(_WalkerBase[_Scope]):
                 )
         roots = [(self._target_root(target), target) for target in targets]
         reads_ = [(name, ref) for name, ref in names if ref.id not in target_ids]
-        self._data_parts(proc, body, reads_, roots, variables)
+        self._data_parts(proc, body, reads_, roots, values)
         if targets and unclear and not clock_names:
             proc.attrs["unclear_clock"] = sorted(unclear)
         reads = {name for kind, name in emitted if kind is EdgeKind.READS}
@@ -896,12 +961,12 @@ class _Walker(_WalkerBase[_Scope]):
         site: TSNode,
         reads: Iterable[tuple[str, TSNode]],
         writes: Iterable[tuple[str, TSNode]],
-        variables: Collection[str] = (),
+        values: ProcessValues | None = None,
     ) -> None:
         """``attrs["parts"]`` with the parts of nets that the process *proc* reads (``r``)
         and writes (``w``), as the SystemVerilog parser records them (#664): ``v(0)`` and
-        ``r.a`` for the nets that it never names whole. A select that names one of the
-        *variables* of the process, or the parameter of a loop, stands for all of the net.
+        ``r.a`` for the nets that it never names whole. A select that names a variable of
+        the process, or the parameter of a loop, is read with the *values* that it has.
         With the ``attrs["loops"]`` that the selects need."""
         parts = proc.attrs.get("parts") or {}
         every: dict[str, set[str]] = {}
@@ -910,9 +975,10 @@ class _Walker(_WalkerBase[_Scope]):
             for name, ref in names:
                 select = vhdl_select(self._select_text(ref, name))
                 words = set(map(vhdl_name, vhdl_identifiers(select)))
-                if words and not words.isdisjoint(
-                    {*variables, *self._loop_parameters(ref), *self._block_constants(ref)}
-                ):
+                if words and values is not None:
+                    found.setdefault(name, set()).update(values.selects(ref, select))
+                    continue
+                if words and not words.isdisjoint(self._block_constants(ref)):
                     select = ""
                 found.setdefault(name, set()).add(select)
             known = {n: sorted(texts) for n, texts in sorted(found.items()) if "" not in texts}
@@ -989,33 +1055,48 @@ class _Walker(_WalkerBase[_Scope]):
             self._register_refs(proc, register, seen, node)
         sites = register.clock_sites if register is not None else ()
         reads = [(n, ref) for n, ref in names if ref.id not in target_ids and ref.id not in sites]
-        if register is None and len(targets) == 1 and guard is None:
-            self._part_copy(proc, node, targets[0])
+        if register is None and targets and guard is None:
+            self._part_copy(proc, node, targets)
         self._data_parts(proc, node, reads, driven)
 
-    def _part_copy(self, proc: Node, node: TSNode, target: TSNode) -> None:
+    def _part_copy(self, proc: Node, node: TSNode, targets: list[TSNode]) -> None:
         """``attrs["part_copies"]`` of a concurrent assignment that copies or gates
         nets or parts of them, as the SystemVerilog parser records them (#661);
-        whole nets, too. Only the clocks of a design that uses bits of vectors as
-        clocks read it (:mod:`hdl_kgraph.graph.bits`)."""
+        whole nets, too. An aggregate by the fields of a record is in ``attrs["copies"]``,
+        with a value that is not read as ``?`` (#664)."""
         branches = self._branches(node)
         if len(branches) != 1 or branches[0][1] is not None:
             return
-        value = _AFTER_RE.sub("", self._text(branches[0][0]))
-        left, right = vhdl_net_text(self._text(target)), vhdl_net_text(value)
-        if left is None or right is None:
-            return
+        target = self._child(node, "name", "aggregate")
+        pairs = copies_of(target, branches[0][0], self._type_of) if target is not None else []
         found: dict[str, list[str]] = {}
-        for text in (left, right):
+        for text in (text for pair in pairs for text in pair):
             for name, select in nets_in(read_net_expr(text)):
                 found.setdefault(name, []).append(select)
-        if read_net_expr(left)[0] != "net" or not nets_in(read_net_expr(right)):
+        if not any(nets_in(read_net_expr(right)) for _left, right in pairs):
             return
-        proc.attrs["part_copies"] = [[left, right]]
+        words = {word for held in found.values() for s in held for word in vhdl_identifiers(s)}
+        if not words.isdisjoint(self._block_constants(node)):
+            return
+        fields = len(pairs) > 1 or pairs[0][1] == UNREAD
+        proc.attrs["copies" if fields else "part_copies"] = [list(pair) for pair in pairs]
         if self._in_conditional_generate(node):
             proc.attrs["cond_generate"] = True
         if loops := self._loop_facts(node, found):
             proc.attrs["loops"] = loops
+
+    def _type_of(self, net: str) -> str:
+        """The type of the net *net* of the architecture, ``""`` when that is not known or
+        a block has another net of the name."""
+        first, entity = self._architecture
+        held = {
+            str(n.attrs.get("type_text") or "")
+            for at, n in enumerate(self.ir.nodes)
+            if n.name == net
+            and (n.kind is NodeKind.SIGNAL and at >= first)
+            or (n.kind is NodeKind.PORT and n.qualified_name == f"{entity}.{net}")
+        }
+        return next(iter(held)) if len(held) == 1 else ""
 
     def _in_conditional_generate(self, node: TSNode) -> bool:
         parent = node.parent

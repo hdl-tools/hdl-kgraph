@@ -2184,6 +2184,18 @@ with it. The `expr_facts` of a connection to nets side by side hold `data`, `par
 `param_overrides`. No table, column, metadata key or IR encoding changes. `update` rebuilds a
 database another version of the tool wrote (#526); until then these crossings are missing.
 
+### Constants of VHDL units and structs in place need no bump (#664)
+
+An ENTITY, ARCHITECTURE or VHDL_PACKAGE has the attr `constants`, the value of each constant as it
+is written, `null` where that is not known. A SIGNAL has `architecture_of`, the entity, if its file
+has several architectures of one name. The `parts` of a PROCESS hold an index that is a variable or
+loop parameter with its values in place (`[0]`, `[1]`), and `copies` has a pair for each field of a
+record aggregate, with `?` for a value that is not read. A net with a `struct` declared in place has
+its `members`, as a TYPEDEF has; a member that is such a `struct` has its own members as a fourth
+entry. A process has no READS edge to a net of which it only takes an attribute of the type
+(`v'length`). No table, column, metadata key or IR encoding changes. `update` rebuilds a database
+another version of the tool wrote (#526); until then the false rows stay.
+
 ### The clocks that a macro picks need no bump
 
 A PROCESS or an INSTANCE that takes another net in a compile with another text of a macro has the
