@@ -129,6 +129,7 @@ from hdl_kgraph.parser.vhdl_register import (
     process_clocks,
     read_register,
 )
+from hdl_kgraph.parser.vhdl_selected import with_library
 from hdl_kgraph.parser.vhdl_values import ProcessValues, constants_of
 from hdl_kgraph.schema import (
     CONFIDENCE_HEURISTIC,
@@ -1012,6 +1013,9 @@ class _Walker(_WalkerBase[_Scope]):
         ]
         proc.attrs["cond_reads"] = plain_names(conds)
         parts = (proc.attrs.get("parts") or {}).get("r") or {}
+        if parts:
+            parts = {plain_name(name): held for name, held in parts.items()}
+            proc.attrs["parts"] = {**proc.attrs["parts"], "r": parts}
         hidden = {*variables, *((proc.attrs.get("loops") or {}).get("vars") or ())}
         if elements := constant_elements(parts, self._nets, hidden):
             proc.attrs["elements"] = elements
@@ -2068,6 +2072,8 @@ class VhdlParser:
         source = read_new_words(read_external_names(text)).encode()
         try:
             tree = self._parser.parse(source)
+            if (named := with_library(tree.root_node, source)) != source:
+                source, tree = named, self._parser.parse(named)
             source, aliases = without_aliases(tree.root_node, source)
             if aliases is not None and aliases.edits:  # read ``x`` as ``v(1)`` (#691)
                 tree = self._parser.parse(source)
