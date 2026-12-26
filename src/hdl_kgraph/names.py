@@ -309,6 +309,22 @@ def read_external_names(source: str) -> str:
     return _EXTERNAL_RE.sub(stored, source) if "<<" in source else source
 
 
+#: A comment, and what may hold the start of one.
+_COMMENT_RE = re.compile(
+    rf"""(?P<comment>--[^\n]*|/\*.*?\*/)|"[^"\n]*"|'.'|{EXTENDED_ID}""", re.DOTALL
+)
+
+
+def without_comments(source: str) -> str:
+    """The VHDL *source* with a blank for each character of a comment, so that no reader of
+    the syntax tree meets one between two parts of a statement."""
+
+    def blank(found: re.Match[str]) -> str:
+        return re.sub(r"[^\n]", " ", found[0]) if found["comment"] else found[0]
+
+    return _COMMENT_RE.sub(blank, source) if "--" in source or "/*" in source else source
+
+
 _TOKEN_RE = re.compile(
     rf"""(?P<blank>\s+|--[^\n]*|/\*.*?\*/)|"[^"\n]*"|'.'|{EXTENDED_ID}|(?P<word>[A-Za-z]\w*)"""
     r"""|<=|>=|/=|=>|:=|\*\*|\?\?|.""",

@@ -7,6 +7,8 @@ registers with, so that each crossing into one read ``unknown``, a good synchron
 from __future__ import annotations
 
 import json
+import re
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -370,3 +372,36 @@ def test_through_entities(tmp_path: Path) -> None:
     (tmp_path / "sync.vhd").write_text(cell.replace("m <= d;", "m <= d and q;"))
     run_update(tmp_path)
     assert [_verdict(row) for row in _rows(tmp_path)] == ["logic_in_chain"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "s3 <= not a_q; process (cb, rst_n) variable v : std_logic; begin if rst_n = '0' then "
+        "s1 <= '0'; s2 <= '0'; elsif rising_edge(cb) then v := s3; s1 <= v; s2 <= s1; end if; "
+        "end process; z <= s2;",
+        "s <= s(0) & a_q when rising_edge(cb); z <= s(1);",
+    ],
+    ids=["process", "concurrent"],
+)
+@pytest.mark.parametrize("comment", [" -- '1' \"\n", " /* a; */ "], ids=["line", "block"])
+def test_a_comment_changes_no_verdict(tmp_path: Path, body: str, comment: str) -> None:
+    """Behind each token in turn, and behind all of them. One before the `(` of `rising_edge`
+    hid the crossing."""
+    ends = [m.end() for m in re.finditer(r"'.'|<=|:=|\w+|[^\s\w]", body)]
+    texts = [body[:end] + comment + body[end:] for end in ends]
+    pieces = [body[a:b] for a, b in pairwise([0, *ends])]
+    for text in (body, comment.join(pieces), *texts):
+        assert set(_verdicts(tmp_path, text).values()) == {"n_flop 2"}, text
+
+
+def test_what_looks_like_a_comment_is_kept(tmp_path: Path) -> None:
+    """In a string, an extended identifier and behind a character literal of a quote."""
+    body = (
+        "\\s--3\\ <= a_q; process (cb) begin if rising_edge(cb) then "
+        'report "--"; s1 <= \\s--3\\; report "/*"; s2 <= s1; end if; end process; z <= s2;'
+    )
+    declared = _TOP.replace("  signal a_q,", "  signal \\s--3\\, a_q,")
+    (tmp_path / "top.vhd").write_text(declared.replace("@@", body))
+    assert not run_build(tmp_path).parse_error_count
+    assert [_verdict(row) for row in _rows(tmp_path)] == ["n_flop 2"]
