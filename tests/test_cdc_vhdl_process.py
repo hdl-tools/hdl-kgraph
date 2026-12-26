@@ -346,6 +346,17 @@ def test_a_constant_of_a_package_is_no_multiplexer(
     assert [_verdict(row) for row in _rows(tmp_path)] == [verdict]
 
 
+@pytest.mark.parametrize("where", ["architecture rtl", "entity top", "process (cb) "])
+def test_a_constant_of_the_unit_is_no_multiplexer(tmp_path: Path, where: str) -> None:
+    text = _TOP.replace("@@", _clocked("s1 <= aw(K); s2 <= s1;") + "z <= s2;")
+    head, rest = text[: text.rindex(where)], text[text.rindex(where) :]
+    begin = "end" if where.startswith("entity") else "begin"
+    rest = rest.replace(begin, f"constant K : integer := 1;\n{begin}", 1)
+    (tmp_path / "top.vhd").write_text(head + rest)
+    run_build(tmp_path)
+    assert [_verdict(row) for row in _rows(tmp_path)] == ["n_flop 2"]
+
+
 def test_through_entities(tmp_path: Path) -> None:
     cell = (
         f"{_CONTEXT}entity sync is port (ck, d : in std_logic; q : out std_logic); end entity;\n"

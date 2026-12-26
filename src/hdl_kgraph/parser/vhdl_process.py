@@ -112,8 +112,15 @@ def read_process(process: TSNode, body: TSNode, reader: Reader) -> ProcessFacts 
     if not set(reader.variables).isdisjoint(reader.nets):
         return None
     walk = _Walk(reader)
+    fixed: _Value = "copy", frozenset(), frozenset()
+    constants: _State = {}
+    for declaration in inner:
+        if declaration.type == "constant_declaration":
+            names = next(c for c in declaration.children if c.type == "identifier_list")
+            for name in named_children(names):
+                constants[vhdl_name(node_text(name))] = frozenset({fixed}), False
     try:
-        walk.block(body, {}, "" if reader.clock else "comb")
+        walk.block(body, constants, "" if reader.clock else "comb")
         return walk.facts() if walk.clocked or not reader.clock else None
     except _NotRead:
         return None
