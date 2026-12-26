@@ -115,10 +115,13 @@ def who_instantiates_cmd(name: str, db_path: Path | None, limit: int, offset: in
 @click.argument("module")
 @_db_option
 @click.option("--instance", default=None, help="Also report this instance's port bindings.")
-def port_map_cmd(module: str, db_path: Path | None, instance: str | None) -> None:
-    """Ports/parameters of MODULE in declaration order (plus instance bindings)."""
+@click.option("--verbose", is_flag=True, help="One record per port, with all attributes.")
+def port_map_cmd(module: str, db_path: Path | None, instance: str | None, verbose: bool) -> None:
+    """Ports/parameters of MODULE in declaration order (plus instance bindings).
+
+    One line each; --verbose gives the full records."""
     q = _query(db_path)
-    _run(lambda: q.port_map(module, instance))
+    _run(lambda: q.port_map(module, instance, verbose))
 
 
 @tools.command("impact")

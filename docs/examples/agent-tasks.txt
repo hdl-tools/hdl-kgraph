@@ -13,7 +13,7 @@
 # 1. THE SET IS DELIBERATELY MIXED. The first three are *scattered-answer*
 #    questions — the regime the graph is claimed to help with. The fourth is a
 #    `port-map` question, included on purpose because tier 1 measures that as
-#    the shape where grep WINS (-32.8% on this corpus). A task list that
+#    the shape where grep WINS (-32.8% on this corpus, before #182). A task list that
 #    contained only the first three would demonstrate the tool rather than
 #    characterise it, and would report a higher headline than it deserves.
 #

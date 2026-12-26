@@ -27,6 +27,12 @@ the major version, and schema changes ship with a migration.
   now answered once while the analyses run. On a design of 18,000 nodes the analyses take about half
   the time in a build (42.6 s before, 21.7 s now) and about a quarter less in an `update` (35.2 s
   before, 26.0 s now). The results are the same to the byte. No schema or IR version change.
+- **`port_map` and `tools port-map` answer with one line for each port, parameter and connection
+  (#182). Breaking for a script that reads the records: add `--verbose` (`verbose=true` for the MCP
+  tool).** `"input logic [7:0] d"`, `"WIDTH=8"` and `".d(a_q)"` take the place of a JSON object each.
+  The records cost more tokens than reading the module's file (`bench context`: 33.7% more for
+  `apb4_register_bank`); the lines cost 83.4% less than that. `--verbose` prints what was printed
+  before, unchanged. No schema or IR version change, and no rebuild.
 - **VHDL bits are told apart behind a constant, a variable or a loop parameter, and records and
   aggregates are copied part by part (#664). False crossings go.** A flop that read `v(K)` with a
   `constant K`, `v(16#1#)`, `v(v'high)`, `v(n)` with a variable that is set to a constant, or `v(k)`
