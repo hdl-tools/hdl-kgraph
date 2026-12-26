@@ -1631,7 +1631,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   range (#773). So `m[g] <= q[g]; o[g] <= m[3-g];`, where an iteration reads the flop of another
   one, stays `logic_in_chain`. The same goes for an index with a function, a parameter of the
   module that differs between its instances, or a parameter that the loop or the process
-  declares, and for a loop with another step than one or more than 64 iterations.
+  declares, and for a loop with more than 64 iterations.
 
   <a id="cdc-bit-synchronizers"></a>**A bus through one synchronizer per bit (#570).** In
   `for (genvar g = 0; g < 4; g++) sync1 u(.clk(cb), .d(q[g]), .q(r[g]));` the port of `sync1`
@@ -2175,9 +2175,15 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   vector with a reset synchronizer per bit lists only the bits used on another clock.
   - A bit is known by a constant index or range, also with a parameter, by the variable of a
     generate loop with known bounds around an instance, and by a member of a `struct`
-    declared in place or by a `typedef`. All else reads or writes the whole net: a run-time index, the variable of
-    a procedural loop, a member of a `union`, a sum that may wrap (`v[1'b1 + 1'b1]`), a net
+    declared in place or by a `typedef`. All else reads or writes the whole net: a run-time index, a member of a `union`, a sum that may wrap (`v[1'b1 + 1'b1]`), a net
     with several declarations, and a port with other dimensions than the net on it.
+  - <a id="process-loops"></a>**A `for` or `foreach` loop in a process counts as its iterations
+    (#797).** With `for (int i = 0; i < 4; i++) begin m[i] = a[i]; m[i+4] = b[i]; end`, `m[5]` is of
+    `b[1]` only. The loop may count up or down by any constant step, as may a generate loop, and
+    its bounds may be parameters. The index counts as not known, so that it takes the whole net, in
+    a loop that ends on a signal or on a second condition (`i < 4 && en`), where the body writes the
+    variable, behind the loop, for more than 256 values in one statement, and where the bit goes
+    through a variable of the process (`t = a[i]; m[i] = t;`).
   - <a id="parameter-values"></a>**A parameter with several values stands for the bits it
     selects in all instances of its module (#753).** `rx #(.K(2)) u0` and `rx #(.K(3)) u1` read
     `w[2]` and `w[3]` through `w[K]`: no crossing if both are written on the clock of the reader.
@@ -2198,18 +2204,19 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     In a generate loop, a copy of the genvar in an `int` (`automatic int k = g;`) counts as the
     genvar; a shorter variable may be the same in two iterations and does not.
   - **A bit without a writer in the graph keeps its rows.** Something may write it in a way
-    that the graph does not record: a black box. A constant
-    (`assign v[1] = 1'b0;`) looks the same and keeps them, too. A value in the
-    declaration (`logic [1:0] v = 0;`) or in an `initial` block is no writer.
+    that the graph does not record: a black box. A constant is known (#798): behind
+    `assign v = {a, 1'b0};` or `assign v[0] = 1'b0;`, a flop that reads `v[0]` has no row. One that
+    goes through an operator (`{a, 1'b0} ^ {1'b0, b}`) looks like a value that is not known and
+    keeps it. A value in the declaration (`logic [1:0] v = 0;`) or in an `initial` block is no writer.
   - **A copy is followed bit by bit (#664)**: `assign v = {b, a};`, `assign {y, x} = v;`,
     `assign v = x;`, `assign v[1:0] = ~x[2:1];`, the same in a generate loop (`assign v[g] =
     x[g];`), and in an `always_comb` or `always @*` without `if`, `case`, a loop, a call or a
     local variable in the copy. A concatenation on a port (`.d({b, a})`, `.q({y, x})`) is
     such a copy too, but not on an instance array. The places count from the right end, whatever the
     ranges (`[0:3]`, `[7:4]`). It takes nets, parts with constant bounds, constants with a size,
-    `~` and concatenations of these, and both sides must have the same, known width. Else each
+    `~`, concatenations of these and `{3{...}}` with a number, and both sides must have the same, known width. Else each
     bit of the target takes all of the source, as before: an operator, `!`, a cast, a
-    replication, `{<<{x}}`, a sign or zero extension, an unknown width, a range against the
+    replication with a parameter, `{<<{x}}`, a sign or zero extension, an unknown width, a range against the
     direction of its net, a run-time index, or a target that the same statement or block also
     writes in another way.
   - **An `` `ifdef `` inside a statement (#664)** may give a compile other bits than the text that
