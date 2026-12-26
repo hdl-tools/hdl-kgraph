@@ -2032,11 +2032,11 @@ class _Linker:
         or an enum member of a package it imports or of ``$unit`` (#587). Not when two
         packages have the name, or when one that may have it is not in the build.
 
-        In a VHDL unit, a constant with a value of a package it uses, or such a package
-        itself (``pk.K``) if it declares no signal (#796)."""
+        In a VHDL unit, a constant of it, of its entity or of a package it uses, or such a
+        package itself (``pk.K``) if it declares no signal (#796)."""
         if self.node_obj[unit_id].language is Language.VHDL:
-            seen = self._packages_with(unit_id, name)
-            if any((self.node_obj[p].attrs.get("constants") or {}).get(name) for p in seen):
+            seen = [*self._vhdl_scopes(unit_id), *self._packages_with(unit_id, name)]
+            if any(name in (self.node_obj[s].attrs.get("constants") or {}) for s in seen):
                 return True
             itself = {
                 found
