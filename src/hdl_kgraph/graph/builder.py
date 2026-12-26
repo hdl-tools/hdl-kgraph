@@ -2035,8 +2035,8 @@ class _Linker:
         In a VHDL unit, a constant with a value of a package it uses, or such a package
         itself (``pk.K``) if it declares no signal (#796)."""
         if self.node_obj[unit_id].language is Language.VHDL:
-            packages = self._packages_with(unit_id, name)
-            if any((self.node_obj[p].attrs.get("constants") or {}).get(name) for p in packages):
+            seen = self._packages_with(unit_id, name)
+            if any((self.node_obj[p].attrs.get("constants") or {}).get(name) for p in seen):
                 return True
             itself = {
                 found
