@@ -99,6 +99,7 @@ from hdl_kgraph.names import (
     read_new_words,
     vhdl_identifiers,
     vhdl_name,
+    without_comments,
 )
 from hdl_kgraph.parser.base import (
     RESET_NAME_RE,
@@ -2069,7 +2070,7 @@ class VhdlParser:
             attrs={"library": library},
         )
         ir.nodes.append(file_node)
-        source = read_new_words(read_external_names(text)).encode()
+        source = read_new_words(read_external_names(without_comments(text))).encode()
         try:
             tree = self._parser.parse(source)
             if (named := with_library(tree.root_node, source)) != source:
