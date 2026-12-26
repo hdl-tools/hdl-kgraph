@@ -88,14 +88,8 @@ def _flops(value: str) -> str:
         (_flops("pk.f(pk.s)"), [("s", "logic_in_chain")]),
         (_flops("pk.s and en"), [("s", "logic_in_chain")]),
         ("t <= pk.s;\n  u : entity work.sync port map (cb, t, o);", [("d", "n_flop")]),
-        ("u : entity work.sync port map (cb => cb, d => pk.s, q => o);", [("d", "n_flop")]),
         ("u : entity work.sync port map (cb => cb, d => not pk.s, q => o);", [("d", "n_flop")]),
         ("u : pk.sync port map (cb => cb, d => pk.v(1), q => o);", [("d", "n_flop")]),
-        # A clock of the package.
-        (
-            "process (pk.ck) begin if rising_edge(pk.ck) then o <= w(0); end if; end process;",
-            [("w", "no_synchronizer")],
-        ),
         # Nothing crosses.
         ("process (ca) begin if rising_edge(ca) then o <= pk.s; end if; end process;", []),
     ],
@@ -108,6 +102,30 @@ def test_a_name_with_its_package(
     assert _rows(tmp_path) == expected
     graph = SqliteStore(default_db_path(tmp_path)).load()[0]
     assert not [node for node in graph if node.startswith("unresolved:signal")]
+
+
+def test_the_actual_of_a_port(tmp_path: Path) -> None:
+    _write(tmp_path, "u : entity work.sync port map (cb => cb, d => pk.s, q => o);")
+    run_build(tmp_path)
+    assert [verdict for _name, verdict in _rows(tmp_path)] == ["n_flop"]
+
+
+@pytest.mark.parametrize("clock", ["pk.ck", "work.pk.ck"])
+@pytest.mark.parametrize(
+    "body",
+    [
+        "process (@) begin if rising_edge(@) then o <= w(0); end if; end process;",
+        "process (@) begin if @'event and @ = '1' then o <= w(0); end if; end process;",
+        "process begin wait until @ = '1'; o <= w(0); end process;",
+        "o <= w(0) when rising_edge(@);",
+        "o <= w(0) when @'event and @ = '1';",
+    ],
+)
+def test_a_clock_of_a_package(tmp_path: Path, body: str, clock: str) -> None:
+    """`work.pk.ck` was read as two clocks, `work` and `work.pk.ck`."""
+    _write(tmp_path, body.replace("@", clock))
+    run_build(tmp_path)
+    assert _rows(tmp_path) == [("w", "no_synchronizer")]
 
 
 def test_the_types_stay_as_written(tmp_path: Path) -> None:

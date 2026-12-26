@@ -47,7 +47,7 @@ def with_library(root: TSNode, source: bytes) -> bytes:
                 and parts[0].type == "identifier"
                 and parts[1].type == "selection"
                 and above not in _NO_NET
-                and not text(parts[-1]).lstrip().startswith("'")
+                and not re.match(r"\s*'\s*\(", text(parts[-1]))  # ``pk.t'(a)``
             ):
                 found.append((vhdl_name(text(parts[0])), node.start_byte))
         for child in node.children:

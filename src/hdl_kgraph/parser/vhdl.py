@@ -126,6 +126,7 @@ from hdl_kgraph.parser.vhdl_register import (
     edge_function,
     is_library_name,
     named_children,
+    net_root,
     net_text,
     process_clocks,
     read_register,
@@ -784,7 +785,7 @@ class _Walker(_WalkerBase[_Scope]):
                 and edge_function(node) is None
                 and not self._is_of_type(node)
             ):
-                out.append((self._net_name(node, first), node))
+                out.append((net_root(node), node))
             for child in node.children:
                 if child.is_named and child is not first:
                     self._collect_names(child, out)
@@ -859,16 +860,7 @@ class _Walker(_WalkerBase[_Scope]):
         root = next((c for c in target.children if c.is_named), None)
         if root is None or not (root.type == "identifier" or is_library_name(root)):
             return ""
-        return self._net_name(target, root)
-
-    def _net_name(self, name: TSNode, first: TSNode) -> str:
-        """The net that the ``name`` node *name* is of, by its *first* identifier:
-        ``work.pk.v`` for a signal of a package (#573)."""
-        root = vhdl_name(self._text(first))
-        steps = [first, *self._children(name, "selection")]
-        if root != "work" or len(steps) < 3:
-            return root
-        return ".".join(vhdl_name(self._text(step).lstrip(". ")) for step in steps[:3])
+        return net_root(target)
 
     def _aggregate_targets(self, aggregate: TSNode) -> list[TSNode]:
         out: list[TSNode] = []

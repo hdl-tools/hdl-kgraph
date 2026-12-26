@@ -25,8 +25,8 @@ EDGE_FUNCTIONS = {"rising_edge": "posedge", "falling_edge": "negedge"}
 #: A condition that tests one net for a level: ``rst``, ``not rst_n``,
 #: ``rst = '1'``, ``'0' = rst_n``.
 _LEVEL_RE = re.compile(
-    r"(?:not\s+)?(?P<a>\w+|\\[^\\]+\\)(?:\s*/?=\s*(?:'[01]'|true|false))?"
-    r"|(?:'[01]'|true|false)\s*/?=\s*(?P<b>\w+|\\[^\\]+\\)",
+    r"(?:not\s+)?(?P<a>(?:work\.\w+\.)?\w+|\\[^\\]+\\)(?:\s*/?=\s*(?:'[01]'|true|false))?"
+    r"|(?:'[01]'|true|false)\s*/?=\s*(?P<b>(?:work\.\w+\.)?\w+|\\[^\\]+\\)",
     re.IGNORECASE,
 )
 _WORD_RE = re.compile(r"(?!(?:true|false)$)[a-z]\w*", re.IGNORECASE)
@@ -90,15 +90,22 @@ def _names(node: TSNode | None, objects: Collection[str]) -> Iterator[TSNode]:
     if node.type == "name" and node.named_children[:1]:
         head = node.named_children[0]
         if head.type == "identifier" or (
-            is_library_name(head) and (len(node.named_children) == 1 or _root(node) in objects)
+            is_library_name(head) and (len(node.named_children) == 1 or net_root(node) in objects)
         ):
             yield node
     for child in node.children:
         yield from _names(child, objects)
 
 
-def _root(name: TSNode) -> str:
-    return vhdl_name(node_text(name.named_children[0]))
+def net_root(name: TSNode) -> str:
+    """The net that the ``name`` node *name* is of: ``v`` of ``v(1)``, ``work.pk.v`` for a
+    signal of a package (#573)."""
+    first, *steps = named_children(name)
+    root = vhdl_name(node_text(first))
+    steps = [step for step in steps if step.type == "selection"]
+    if root != "work" or len(steps) < 2:
+        return root
+    return ".".join([root, *(vhdl_name(node_text(step).lstrip(". ")) for step in steps[:2])])
 
 
 def net_text(name: TSNode) -> str:
@@ -167,7 +174,7 @@ def _edges(cond: TSNode | None, objects: Collection[str], alone: bool = False) -
             groups = [c for c in named_children(node) if c.type == "parenthesis_group"]
             args = [n for c in groups for n in _names(c, objects)]
             if edge is not None and args:
-                found.append(_Edge(_root(args[0]), edge, [args[0]], [node]))
+                found.append(_Edge(net_root(args[0]), edge, [args[0]], [node]))
         elif node.type == "relational_expression":
             sides = [bare(c) for c in named_children(node) if c.type != "relational_operator"]
             equal = any(node_text(c).strip() == "=" for c in named_children(node))
@@ -194,7 +201,7 @@ def _edges(cond: TSNode | None, objects: Collection[str], alone: bool = False) -
         if level is not None or alone:
             sites = [n for n in names if net_text(n) == net_text(name)]
             operands = [event] if level is None else [event, level[2]]
-            found.append(_Edge(_root(name), level[1] if level else None, sites, operands))
+            found.append(_Edge(net_root(name), level[1] if level else None, sites, operands))
     return found
 
 
@@ -250,7 +257,7 @@ def process_clocks(
         return [(e.clock, e.edge, e.sites[0]) for e in tested], set()
     if not targets:
         return [], set()  # a check, no register
-    events = {_root(n) for n in _names(body, objects) if _attribute(n) in ("event", "stable")}
+    events = {net_root(n) for n in _names(body, objects) if _attribute(n) in ("event", "stable")}
     if len(waits) == len(until) == 1 and len(named_children(waits[0])) == 1:
         return _awaited(until[0], objects)
     single = [(n, cond, e) for n, cond in ifs for e in _edges(cond, objects, alone=True)]
@@ -265,7 +272,7 @@ def _awaited(cond: TSNode, objects: Collection[str]) -> tuple[list[_Clock], set[
     """:func:`process_clocks` for ``wait until`` *cond*, the only wait: the one
     net *cond* reads, if it waits for its event or level, or of several the one
     with the name of a clock."""
-    names = {_root(name): name for name in _names(cond, objects)}
+    names = {net_root(name): name for name in _names(cond, objects)}
     found: dict[str, str | None] = {
         e.clock: None for e in _edges(cond, objects, alone=True) if e.clock in names
     }
@@ -326,7 +333,7 @@ def _copied(value: TSNode, objects: Collection[str], inverted: bool = False) -> 
     if value.type == "name":
         selects = named_children(value)[1:]
         plain = all(s.type == "parenthesis_group" and not list(_names(s, objects)) for s in selects)
-        return [_root(value)] if plain else None
+        return [net_root(value)] if plain else None
     parts = named_children(value)
     if value.type == "simple_expression" and len(parts) == 3 and node_text(parts[1]) == "&":
         left, right = (_copied(part, objects, inverted) for part in (parts[0], parts[2]))
@@ -375,7 +382,7 @@ def read_register(
     tested: set[str] = set()
     shifts = loaded = False
     for i, ((value, cond), edges) in enumerate(zip(branches, tests, strict=True)):
-        reads = {_root(n) for n in _names(cond, objects) if n.id not in out.clock_sites}
+        reads = {net_root(n) for n in _names(cond, objects) if n.id not in out.clock_sites}
         copied = _copied(value, objects)
         if i >= first or cond is None:
             tested |= reads
@@ -395,7 +402,7 @@ def read_register(
         if i < first and copied != []:
             loaded = True
         shifts = shifts or (copied is not None and target in copied)
-        names = {_root(n) for n in _names(value, objects)}
+        names = {net_root(n) for n in _names(value, objects)}
         sources |= names
         op = "logic"
         if i >= first or not names:
@@ -405,7 +412,7 @@ def read_register(
                 op = "invert"
         assigns.append([target, op, sorted(names), []])
     if gate:
-        tested |= {_root(n) for n in _names(guard, objects) if n.id not in out.clock_sites}
+        tested |= {net_root(n) for n in _names(guard, objects) if n.id not in out.clock_sites}
     out.resets = sorted(set(out.resets) - out.clocks.keys())
     if not template:
         assigns = [[target, "logic", sorted(sources), []]]
