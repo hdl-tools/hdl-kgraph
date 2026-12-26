@@ -107,7 +107,7 @@ def test_the_reset_on_the_capturing_clock(tmp_path: Path, fixtures_dir: Path) ->
 def test_in_vhdl(tmp_path: Path, fixtures_dir: Path) -> None:
     text = (fixtures_dir / "cdc_reset_data" / "top.vhd").read_text()
     rows, _payload = _build(tmp_path, text, name="top.vhd")
-    assert rows == [("c", "ca", "cb", "unknown")]
+    assert rows == [("c", "ca", "cb", "logic_before_sync")]
 
 
 _FLOP2 = " always_ff @(posedge cb or negedge r2) if (!r2) y <= 0; else y <= e;"

@@ -537,7 +537,8 @@ def create_server(db_path: Path, *, token: str | None = None) -> FastMCP:
         process, e.g. `timer.assign@230`), `logic_in_chain` (the reader uses
         the net in logic, or a first-stage flop feeds logic or fans out),
         `no_synchronizer` (a single flop, no second stage) or `unknown` (no
-        register-transfer facts: an older IR, or VHDL). These are findings
+        register-transfer facts: an older IR, or a VHDL process that is
+        not understood). These are findings
         about the RTL, not tool gaps. Evidence `attribute`/`name`
         (ASYNC_REG, `*_sync`/`*_meta`) is capped at 0.6. `conditional` is
         `null`, or `{alternative}` for a crossing that exists only in an

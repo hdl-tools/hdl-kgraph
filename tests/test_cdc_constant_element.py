@@ -150,10 +150,10 @@ def test_a_vhdl_register_read_in_systemverilog(tmp_path: Path, fixtures_dir: Pat
     assert _ONE not in kinds
 
 
-def test_a_vhdl_process_reads_as_before(tmp_path: Path, fixtures_dir: Path) -> None:
+def test_a_vhdl_process_reads_the_element(tmp_path: Path, fixtures_dir: Path) -> None:
     _copy(fixtures_dir, "vhdl.vhd", tmp_path)
     run_build(tmp_path)
-    assert set.union(*_kinds(tmp_path).values()) == {"unknown"}
+    assert set.union(*_kinds(tmp_path).values()) == {"n_flop"}  # it has facts, too (#796)
 
 
 # -- what else reads the register -------------------------------------------------------

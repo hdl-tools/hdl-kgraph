@@ -303,6 +303,10 @@ def unaliased_facts(
         out["cond_reads"] = [net(name) for name in out.get("cond_reads") or ()]
     if "part_copies" in out:
         out["part_copies"] = [[copied(text) for text in pair] for pair in out["part_copies"]]
+    if "copies" in out:
+        out["copies"] = [[copied(text) for text in pair] for pair in out["copies"]]
+    if entries := (out.get("parts") or {}).get("a"):
+        out["parts"] = {**out["parts"], "a": [_of_net(entry, net) for entry in entries]}
     clocks: dict[str, set[str]] = {}
     for name, selects in ((out.get("parts") or {}).get("c") or {}).items():
         for select in selects:
@@ -312,6 +316,19 @@ def unaliased_facts(
         found = {name: sorted(held) for name, held in sorted(clocks.items())}
         out["parts"] = {**out["parts"], "c": found}
     return out
+
+
+def _of_net(entry: list[Any], net: Callable[[str], str]) -> list[Any]:
+    """An entry of ``parts["a"]`` with all of the net in the place of an alias."""
+    target, texts, sources = entry
+    reads: dict[str, set[str]] = {}
+    for name, held in sources.items():
+        reads.setdefault(net(name), set()).update(held if net(name) == name else [""])
+    return [
+        net(target),
+        texts if net(target) == target else [""],
+        {name: sorted(held) for name, held in sorted(reads.items())},
+    ]
 
 
 def index_range(type_text: str) -> str | None:

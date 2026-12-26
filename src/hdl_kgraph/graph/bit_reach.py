@@ -800,7 +800,9 @@ class BitReach(Shapes):
             made: dict[str, set[str]] = defaultdict(set)
             other: set[str] = set()
             if facts is not None:
-                for lhs, op, data, _index in facts.assigns or ():
+                # The copies of a VHDL process are all that it does (#796).
+                whole = facts.language == Language.VHDL.value
+                for lhs, op, data, _index in () if whole else facts.assigns or ():
                     made[lhs].update(data)
                     if op not in ("copy", "invert"):
                         other.add(lhs)

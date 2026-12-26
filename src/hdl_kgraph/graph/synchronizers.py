@@ -69,7 +69,7 @@ Hints (evidence ``attribute`` / ``name``, confidence capped at
 :data:`SYNC_HINT_CAP`, ``stages`` ``None``): only when the structure is
 *inconclusive*, not when it disqualifies — a first-stage register that fans out
 to several flops, none of which uses it in logic (#685), or a process with no
-register-transfer facts (VHDL, but for #519; the
+register-transfer facts (a VHDL process that is not understood, #796; the
 SystemVerilog facts are always recorded, so an SV process without them is a
 stale pre-#190 IR and gets no hint, which keeps a stale summary conservative).
 An ``ASYNC_REG``-style attribute (``(* ASYNC_REG = "TRUE" *)``, any
@@ -237,8 +237,8 @@ class Unsynchronized:
       from the classifier, its qualified name (``timer.assign@230``) once
       :meth:`labelled` for the payload.
     * ``unknown`` — the walk reached a process without register-transfer
-      facts (an IR built before #190, or a VHDL process, which has none), so no
-      verdict can be given.
+      facts (an IR built before #190, or a VHDL process that is not understood), so
+      no verdict can be given.
     * ``no_synchronizer`` — none of the above: no second register stage
       follows the capture (a single flop, or the net is not registered at all).
 
@@ -647,7 +647,7 @@ class _Classifier:
         self._finals: set[tuple[str, str]] = set()
         #: The walk reached an SV process with no transfer facts (a stale IR).
         self._stale = False
-        #: The walk reached any process without transfer facts (stale or VHDL).
+        #: The walk reached any process without transfer facts (see ``unknown``).
         self._no_facts = False
         #: A register before the second stage fed several processes.
         self._fanout = False
@@ -2016,7 +2016,7 @@ def refine_crossings(
     * none of the launch domain is — dropped: the facts show no path.
 
     A cone that reaches an ambiguous process, a process without transfer facts
-    (VHDL, a stale IR) or one that drives a net it records no assignment onto
+    (VHDL that is not understood, a stale IR) or one that drives a net it records no assignment onto
     proves nothing, and the crossing is kept as the bridge reported it.
 
     *bits* does the same for the bits of the net that the reader names (#632),
