@@ -1547,7 +1547,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   register and the crossing (it can glitch). **Confidence:** structural
   evidence is the minimum of the CLOCKED_BY/READS/DRIVES edges it rests on
   (a `` `ifdef `` both-branches read is 0.6). **Hints** — an `ASYNC_REG`-style
-  attribute (`(* ASYNC_REG = "TRUE" *)`, any `*sync*`/`*cdc*` attribute) on
+  attribute (`(* ASYNC_REG = "TRUE" *)`, `attribute ASYNC_REG of s1 : signal is "TRUE";`, any `*sync*`/`*cdc*` attribute) on
   a first-stage register, else a `*sync*` / `*meta*` / `*_ffN` name — are
   used only when the structure is *inconclusive* (a first stage fanning out
   to several flops, none of which uses it in logic (#685); a [VHDL process that is not

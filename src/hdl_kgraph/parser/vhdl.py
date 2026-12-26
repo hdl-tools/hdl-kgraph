@@ -121,6 +121,7 @@ from hdl_kgraph.parser.vhdl_register import (
     ClockedAssignment,
     edge_function,
     is_library_name,
+    named_children,
     net_text,
     process_clocks,
     read_register,
@@ -158,6 +159,13 @@ _SCOPE_STATEMENTS = frozenset(
 )
 #: What holds the declarations and statements of one arm of a generate.
 _GENERATE_BODIES = frozenset({"generate_body", "case_generate_body"})
+#: What a specification in it speaks of the declarations of.
+_DECLARATIVE_REGIONS = _GENERATE_BODIES | {
+    "architecture_definition",
+    "block_statement",
+    "entity_declaration",
+    "package_declaration",
+}
 #: Where the upward climb for those statements stops.
 _SCOPE_STOP = frozenset({"architecture_definition", "design_unit"})
 #: The arms of a conditional generate, each with its own alternative label.
@@ -609,6 +617,43 @@ class _Walker(_WalkerBase[_Scope]):
         type_text = self._text(subtype) if subtype is not None else None
         for name in self._named_texts(names):
             self._new_node(NodeKind.SIGNAL, name, node, type_text=type_text)
+
+    def _on_attribute_specification(self, node: TSNode) -> None:
+        """``attribute ASYNC_REG of s1, s2 : signal is "TRUE";`` is a hint on these signals and
+        ports of the same declarative part, as ``(* ASYNC_REG = "TRUE" *)`` is (#802)."""
+        what = self._child(node, "entity_specification")
+        key = self._child(node, "attribute_identifier")
+        names = self._child(what, "entity_name_list") if what is not None else None
+        if what is None or key is None or names is None:
+            return
+        if self._text(what)[len(self._text(names)) :].strip(" \t\r\n:").lower() != "signal":
+            return
+        value = named_children(node)[-1]
+        around = node.parent
+        while around is not None and around.type not in _DECLARATIVE_REGIONS:
+            around = around.parent
+        first = around.start_point[0] + 1 if around is not None else 1
+        prefix = self.scope.child_path("")
+        attribute = vhdl_name(self._text(key))
+        declared = {
+            found.name: found  # the last one: an inner region hides the names around it
+            for found in self.ir.nodes
+            if found.kind in (NodeKind.SIGNAL, NodeKind.PORT)
+            and found.qualified_name == prefix + found.name
+            and found.line_span[0] >= first
+        }
+        word = self._text(names).strip().lower()
+        for name, found in declared.items():
+            held = found.attrs.get("attributes") or {}
+            if word == "others":
+                named = attribute not in held
+            else:
+                named = word == "all" or name in {
+                    vhdl_name(self._text(n)) for n in named_children(names)
+                }
+            if named:
+                text = self._text(value).strip().strip('"')
+                found.attrs["attributes"] = dict(sorted({**held, attribute: text}.items()))
 
     def _on_component_declaration(self, node: TSNode) -> None:
         # Deliberately not a graph node, and not descended into: a component's
@@ -1917,6 +1962,7 @@ class _Walker(_WalkerBase[_Scope]):
         "generic_clause": _on_generic_clause,
         "port_clause": _on_port_clause,
         "signal_declaration": _on_signal,
+        "attribute_specification": _on_attribute_specification,
         "component_declaration": _on_component_declaration,
         "process_statement": _on_process,
         "subprogram_declaration": _on_subprogram,
