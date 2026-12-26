@@ -151,7 +151,7 @@ from tree_sitter import Parser as TSParser
 from tree_sitter import Tree as TSTree
 
 from hdl_kgraph.graph import protocols
-from hdl_kgraph.graph.selects import SOME_BIT, is_part_copy, without_comments
+from hdl_kgraph.graph.selects import SOME_BIT, is_part_copy, range_bounds, without_comments
 from hdl_kgraph.ids import decl_node_id, file_node_id, unique_node_id
 from hdl_kgraph.names import HierStep, any_element, hier_name, hier_steps, is_hier_name
 from hdl_kgraph.parser import clock_macros, cut_statements, dropped_statements, member_lists
@@ -576,6 +576,8 @@ _COPY_RHS_TYPES = frozenset(
 
 #: One name and a constant or run-time select of it, without blanks.
 _PART_RE = re.compile(r"([A-Za-z_][\w$]*)((?:\[[^\[\]]+\])+)")
+#: ``1'b0``, one bit.
+_ZERO_BIT_RE = re.compile(r"1'[bBdDhHoO]0")
 
 #: A select that names another part for each value of a genvar in it (#749):
 #: ``[g]``, ``[g][0].a``; not ``[g/2]``, and no range, which may overlap.
@@ -6341,8 +6343,11 @@ class _Walker(_WalkerBase[_Scope]):
         return worst
 
     def _gray_source(self, expr: TSNode) -> str | None:
-        """``b`` when *expr* is ``b ^ (b >> 1)`` (either operand order), else None."""
+        """``b`` when *expr* is ``b ^ (b >> 1)``, ``b ^ {1'b0, b[7:1]}`` (either operand
+        order) or ``{b[7], b[7:1] ^ b[6:0]}`` (#800), else None."""
         expr = self._strip_parens(expr)
+        if (pieces := self._two_pieces(expr)) is not None:
+            return self._gray_pieces(*pieces)
         kids = expr.children
         if len(kids) != 3 or kids[1].type != "^":
             return None
@@ -6358,7 +6363,57 @@ class _Walker(_WalkerBase[_Scope]):
                 and self._text(parts[2]).strip() in ("1", "1'b1", "1'd1")
             ):
                 return name
+            if name and (pieces := self._two_pieces(inner)) is not None:
+                zero, rest = ("".join(self._text(piece).split()) for piece in pieces)
+                found = _PART_RE.fullmatch(rest) if _ZERO_BIT_RE.fullmatch(zero) else None
+                if found is not None and found[1] == name:
+                    left, op, right = range_bounds(found[2])
+                    if (op, right) == (":", "1") and self._is_top_bit(name, left):
+                        return name
         return None
+
+    def _two_pieces(self, node: TSNode) -> list[TSNode] | None:
+        """The two parts of the concatenation *node*."""
+        while node.type == "primary" and node.child_count == 1:
+            node = node.children[0]
+        pieces = self._children(node, "expression") if node.type == "concatenation" else []
+        return [self._strip_parens(p) for p in pieces] if len(pieces) == 2 else None
+
+    def _gray_pieces(self, top: TSNode, rest: TSNode) -> str | None:
+        """``b`` of ``{b[7], b[7:1] ^ b[6:0]}``: the gray code of these bits of it."""
+        kids = rest.children
+        if len(kids) != 3 or kids[1].type != "^":
+            return None
+        texts = ("".join(self._text(node).split()) for node in (top, kids[0], kids[2]))
+        found = [_PART_RE.fullmatch(text) for text in texts]
+        if any(part is None for part in found):
+            return None
+        (name, high), one, other = ((part[1], range_bounds(part[2])) for part in found if part)
+        ranges = {one[1][2]: one[1], other[1][2]: other[1]}
+        if one[0] != name or other[0] != name or high[1] or ranges.keys() != {"0", "1"}:
+            return None
+        below = (high[0], ":", "1"), (_one_less(high[0]), ":", "0")
+        return name if (ranges["1"], ranges["0"]) == below else None
+
+    def _is_top_bit(self, name: str, index: str) -> bool:
+        """Whether *index* is the leftmost bit of the vector *name* of this unit, which ends
+        at bit 0."""
+        prefix = f"{self._unit_name}."
+        types = {
+            "".join(f"{node.attrs.get(key) or ''}" for key in ("type_text", "unpacked_dims"))
+            for node in self.ir.nodes
+            if node.name == name
+            and node.kind in (NodeKind.PORT, NodeKind.SIGNAL)
+            and f"{node.qualified_name}.".startswith(prefix)
+        }
+        return (
+            len(types) == 1
+            and re.fullmatch(
+                rf"(?:reg|logic|wire|bit|var|unsigned|signed)*\[{re.escape(index)}:0\]",
+                "".join(types.pop().split()),
+            )
+            is not None
+        )
 
     def _strip_parens(self, node: TSNode) -> TSNode:
         while True:
@@ -8338,6 +8393,14 @@ def _either(one: _Source, other: _Source) -> _Source:
         if rest[0] == "copy" and not rest[1]:  # constants
             return each[0], parts, index
     return "logic", parts, index
+
+
+def _one_less(index: str) -> str:
+    """The index below *index*: ``6`` for ``7``, ``W-2`` for ``W-1``."""
+    if index.isdecimal():
+        return str(int(index) - 1)
+    found = re.fullmatch(r"(\w+)(?:-(\d+))?", index)
+    return f"{found[1]}-{int(found[2] or 0) + 1}" if found else ""
 
 
 def _chained(op: str, by: Iterable[str]) -> str:
