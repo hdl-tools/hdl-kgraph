@@ -2204,3 +2204,15 @@ event of a process, the net that an assignment drives, or `[port name, position]
 `query` keeps those that lead to a clock pin. No table, column, metadata key or IR encoding changes,
 and no summary: `clock_domains` adds the keys `macro_clocks` and `macro_clock_count` when it is read.
 `update` rebuilds a database another version of the tool wrote (#526).
+
+### Loops in a process need no bump (#797)
+
+A SystemVerilog PROCESS has the attr `inner_loops`: for each variable of a `for` or `foreach` loop
+in it that its `parts` name, `[first, op, last, direction, step]`, all texts, or `["in", net,
+dimension]`. The variable has a name of its own there and in `parts` (`i__for0`), as two loops may
+use one name. `parts.a` is also there for a process that names all of a net and a part of it. The
+`loops` of a PROCESS have `strides`, and an INSTANCE has `loop_strides`, in the same form, for a
+generate loop with a step other than 1; its entry in `ranges` and `exprs` is `null`, as before. The
+variable of a `foreach` has no READS edge. No table, column, metadata key or IR encoding changes.
+`update` rebuilds a database another version of the tool wrote (#526); until then the false rows
+stay.

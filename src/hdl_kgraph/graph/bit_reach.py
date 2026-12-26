@@ -18,8 +18,9 @@ same, known width and it only puts parts side by side; with any other assignment
 of the target takes all of the source.
 
 Nothing is decided, and the row stays, unless every path ends at a register or at an
-input of a top module. A bit without a writer may have one that the graph does not
-record (a hierarchical name, a task of another file), and a constant looks the same.
+input of a top module, or at a constant in a copy (#798). A bit without a writer may have
+one that the graph does not record (a hierarchical name, a task of another file), and any
+other constant looks the same.
 
 This is the opposite of the rule for clocks (:mod:`~hdl_kgraph.graph.bits`): there a
 bit that is not understood may be a clock of its own.
@@ -32,6 +33,7 @@ import re
 from collections import defaultdict
 from collections.abc import Callable, Container, Iterable, Mapping, Sequence
 from itertools import product, takewhile
+from math import prod
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from hdl_kgraph.graph import clocks
@@ -47,7 +49,7 @@ from hdl_kgraph.graph.selects import (
     read_net_expr,
     split_select,
 )
-from hdl_kgraph.graph.shapes import MAX_ITERATIONS, WORD_RE, Env, Shapes
+from hdl_kgraph.graph.shapes import MAX_ITERATIONS, MAX_VALUES, WORD_RE, Env, Shapes
 from hdl_kgraph.graph.synchronizers import Facts
 from hdl_kgraph.schema import Language, NodeKind
 
@@ -137,6 +139,8 @@ class BitReach(Shapes):
         self._by_net: dict[tuple[str, str, bool], list[PortRow]] | None = None
         self._copies: dict[str, frozenset[str]] = {}
         self._insts: dict[str, dict[str, Any]] = {}
+        #: The values of the variables of the loops in a process.
+        self._inner: dict[tuple[str, str], Sequence[int]] = {}
         self._known: dict[tuple[str, str, tuple[tuple[str, int], ...]], Steps] = {}
         self._structs: dict[str, bool] = {}
         self._layouts: dict[str, Layout | None] = {}
@@ -493,6 +497,49 @@ class BitReach(Shapes):
             return held
         return [{**choice, **env} for env in held for choice in chosen]
 
+    def _inside(
+        self,
+        proc: str,
+        sig: str,
+        envs: Sequence[dict[str, int] | None],
+        texts: Iterable[str],
+    ) -> Sequence[dict[str, int] | None]:
+        """The iterations *envs* of the loops around *proc*, each with those of the loops in
+        it whose variables the selects *texts* name (``ProcFacts.inner_loops``, #797). Without
+        those of a loop that are not known: such a select is all of the net."""
+        if proc in self._index.expressions:
+            return envs
+        facts = self._facts.proc(clocks.base_id(proc))
+        if facts is None or not facts.inner_loops:
+            return envs
+        names = sorted({word for text in texts for word in WORD_RE.findall(text)})
+        every = [
+            [(name, value) for value in values]
+            for name in names
+            if name in facts.inner_loops
+            and (values := self._inner_values(proc, sig, name, facts.inner_loops[name]))
+        ]
+        if not every or len(envs) * prod(map(len, every)) > MAX_VALUES:
+            return envs
+        return [{**(env or {}), **dict(at)} for env in envs for at in product(*every)]
+
+    def _inner_values(self, proc: str, sig: str, name: str, spec: Sequence[str]) -> Sequence[int]:
+        """The values of the variable *name* of a loop in *proc* with the bounds *spec*."""
+        key = proc, name
+        if key not in self._inner:
+            values: Sequence[int] | None = None
+            if len(spec) == 3:  # ``foreach (net[i])``
+                refs = (*self._index.reads.get(proc, ()), *self._index.drives.get(proc, ()))
+                nets = {net for _root, _conf, net in refs if self._net_name(net) == spec[1]}
+                sizes = self._sizes(min(nets)) if len(nets) == 1 else None
+                if sizes is not None and int(spec[2]) < len(sizes):
+                    ends = sizes[int(spec[2])]
+                    values = range(min(ends), max(ends) + 1)
+            else:
+                values = self.loop_values(clocks.base_id(sig), spec)
+            self._inner[key] = values or ()
+        return self._inner[key]
+
     def _chosen(self, proc: str, sig: str) -> list[dict[str, int]]:
         """The values that the parameters in the selects of *proc* have in the instances
         of its unit (#753): each combination of those with several, else ``[{}]``."""
@@ -615,10 +662,11 @@ class BitReach(Shapes):
             if texts is None:
                 out.add((held, (sig, ())))
                 continue
+            around = self._envs(proc, sig) if envs is None else envs
             for text in (*texts, *parts.get("e", {}).get(name, ())):
                 out.update(
                     (held, (sig, self._steps(sig, text, env)))
-                    for env in (self._envs(proc, sig) if envs is None else envs)
+                    for env in self._inside(proc, sig, around, [text])
                 )
         return out
 
@@ -1054,9 +1102,7 @@ class BitReach(Shapes):
                 if writer in self._index.proc_domain or writer in self._index.ambiguous:
                     return False
                 behind = self._before(writer, net, want)
-                if not behind and (
-                    writer in self._index.links or self._copied(writer, net, want) is None
-                ):
+                if not behind and not self._is_constant(writer, net, want):
                     return False
                 todo += sorted(behind - seen)
                 seen |= behind
@@ -1212,12 +1258,26 @@ class BitReach(Shapes):
                     elif more := self._before(proc, root, want):
                         still = wired and proc in self._index.links
                         before |= {(net, part, still) for net, part in more}
-                    else:  # a constant, or a value the graph does not know
-                        return None
+                    elif not self._is_constant(proc, root, want):
+                        return None  # a value the graph does not know
             depth += 1
             frontier = before - seen
             seen |= before
         return found
+
+    def _is_constant(self, proc: str, root: str, want: Part) -> bool:
+        """Whether *proc*, which makes the bits *want* of no net, copies constants to them
+        (#798): ``assign w = {a, 1'b0};`` or ``assign w[0] = 1'b0;`` to ``w[0]``."""
+        if proc in self._index.links:
+            return False
+        if self._copied(proc, root, want) is not None:
+            return True
+        facts = None if proc in self._index.expressions else self._facts.proc(clocks.base_id(proc))
+        if facts is None or facts.assigns is None:
+            return False
+        names = {self._net_name(s) for held, _c, s in self._index.drives[proc] if held == root}
+        ops = {op for net, op, *of in facts.assigns if net in names and not any(of)}
+        return ops == {"copy"}
 
     def _is_input(self, root: str) -> bool:
         """Whether an undriven net is an input of a top: all its names are inputs, one
@@ -1326,12 +1386,12 @@ class BitReach(Shapes):
             texts = written.get(self._net_name(sig))
             if texts is None:
                 return True
+            around = self._envs(proc, sig)
             envs = [
                 env
-                for env in self._envs(proc, sig)
-                if any(
-                    self._overlap(root, want, (sig, self._steps(sig, text, env))) for text in texts
-                )
+                for text in texts
+                for env in self._inside(proc, sig, around, [text])
+                if self._overlap(root, want, (sig, self._steps(sig, text, env)))
             ]
             if envs and (
                 not surely
@@ -1361,7 +1421,9 @@ class BitReach(Shapes):
                     env
                     for env in self._envs(proc, sig)
                     if any(
-                        self._overlap(root, want, (sig, self._steps(sig, t, env))) for t in texts
+                        self._overlap(root, want, (sig, self._steps(sig, t, each)))
+                        for t in texts
+                        for each in self._inside(proc, sig, [env], [t])
                     )
                 ]
         return out or None
@@ -1404,7 +1466,8 @@ class BitReach(Shapes):
         for name, to_texts, sources in entries:
             named.update(sources)
             for sig in onto.get(name, ()):
-                for env in self._envs(proc, sig):
+                every_text = [*to_texts, *(t for texts in sources.values() for t in texts)]
+                for env in self._inside(proc, sig, self._envs(proc, sig), every_text):
                     if not any(
                         self._overlap(root, want, (sig, self._steps(sig, text, env)))
                         for text in to_texts
