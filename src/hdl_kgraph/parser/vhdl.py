@@ -205,6 +205,8 @@ _TYPE_ATTRIBUTES = frozenset(
 )
 #: A label or loop parameter, basic or extended.
 _ID = rf"(?:[A-Za-z]\w*|{EXTENDED_ID})"
+#: A select by constants, one element or field at a time.
+_STEP_SELECT_RE = re.compile(r"(?:\[\w+\]|\.\w+)+")
 #: A ``for ... generate`` header with literal bounds (#349):
 #: ``gen_blk : for i in 0 to 3 generate``.
 _LOOP_RANGE_RE = re.compile(
@@ -1005,6 +1007,7 @@ class _Walker(_WalkerBase[_Scope]):
             for to, op, data, index in facts.assigns
         ]
         proc.attrs["cond_reads"] = plain_names(conds)
+        self._loop_index_facts(proc, site, variables)
         parts = (proc.attrs.get("parts") or {}).get("r") or {}
         if parts:
             parts = {plain_name(name): held for name, held in parts.items()}
@@ -1012,6 +1015,59 @@ class _Walker(_WalkerBase[_Scope]):
         hidden = {*variables, *((proc.attrs.get("loops") or {}).get("vars") or ())}
         if elements := constant_elements(parts, self._nets, hidden):
             proc.attrs["elements"] = elements
+
+    def _loop_index_facts(self, proc: Node, site: TSNode, variables: set[str]) -> None:
+        """The parameters of the generate loops around *site* in the indexes of the
+        ``assigns`` of *proc*. They select one fixed part per iteration if each net that is
+        taken is another part, or another net, in each: then they are left out (#749). Else
+        ``attrs["loop_parts"]`` has what tells pass 2 whether they do, as the SystemVerilog
+        parser records it (#773, #813)."""
+        assigns: list[list[Any]] = proc.attrs["assigns"]
+        names, _conds = self._loop_conds(site)
+        genvars = set(names or ()) - variables - {""}
+        if not names or len(genvars) < len(names) or self._hides(site, genvars):
+            return
+        if genvars.isdisjoint(name for fact in assigns for name in fact[3]):
+            return
+        parts = proc.attrs.get("parts") or {}
+        data = {str(name): parts.get("r", {}).get(name, [""]) for f in assigns for name in f[2]}
+        made = {str(fact[0]): parts.get("w", {}).get(fact[0], [""]) for fact in assigns}
+        held = {name: sorted({*data.get(name, ()), *made.get(name, ())}) for name in data | made}
+        loops = self._loop_facts(site, held)
+        if loops is None:
+            return
+        own = loops.get("nets") or {}
+
+        def is_fixed(fact: list[Any]) -> bool:
+            return all(
+                own.get(name) == len(names)
+                or all(
+                    genvars.issubset(vhdl_identifiers(text))
+                    and (text in made[fact[0]] or _STEP_SELECT_RE.fullmatch(text))
+                    for text in data[name]
+                )
+                for name in fact[2]
+            )
+
+        for fact in filter(is_fixed, assigns):
+            fact[3] = [name for name in fact[3] if name not in genvars]
+        if genvars.isdisjoint(name for fact in assigns for name in fact[3]):
+            return
+        bounds = {
+            w
+            for spec in loops["exprs"] or ()
+            for text in spec or ()
+            for w in vhdl_identifiers(text)
+        }
+        if bounds.isdisjoint(self._block_constants(site)):
+            proc.attrs["loop_parts"] = {"nets": dict(sorted(held.items())), "loops": loops}
+
+    def _hides(self, site: TSNode, names: Collection[str]) -> bool:
+        """Whether a loop in the statements *site* has a parameter with one of *names*."""
+        if site.type == "parameter_specification":
+            name = self._child(site, "identifier")
+            return name is not None and self._norm(name).strip() in names
+        return any(self._hides(child, names) for child in site.children)
 
     def _reader(self, clock: str = "", variables: Collection[str] = ()) -> Reader:
         def names(node: TSNode) -> list[tuple[str, TSNode]]:

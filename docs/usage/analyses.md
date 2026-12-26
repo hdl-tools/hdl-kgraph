@@ -1632,6 +1632,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   one, stays `logic_in_chain`. The same goes for an index with a function, a parameter of the
   module that differs between its instances, or a parameter that the loop or the process
   declares, and for a loop with more than 64 iterations.
+  All of this holds for `for i in 0 to 3 generate` in VHDL, too (#813).
 
   <a id="cdc-bit-synchronizers"></a>**A bus through one synchronizer per bit (#570).** In
   `for (genvar g = 0; g < 4; g++) sync1 u(.clk(cb), .d(q[g]), .q(r[g]));` the port of `sync1`
