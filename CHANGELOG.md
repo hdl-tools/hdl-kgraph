@@ -25,8 +25,8 @@ the major version, and schema changes ship with a migration.
   time of a build went to asking the same graph the same questions again: every edge of some kinds,
   the ports of a module, the copies of a net that an SDC path names, what a bit is made of. Each is
   now answered once while the analyses run. On a design of 18,000 nodes the analyses take about half
-  the time (42.6 s before, 21.7 s now), and those of an `update` about a quarter less (35.2 s before, 26.0 s now). The results are the same
-  to the byte. No schema or IR version change.
+  the time in a build (42.6 s before, 21.7 s now) and about a quarter less in an `update` (35.2 s
+  before, 26.0 s now). The results are the same to the byte. No schema or IR version change.
 - **VHDL bits are told apart behind a constant, a variable or a loop parameter, and records and
   aggregates are copied part by part (#664). False crossings go.** A flop that read `v(K)` with a
   `constant K`, `v(16#1#)`, `v(v'high)`, `v(n)` with a variable that is set to a constant, or `v(k)`
