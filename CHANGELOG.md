@@ -33,6 +33,11 @@ the major version, and schema changes ship with a migration.
   The records cost more tokens than reading the module's file (`bench context`: 33.7% more for
   `apb4_register_bank`); the lines cost 83.4% less than that. `--verbose` prints what was printed
   before, unchanged. No schema or IR version change, and no rebuild.
+- **`attribute ASYNC_REG of s1 : signal is "TRUE";` in VHDL is a hint for a synchronizer, as the
+  attribute in SystemVerilog is (#802).** So is every other attribute with `sync` or `cdc` in its
+  name. A first stage that feeds several flops reads `n_flop` with it, not `logic_in_chain`. The
+  attributes are in the node of the signal, as for SystemVerilog. No schema or IR version change;
+  needs a rebuild, which `update` does.
 - **A value that goes through a variable of a clocked SystemVerilog process is no logic (#801).**
   `automatic logic v; v = a_q; s1 <= v; s2 <= s1;` read `logic_in_chain`; it is an `n_flop`, as with a
   `v` of the module. A variable that is also used in a condition, an index, a loop or a call, or that
