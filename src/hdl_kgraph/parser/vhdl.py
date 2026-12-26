@@ -126,10 +126,12 @@ from hdl_kgraph.parser.vhdl_register import (
     edge_function,
     is_library_name,
     named_children,
+    net_root,
     net_text,
     process_clocks,
     read_register,
 )
+from hdl_kgraph.parser.vhdl_selected import with_library
 from hdl_kgraph.parser.vhdl_values import ProcessValues, constants_of
 from hdl_kgraph.schema import (
     CONFIDENCE_HEURISTIC,
@@ -783,7 +785,7 @@ class _Walker(_WalkerBase[_Scope]):
                 and edge_function(node) is None
                 and not self._is_of_type(node)
             ):
-                out.append((self._net_name(node, first), node))
+                out.append((net_root(node), node))
             for child in node.children:
                 if child.is_named and child is not first:
                     self._collect_names(child, out)
@@ -858,16 +860,7 @@ class _Walker(_WalkerBase[_Scope]):
         root = next((c for c in target.children if c.is_named), None)
         if root is None or not (root.type == "identifier" or is_library_name(root)):
             return ""
-        return self._net_name(target, root)
-
-    def _net_name(self, name: TSNode, first: TSNode) -> str:
-        """The net that the ``name`` node *name* is of, by its *first* identifier:
-        ``work.pk.v`` for a signal of a package (#573)."""
-        root = vhdl_name(self._text(first))
-        steps = [first, *self._children(name, "selection")]
-        if root != "work" or len(steps) < 3:
-            return root
-        return ".".join(vhdl_name(self._text(step).lstrip(". ")) for step in steps[:3])
+        return net_root(target)
 
     def _aggregate_targets(self, aggregate: TSNode) -> list[TSNode]:
         out: list[TSNode] = []
@@ -1013,6 +1006,9 @@ class _Walker(_WalkerBase[_Scope]):
         ]
         proc.attrs["cond_reads"] = plain_names(conds)
         parts = (proc.attrs.get("parts") or {}).get("r") or {}
+        if parts:
+            parts = {plain_name(name): held for name, held in parts.items()}
+            proc.attrs["parts"] = {**proc.attrs["parts"], "r": parts}
         hidden = {*variables, *((proc.attrs.get("loops") or {}).get("vars") or ())}
         if elements := constant_elements(parts, self._nets, hidden):
             proc.attrs["elements"] = elements
@@ -2069,6 +2065,8 @@ class VhdlParser:
         source = read_new_words(read_external_names(without_comments(text))).encode()
         try:
             tree = self._parser.parse(source)
+            if (named := with_library(tree.root_node, source)) != source:
+                source, tree = named, self._parser.parse(named)
             source, aliases = without_aliases(tree.root_node, source)
             if aliases is not None and aliases.edits:  # read ``x`` as ``v(1)`` (#691)
                 tree = self._parser.parse(source)

@@ -1779,8 +1779,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   in a process with a variable of that name. The library's own objects (`severity error`,
   `write(l, s)`) are no nets. An edge function may stand with its library
   (`ieee.std_logic_1164.rising_edge(clk)`). `with sel select m <= a when '1', b when others;` drives
-  `m` from `sel`, the values and the choices, and `(a, b) <= ...` drives both. Such assignments
-  record no facts, so a crossing through them is `unknown`, as through a process.
+  `m` from `sel`, the values and the choices, and `(a, b) <= ...` drives both. They are
+  judged like [a process](#vhdl-processes).
 - <a id="vhdl-component-bindings"></a>**VHDL component bindings (#418, #686).** An instance of a
   component is one of the entity that binds it, in this order:
   1. a component configuration in a configuration declaration, in the block configuration of
@@ -2484,7 +2484,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   listed whether the units say `pk::v`, `v` after an `import` (`pk::*` or `pk::v`, in
   the unit, its header or the file), `v` or `$unit::v`, and as an operand, a target, a
   clock, a reset or the actual of a port. So is one through a signal of a VHDL package
-  (`use work.pk.all;`, or `work.pk.v`). A unit's own `v` hides the others, an import of
+  (`use work.pk.all;`, `work.pk.v`, or `pk.v` behind `use work.pk;` in the same file, #804). A unit's own `v` hides the others, an import of
   the name comes before one of the whole package, and a package hands on what it
   imports only with an `export`. Two packages that a unit imports whole and that both have a
   `v` are both meant, at 0.6. Parameters, `const`s, enum members and functions of a

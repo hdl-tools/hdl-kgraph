@@ -771,6 +771,11 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A VHDL signal named with its package counts as that signal (#804).** Behind `use work.pk;`,
+  `pk.s` was read as a field of a net `pk` that nothing declares: a crossing from `s`, or into a
+  process clocked by `pk.ck`, was missing without a warning. So was one into a process clocked by
+  `work.pk.ck`. `use work.pk;` has to be in the same file. No schema or IR version change; needs a
+  rebuild, which `update` does.
 - **A build no longer reads design files from its own `.hdl-kgraph/` directory (#758).** Nor from
   `.git/`, `.hg/` and `.svn/`. A module in an HDL file there became part of the design, with no
   warning, and `status` listed hook scripts. A filelist or a `sources` glob that names such a
