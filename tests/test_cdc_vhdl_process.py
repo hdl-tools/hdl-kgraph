@@ -321,6 +321,31 @@ def test_an_alias_of_another_file(tmp_path: Path) -> None:
     assert [row["driver_domain"] for row in _rows(tmp_path)] == ["ca"]
 
 
+@pytest.mark.parametrize(
+    ("use", "index", "verdict"),
+    [
+        ("work.p.all", "K", "n_flop 2"),
+        ("work.p.k", "K + 1", "n_flop 2"),
+        ("work.p", "p.K", "n_flop 2"),
+        ("work.p.all", "to_integer(n)", "logic_in_chain"),
+        ("work.p.all", "L", "logic_in_chain"),  # nothing declares it
+    ],
+)
+def test_a_constant_of_a_package_is_no_multiplexer(
+    tmp_path: Path, use: str, index: str, verdict: str
+) -> None:
+    (tmp_path / "a.vhd").write_text(
+        f"{_CONTEXT}package p is constant K : integer := 1;\n"
+        + ("signal n : unsigned(1 downto 0);\n" if use != "work.p" else "")
+        + "end package;\n"
+    )
+    text = _TOP.replace("entity top is", f"use {use};\nentity top is")
+    body = _clocked(f"s1 <= aw({index}); s2 <= s1;") + "z <= s2;"
+    (tmp_path / "top.vhd").write_text(text.replace("@@", body))
+    run_build(tmp_path)
+    assert [_verdict(row) for row in _rows(tmp_path)] == [verdict]
+
+
 def test_through_entities(tmp_path: Path) -> None:
     cell = (
         f"{_CONTEXT}entity sync is port (ck, d : in std_logic; q : out std_logic); end entity;\n"

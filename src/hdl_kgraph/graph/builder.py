@@ -2030,9 +2030,26 @@ class _Linker:
     def _is_shared_constant(self, unit_id: str, name: str) -> bool:
         """Whether *name*, which the SV unit *unit_id* does not declare, is a parameter
         or an enum member of a package it imports or of ``$unit`` (#587). Not when two
-        packages have the name, or when one that may have it is not in the build."""
+        packages have the name, or when one that may have it is not in the build.
+
+        In a VHDL unit, a constant with a value of a package it uses, or such a package
+        itself (``pk.K``) if it declares no signal (#796)."""
         if self.node_obj[unit_id].language is Language.VHDL:
-            return False
+            packages = self._packages_with(unit_id, name)
+            if any((self.node_obj[p].attrs.get("constants") or {}).get(name) for p in packages):
+                return True
+            itself = {
+                found
+                for used in self._vhdl_scopes(unit_id)
+                for package, library, _symbol in self._used_packages.get(used, ())
+                if package == name
+                for found in self._filter_library(
+                    list(self.definitions.get((NodeKind.VHDL_PACKAGE, package), ())), library, used
+                )
+            }
+            return bool(itself) and not any(
+                child.kind is NodeKind.SIGNAL for p in itself for child in self.children.get(p, [])
+            )
         file_scope = file_node_id(self.node_file.get(unit_id, ""))
         for scope in self._import_scopes(unit_id):
             if scope == file_scope and name in self._unit_constants.get(
