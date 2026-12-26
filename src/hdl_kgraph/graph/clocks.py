@@ -14798,7 +14798,9 @@ class GraphDesign:
                 name = str(self._g.nodes[net]["name"])
                 rest = (attrs.get("expr_text"), attrs.get("select"), held.get("array"))
                 for formal in _formal_ports(self._g, inst, str(attrs.get("via_port", ""))):
-                    yield port_read_from(inst, formal, net, name, *rest, held.get("cut"))
+                    yield port_read_from(
+                        inst, formal, net, name, *rest, held.get("cut"), held.get("loop_vars")
+                    )
 
     def odd_connections(self) -> Iterator[tuple[str, str]]:
         for inst, port, d in _edges(self._g, EdgeKind.CONNECTS):

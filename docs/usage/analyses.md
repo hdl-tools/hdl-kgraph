@@ -1645,6 +1645,9 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   whose bounds have no value, count as a bus; one bit whose index has no value (`q[K]`) is one bit.
   With an instance per bit in front of the bus (`rg u1 (.c(ca), .d(d), .q(w[1]));`) all bits of
   `w` count in the same way: `w[1]` alone is an `n_flop`, `w[0]` and `w[1]` are a bus (#811).
+  Registers that share a name are told apart, too (#812): the outputs of several instances of a
+  module (`.q(x0)`, `.q(x1)`, then `assign w[0] = x0; assign w[1] = x1;`, or `q => w(0)`,
+  `q => w(1)` in VHDL) and a net that a generate loop declares (`logic p; ... assign w[i] = p;`).
 
   **A register that bundles unrelated bits** (two status bits, or the input pins that a test
   harness shifts through one register) reads as a bus, too: nothing in the design says that no one

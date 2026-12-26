@@ -24,15 +24,13 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from typing import Any
 
+from hdl_kgraph.graph.elements import EXPR_SEP
 from hdl_kgraph.graph.synchronizers import ProcFacts, proc_facts_from
 from hdl_kgraph.names import is_extended, vhdl_name
 
 #: A name behind a dot: a member (``rec.valid``), whatever net has that name.
 _MEMBER_RE = re.compile(r"\.\s*[A-Za-z]\w*")
 _NAME_RE = re.compile(r"[A-Za-z_]\w*")
-
-#: Separates the parts of a connection's process id; the first is the instance.
-EXPR_SEP = "\x1c"
 
 #: One derived READS / DRIVES edge of an expression, per port it may be of:
 #: ``(instance, port id, port name, net id, net name, confidence, outward,

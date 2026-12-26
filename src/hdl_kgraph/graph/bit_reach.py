@@ -31,7 +31,7 @@ from __future__ import annotations
 import copy
 import re
 from collections import defaultdict
-from collections.abc import Callable, Container, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Container, Iterable, Mapping, Sequence
 from itertools import product, takewhile
 from math import prod
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -1141,6 +1141,25 @@ class BitReach(Shapes):
                         for net, part in self._before(writer, root, want):
                             behind[net].add(part)
         return out
+
+    def in_turns(self, proc: str, sources: Collection[str]) -> bool:
+        """Whether the generate loops around *proc* have or may have several iterations,
+        each with a net of its own for one of *sources* (#812): ``logic p; ... assign
+        w[i] = p;``."""
+        if proc in self._index.expressions:
+            return False
+        facts = self._facts.proc(clocks.base_id(proc))
+        depths = facts.loops.get("nets") if facts is not None else None
+        if facts is None or not depths:
+            return False
+        reads = [sig for held, _conf, sig in self._index.reads.get(proc, ()) if held in sources]
+        own = max((depths.get(self._net_name(sig), 0) for sig in reads), default=0)
+        if not own:
+            return False
+        names = [str(name) for name in facts.loops["vars"][:own]]
+        envs = self._envs(proc, reads[0])
+        turns = {tuple(env[name] for name in names) if env else None for env in envs}
+        return len(turns) > 1 or None in turns
 
     def is_shared_out(self, root: str) -> bool:
         """Whether an instance array has a port of one bit that is a name of the net
