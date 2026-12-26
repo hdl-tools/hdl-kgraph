@@ -21,6 +21,12 @@ the major version, and schema changes ship with a migration.
 
 ### Changed
 
+- **`build` and `update` are faster: the clock analyses read the graph once (#793).** Most of the
+  time of a build went to asking the same graph the same questions again: every edge of some kinds,
+  the ports of a module, the copies of a net that an SDC path names, what a bit is made of. Each is
+  now answered once while the analyses run. On a design of 18,000 nodes the analyses take about half
+  the time in a build (42.6 s before, 21.7 s now) and about a quarter less in an `update` (35.2 s
+  before, 26.0 s now). The results are the same to the byte. No schema or IR version change.
 - **`port_map` and `tools port-map` answer with one line for each port, parameter and connection
   (#182). Breaking for a script that reads the records: add `--verbose` (`verbose=true` for the MCP
   tool).** `"input logic [7:0] d"`, `"WIDTH=8"` and `".d(a_q)"` take the place of a JSON object each.

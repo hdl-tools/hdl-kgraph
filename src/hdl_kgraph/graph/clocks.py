@@ -191,6 +191,8 @@ from hdl_kgraph.graph.elements import (
     overrides_of,
     port_read_from,
 )
+from hdl_kgraph.graph.lookups import edges_of as _edges
+from hdl_kgraph.graph.lookups import kept, read_once
 from hdl_kgraph.graph.pin_flops import PinNote, pin_direction_notes, pin_hint
 from hdl_kgraph.graph.port_expressions import (
     EXPR_SEP,
@@ -370,11 +372,6 @@ class _UnionFind:
         return sorted({*self._parent, *self._parent.values()})
 
 
-def _edges(g: nx.MultiDiGraph, *kinds: EdgeKind) -> list[tuple[str, str, dict[str, Any]]]:
-    wanted = set(kinds)
-    return [(u, v, d) for u, v, d in g.edges(data=True) if d["kind"] in wanted]
-
-
 def process_edges(g: nx.MultiDiGraph, *kinds: EdgeKind) -> list[tuple[str, str, dict[str, Any]]]:
     """The edges of *kinds* from a process, without the reads of a variable that its own
     loop always sets first (``role: "loop"``, #750): no value reaches it over them. SQL
@@ -405,10 +402,22 @@ def _sdc_edges(
 ) -> Iterator[tuple[str, str, Mapping[str, Any]]]:
     """``(SDC node, target, attrs)`` of the CONSTRAINS edges of *g*, or of those
     from *src*, as their objects are read (:func:`_read_attrs`)."""
-    for node, target, key, data in g.edges(src, keys=True, data=True):
-        if data["kind"] is EdgeKind.CONSTRAINS:
-            for attrs in _read_attrs(g, (node, target, key), data["attrs"]):
-                yield node, target, attrs
+    for node, target, key, found in _constrains_edges(g, src):
+        for attrs in _read_attrs(g, (node, target, key), found):
+            yield node, target, attrs
+
+
+@read_once
+def _constrains_edges(
+    g: nx.MultiDiGraph, src: str | None
+) -> list[tuple[str, str, str, dict[str, Any]]]:
+    """``(SDC node, target, key, attrs)`` of the CONSTRAINS edges of *g*, or of those
+    from *src*."""
+    return [
+        (node, target, key, data["attrs"])
+        for node, target, key, data in g.edges(src, keys=True, data=True)
+        if data["kind"] is EdgeKind.CONSTRAINS
+    ]
 
 
 #: ``(instance_id, formal_port_id, actual_id, confidence)`` — one port binding.
@@ -426,6 +435,7 @@ def alias_pairs(g: nx.MultiDiGraph) -> list[tuple[str, str]]:
     return [(formal, actual) for _inst, formal, actual, _conf in alias_bindings(g)]
 
 
+@read_once
 def alias_bindings(g: nx.MultiDiGraph) -> list[Binding]:
     """:func:`alias_pairs` with the binding instance and edge confidence kept.
 
@@ -662,6 +672,7 @@ Link = tuple[str, str, str, float]
 LINK_SEP = "\x1d"
 
 
+@read_once
 def select_bindings(g: nx.MultiDiGraph) -> list[SelectBinding]:
     """Port bindings whose actual is a constant / genvar select of a net (#224).
 
@@ -681,6 +692,7 @@ def select_bindings(g: nx.MultiDiGraph) -> list[SelectBinding]:
     return bindings
 
 
+@read_once
 def expression_bindings(g: nx.MultiDiGraph) -> list[PortExpression]:
     """The port bindings whose actual is an expression (#520), neither an alias
     (:func:`alias_bindings`) nor a static select (:func:`select_bindings`): one
@@ -809,6 +821,7 @@ def copies_of(
     return out
 
 
+@read_once
 def assign_copies(g: nx.MultiDiGraph, skipped: bool = False) -> list[Copy]:
     """Every whole-net copy in *g* (#198), or those in *skipped* `` `ifdef `` branches
     (#689); SQL twin ``storage.summaries._assign_copies``."""
@@ -874,6 +887,7 @@ def gates_of(
     return out
 
 
+@read_once
 def assign_gates(g: nx.MultiDiGraph) -> list[Gate]:
     """Every gate in *g* (#216); SQL twin ``storage.summaries._assign_gates``."""
     out: list[Gate] = []
@@ -1394,6 +1408,9 @@ class GraphHierarchy:
         self._present = present
 
     def _collect(self, ids: Iterable[str], kind: EdgeKind, outgoing: bool) -> dict[str, list[str]]:
+        if (lookups := kept(self._g)) is not None:
+            others = lookups.others(kind, outgoing)
+            return {node: list(others[node]) for node in ids if node in others}
         out: dict[str, set[str]] = defaultdict(set)
         for node in ids:
             if node not in self._g:
@@ -3219,8 +3236,20 @@ def clock_view(
 ) -> AliasView:
     """:func:`alias_view` over a materialised graph; *inactive* are the SDC
     facts whose guard fails (#283, :func:`graph_sdc_paths`), *taken* the compile
-    to analyse (#639), the one without defines if None."""
+    to analyse (#639), the one without defines if None. The summaries of one build
+    share it (#793), as ``storage.summaries.SharedViews.clock_view`` does."""
     taken = taken or graph_compiles(g).default
+    if (lookups := kept(g)) is None:
+        return _clock_view(g, inactive, taken, apart)
+    inactive = graph_sdc_inactive(g) if inactive is None else inactive
+    modules = tuple(sorted(apart))
+    question = (clock_view, inactive.key, taken, modules)
+    return lookups.once(question, lambda: _clock_view(g, inactive, taken, modules))
+
+
+def _clock_view(
+    g: nx.MultiDiGraph, inactive: SdcInactive | None, taken: Compile, apart: Iterable[str]
+) -> AliasView:
     view = alias_view(
         taken.bindings(alias_bindings(g)),
         [(u, v) for u, v, _d in _edges(g, EdgeKind.CLOCKED_BY)],
@@ -3993,6 +4022,8 @@ def _formal_ports(g: nx.MultiDiGraph, inst_id: str, port_name: str) -> list[str]
     also the conservative reading: it merges more, so #176's collapse detector
     sees the ambiguity rather than silently picking one definition.
     """
+    if (lookups := kept(g)) is not None:
+        return lookups.formals(inst_id, port_name)
     formals: list[str] = []
     for _, target, d in g.out_edges(inst_id, data=True):
         if d["kind"] is not EdgeKind.INSTANTIATES:
@@ -5232,6 +5263,10 @@ def bit_select(query: str, pattern: str) -> str:
     return found[1]
 
 
+#: A copy of a net that an SDC object names, the tops of the chains it names, and these.
+KeptCopy = tuple[str, frozenset[str], list[InstancePath]]
+
+
 class SdcObjects(_SdcChains):
     """The per-instance copies (#180) an SDC object names (#262).
 
@@ -5287,6 +5322,10 @@ class SdcObjects(_SdcChains):
         self._view = view
         self._black_box = black_box
         self._bound: dict[str, BoundChains] = {}  # by net
+        #: :meth:`_kept_chains` by its arguments.
+        self._kept_copies: dict[
+            tuple[str, tuple[str, ...], bool, bool, bool], list[KeptCopy] | None
+        ] = {}
         self._held: dict[tuple[str, tuple[str, ...]], frozenset[str]] = {}
         self._nets: ObjectNets | None = None  # by object, read once
         self._every: frozenset[tuple[str, str]] | None = None  # read once
@@ -5918,9 +5957,19 @@ class SdcObjects(_SdcChains):
         ids: bool = False,
         apart: bool = False,
         shared: bool = False,
-    ) -> list[tuple[str, frozenset[str], list[InstancePath]]] | None:
+    ) -> list[KeptCopy] | None:
         """:meth:`_kept`, each copy with the instance chains *path* names; with
-        *shared* also a copy that stands for an instance it does not name."""
+        *shared* also a copy that stands for an instance it does not name. Kept: a
+        false path is asked for each crossing (#793)."""
+        key = (target, tuple(path), ids, apart, shared)
+        if key not in self._kept_copies:
+            self._kept_copies[key] = self._find_kept(target, path, ids, apart, shared)
+        return self._kept_copies[key]
+
+    def _find_kept(
+        self, target: str, path: list[str], ids: bool, apart: bool, shared: bool
+    ) -> list[KeptCopy] | None:
+        """:meth:`_kept_chains`, worked out."""
         ctx = self._view.contexts
         expanded = ctx is not None and target in ctx.owner
         copies = self._copies(target)
@@ -5933,7 +5982,7 @@ class SdcObjects(_SdcChains):
             for inst in h.instances_of([unit]).get(unit, [])
             if ctx is None or inst not in ctx.owner
         ] or [()]
-        kept: list[tuple[str, frozenset[str], list[InstancePath]]] = []
+        kept: list[KeptCopy] = []
         for copy in copies:
             cpath = ctx_path(copy)
             chains = self._chains([cpath] if cpath is not None else outside, path)
