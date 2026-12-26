@@ -30,6 +30,7 @@ from hdl_kgraph.graph.branch_compiles import (
     added_rows,
     shape_compiles,
 )
+from hdl_kgraph.graph.lookups import unchanged
 from hdl_kgraph.graph.tie_copies import shape_derived
 
 
@@ -1296,6 +1297,17 @@ def build_summaries(
     tops = tuple(tops)
     static = tuple(static)
     groups = clocks.same_clock_groups(same_clock)
+    with unchanged(graph):
+        return _summaries(graph, tops, static, groups, async_groups)
+
+
+def _summaries(
+    graph: nx.MultiDiGraph,
+    tops: tuple[str, ...],
+    static: tuple[str, ...],
+    groups: clocks.SameClock,
+    async_groups: str,
+) -> dict[str, dict[str, Any]]:
     compiles = clocks.graph_compiles(graph)
     shared: dict[str, Callable[[], dict[str, Any]]] = {
         "clock_domains": lambda: clock_summary(graph, tops, static, groups, async_groups, compiles),

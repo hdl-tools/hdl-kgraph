@@ -44,6 +44,7 @@ from hdl_kgraph.graph.clocks import (
     sdc_step_matches,
     split_sdc_path,
 )
+from hdl_kgraph.graph.lookups import kept
 from hdl_kgraph.graph.provenance import declaring_scope
 from hdl_kgraph.ids import is_named
 from hdl_kgraph.names import vhdl_name
@@ -242,6 +243,12 @@ class CellPaths:
 
 def graph_cell_paths(g: nx.MultiDiGraph) -> CellPaths:
     """:class:`CellPaths` over a materialised graph."""
+    if (lookups := kept(g)) is not None:
+        return lookups.once(graph_cell_paths, lambda: _graph_cell_paths(g))
+    return _graph_cell_paths(g)
+
+
+def _graph_cell_paths(g: nx.MultiDiGraph) -> CellPaths:
     linker = _Linker([])
     for node_id, data in g.nodes(data=True):
         node = Node(

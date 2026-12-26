@@ -98,6 +98,7 @@ from hdl_kgraph.graph import clocks, synchronizers, ties
 from hdl_kgraph.graph.bit_reach import BitReach
 from hdl_kgraph.graph.bits import BitFacts, ClockBits
 from hdl_kgraph.graph.branch_compiles import ClockSource, Compile, NetFlow, covers, same_clock
+from hdl_kgraph.graph.lookups import edges_of
 from hdl_kgraph.graph.port_expressions import PortExpression
 from hdl_kgraph.graph.shapes import Shapes
 from hdl_kgraph.graph.tie_bits import constant_reads
@@ -894,7 +895,7 @@ def graph_rdc_keys(
     from hdl_kgraph.schema import EdgeKind, NodeKind
 
     def edges(kind: EdgeKind) -> list[tuple[str, str, dict[str, Any]]]:
-        return [(u, v, d) for u, v, d in g.edges(data=True) if d["kind"] is kind]
+        return edges_of(g, kind)
 
     def process_edges(kind: EdgeKind) -> list[tuple[str, str, float]]:
         return [(u, v, d["confidence"]) for u, v, d in clocks.process_edges(g, kind)]

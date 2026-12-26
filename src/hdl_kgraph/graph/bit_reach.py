@@ -167,6 +167,7 @@ class BitReach(Shapes):
         self._inputs: dict[str, bool] = {}
         self._met: dict[tuple[str, str, str], bool] = {}
         self._found: dict[tuple[frozenset[Demand], bool], Reached | None] = {}
+        self._behind: dict[tuple[str, str, Part], frozenset[Demand]] = {}
         self._clocks: dict[Demand, bool] = {}
         self._launched: dict[tuple[str, str, str], frozenset[Launched]] = {}
 
@@ -1365,8 +1366,15 @@ class BitReach(Shapes):
                 ]
         return out or None
 
-    def _before(self, proc: str, root: str, want: Part) -> set[Demand]:
+    def _before(self, proc: str, root: str, want: Part) -> frozenset[Demand]:
         """What *proc*, which has no clock, makes the bits *want* of."""
+        key = proc, root, want
+        if key not in self._behind:
+            self._behind[key] = frozenset(self._made_of(proc, root, want))
+        return self._behind[key]
+
+    def _made_of(self, proc: str, root: str, want: Part) -> set[Demand]:
+        """:meth:`_before`, worked out."""
         if proc in self._index.links:
             sig, to = self._nets[proc]
             held = self._index.links[proc][0]
