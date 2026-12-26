@@ -1705,7 +1705,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   through a port select counts as one only if the synchronizer reads a one-bit
   net. Everything that needs the polarity reads an inverted net as before: reset
   synchronizers and the RDC view, clock gates, `set_case_analysis`, and clock and
-  net aliases. In a VHDL port map (`d => not a_q`) the verdict stays `unknown`.
+  net aliases. A VHDL port map (`d => not a_q`) reads the same (#803).
 - <a id="cdc-holds"></a>**A register that holds is one flop (#621).** `if (en) q <= a_q; else q
   <= q;` is what `if (en) q <= a_q;` is: `no_synchronizer`. The hold may stand first (`q <= q;
   if (en) ...`), in a `case`, or come through nets of the same module that only copy the
@@ -2298,9 +2298,10 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   positional connections, for the members of a struct (`.d(s.a)`), and for
   an output, which drives every net it names (`.q({x, y})`). An expression on
   a reset port (`.rn(!r_q)`) counts in the CDC and in the RDC view. With several
-  names in it the confidence is at most 0.6. In VHDL (`d => not a_q`, `d =>
-  r.a`, `d => to_x01(a_q)`) the graph does not say what such an expression does, or
-  how wide it is, so nothing behind it reads as synchronized: the verdict is `unknown`.
+  names in it the confidence is at most 0.6. <a id="vhdl-actuals"></a>A VHDL port map is read
+  the same way (#803): `d => not a_q` and `d => to_x01(a_q)` are an inverter and a copy, `d => a_q
+  and e`, `d => f(a_q)` with a function of the design and `d => v(i)` with a signal `i` are logic,
+  and `d => r.a` is one field of a wide register.
   <a id="vhdl-port-pieces"></a>A VHDL port that is connected by its elements or fields (`d(0) => a,
   d(1) => b`, `d.x => a`) is one connection of the port to all of them (#789), `b & a` in the order
   of its bits; if the order is not known, as for fields or a port of a named type, each bit
@@ -2309,9 +2310,10 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   <a id="vhdl-port-selects"></a>Only a static part of a declared VHDL net is known
   to be a copy (#574): behind `d => v(1)` two flops are `n_flop`, and different
   bits through a synchronizer each, a slice `v(2 downto 1)`, `v(i)` in a `for ...
-  generate` or `v(G)` with a generic `G` are `multi_bit_n_flop`. A run-time
-  index, a `constant` as index (it has no node in the graph) and an attribute
-  (`v(v'high)`) stay `unknown`. Not
+  generate` or `v(G)` with a generic `G` are `multi_bit_n_flop`. An index may be a `constant` of the
+  architecture, the entity or a package, and an end of the range of a net (`v(v'high)`), also in
+  a calculation (`v(K - 1)`, #803). A constant whose value is no number in the build counts as
+  different bits. An index that nothing declares stays `unknown`. Not
   followed: an expression on a clock port (`.clk(clk & en)`), so it neither joins
   nor creates a domain.
 - **A bit or part of a net bound to a port is linked to the net (#224).** A

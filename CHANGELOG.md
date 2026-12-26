@@ -33,6 +33,12 @@ the major version, and schema changes ship with a migration.
   The records cost more tokens than reading the module's file (`bench context`: 33.7% more for
   `apb4_register_bank`); the lines cost 83.4% less than that. `--verbose` prints what was printed
   before, unchanged. No schema or IR version change, and no rebuild.
+- **An expression in a VHDL port map is judged like an assignment in front of the instance
+  (#803).** `u : sync port map (d => not a_q)`, `d => to_x01(a_q)` and `d => v(K)` with a constant
+  `K` read `n_flop`, and `d => a_q and e`, `d => v(i)` and `d => f(a_q)` read `logic_before_sync`;
+  all of them read `unknown`. A crossing from a signal of a package that is named with its library
+  in such an expression (`d => not work.pk.s`, `d => work.pk.v(1)`) was missing. No schema or IR
+  version change; needs a rebuild, which `update` does.
 - **`attribute ASYNC_REG of s1 : signal is "TRUE";` in VHDL is a hint for a synchronizer, as the
   attribute in SystemVerilog is (#802).** So is every other attribute with `sync` or `cdc` in its
   name. A first stage that feeds several flops reads `n_flop` with it, not `logic_in_chain`. The

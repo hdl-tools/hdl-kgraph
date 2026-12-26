@@ -48,6 +48,15 @@ def vhdl_name(text: str) -> str:
     return _FOLD_RE.sub(_folded, text)
 
 
+def plain_name(name: str) -> str:
+    """The name of the net itself: ``v`` for the stored ``work.pk.v`` (#573)."""
+    return name.rpartition(".")[2] if name.startswith("work.") else name
+
+
+def plain_names(names: Iterable[str]) -> list[str]:
+    return sorted(set(map(plain_name, names)))
+
+
 def _folded(part: re.Match[str]) -> str:
     if len(part[0]) > 2 and part[0][0] == "\\":
         return part[0][1:-1] if part[0][1:-1] in _NEW_WORDS else part[0]

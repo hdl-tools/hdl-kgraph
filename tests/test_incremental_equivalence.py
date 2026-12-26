@@ -13685,7 +13685,7 @@ _SELECT_MAP = "u : entity work.sync port map (c => cb, d => q(1), q => r);"
     ("old", "new", "before", "after"),
     [
         (_SELECT_MAP, _SELECT_MAP.replace("q(1)", "w"), "n_flop", None),
-        (_SELECT_MAP, _SELECT_MAP.replace("q(1)", "q(idx)"), "n_flop", "unknown"),
+        (_SELECT_MAP, _SELECT_MAP.replace("q(1)", "q(idx)"), "n_flop", "logic_before_sync"),
         (_SELECT_MAP, _SELECT_MAP.replace("q(1)", "f(1)"), "n_flop", None),
         (
             _SELECT_MAP,
@@ -13733,6 +13733,41 @@ def test_incremental_matches_full_vhdl_port_selects(
     assert verdict() == after
     run_build(tmp_path)
     assert updated == _tables(tmp_path)
+
+
+@pytest.mark.parametrize("assigned", [False, True], ids=["port", "assigned"])
+@pytest.mark.parametrize("actual", ["q(K)", "q(K - 1)", "q(L)", "not q(K)", "x", "not x"])
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("K : integer := 2", "K : integer := 1"),
+        ("K : integer := 2", "K2 : integer := 2"),
+        ("L : integer := K", "L : integer := 0"),
+        ("alias x : std_logic is ps;", "signal x : std_logic;"),
+    ],
+    ids=["value", "gone", "another", "alias"],
+)
+def test_incremental_matches_full_vhdl_port_constants(
+    tmp_path: Path, fixtures_dir: Path, actual: str, old: str, new: str, assigned: bool
+) -> None:
+    """#803: what an actual names changes in a package of another file."""
+    shutil.copy(fixtures_dir / "port_expression" / "selects.vhd", tmp_path)
+    (tmp_path / "pk.vhd").write_text(
+        "library ieee; use ieee.std_logic_1164.all;\npackage pk is\n  signal ps : std_logic;\n"
+        "  constant K : integer := 2;\n  constant L : integer := K;\n"
+        "  alias x : std_logic is ps;\nend package;\n"
+    )
+    form = _SELECT_MAP.replace("q(1)", "w") if assigned else _SELECT_MAP.replace("q(1)", actual)
+    form = f"w <= {actual}; {form}" if assigned else form
+    _replace(tmp_path, "selects.vhd", _SELECT_MAP, form)
+    _replace(tmp_path, "selects.vhd", "entity top is", "use work.pk.all;\nentity top is")
+    run_build(tmp_path)
+    for before, after in ((old, new), (new, old)):
+        _replace(tmp_path, "pk.vhd", before, after)
+        _update(tmp_path)
+        updated = _tables(tmp_path)
+        run_build(tmp_path)
+        assert updated == _tables(tmp_path)
 
 
 # -- #606: an inverter in front of a synchronizer -----------------------------

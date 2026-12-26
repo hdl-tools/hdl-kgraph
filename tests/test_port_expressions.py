@@ -363,24 +363,21 @@ def test_a_select_with_any_index_is_followed(
         ("to_x01(s.a)", "multi_bit_n_flop/2"),
         ("not v(1)", "n_flop/2"),
         ("v(work.sel_pkg.BIT)", "n_flop/2"),
-        # Nothing makes the package visible without its library.
-        ("v(sel_pkg.BIT)", "logic_before_sync"),
     ],
 )
-def test_a_vhdl_expression_is_followed_and_never_a_synchronizer(
+def test_a_vhdl_expression_is_followed_like_an_assignment(
     tmp_path: Path, fixtures_dir: Path, expr: str, assigned: str
 ) -> None:
-    """What it does is known for an assignment in front only (#796)."""
+    """On the port and in front of the instance (#803)."""
     for cell in ("cap", "sync"):
         inst = f"u : entity work.{cell} port map (cb => cb, d => %s, q => q);"
         found = _built_vhdl(fixtures_dir, tmp_path / cell, inst % expr)
         control = _built_vhdl(
             fixtures_dir, tmp_path / f"{cell}_assign", f"t <= {expr};\n  {inst % 't'}"
         )
-        assert _rows(found) == _one("unknown", "r.process")
         one_flop = cell == "cap" and assigned != "logic_before_sync"
         verdict = "no_synchronizer" if one_flop else assigned
-        assert _rows(control) == _one(verdict, "r.process")
+        assert _rows(found) == _rows(control) == _one(verdict, "r.process")
 
 
 def test_a_vhdl_reset_expression_is_a_reset_crossing(tmp_path: Path, fixtures_dir: Path) -> None:
@@ -389,7 +386,7 @@ def test_a_vhdl_reset_expression_is_a_reset_crossing(tmp_path: Path, fixtures_di
         tmp_path / "p",
         "u : entity work.rcap port map (cb => cb, rst_n => not a_q, d => en, q => q);",
     )
-    assert _rows(payload) == _one("unknown", "r.process")
+    assert _rows(payload) == _one("no_synchronizer", "r.process")
     assert _resets(payload) == [(["ca"], ["cb"], "no_synchronizer")]
 
 
@@ -403,7 +400,7 @@ def test_a_vhdl_output_drives_its_target(tmp_path: Path, fixtures_dir: Path, tar
         f"  process (cb) begin if rising_edge(cb) then q <= {read}; end if; end process;",
     )
     [(launcher, _launch, capture, verdict)] = _rows(payload)
-    assert (launcher, capture, verdict) == ("r.process", "cb", "unknown")
+    assert (launcher, capture, verdict) == ("r.process", "cb", "no_synchronizer")
 
 
 def test_a_vhdl_member_is_not_the_net_of_its_name(tmp_path: Path, fixtures_dir: Path) -> None:

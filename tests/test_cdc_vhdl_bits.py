@@ -225,8 +225,8 @@ def test_a_variable_is_no_net(tmp_path: Path) -> None:
             " y <= w(1) when rising_edge(cb);",
             ["no_synchronizer"],
         ),
-        # How many bits a field has is not known.
-        ("u1 : entity work.sync port map (cb, r.a, x);", ["unknown"]),
+        # One bit of a wide register, as in an assignment (#803).
+        ("u1 : entity work.sync port map (cb, r.a, x);", ["multi_bit_n_flop"]),
         ("u1 : entity work.sync port map (cb, v(0), x);", ["n_flop"]),
     ],
 )

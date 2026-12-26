@@ -75,7 +75,7 @@ _State = dict[str, tuple[frozenset[_Value], bool]]
 
 class ProcessFacts(NamedTuple):
     #: ``[target, op, data, index]``, sorted.
-    assigns: list[list[object]]
+    assigns: list[tuple[str, str, list[str], list[str]]]
     cond_reads: list[str]
 
 
@@ -134,6 +134,13 @@ def read_assignment(node: TSNode, reader: Reader) -> ProcessFacts | None:
         return walk.facts()
     except _NotRead:
         return None
+
+
+def read_expression(node: TSNode, reader: Reader) -> tuple[str, list[str], list[str]]:
+    """How the actual *node* of a port map is made, the names it takes, and those in an index
+    (#803)."""
+    op, data, index = _Walk(reader)._value(node)
+    return op, sorted(data), sorted(index - data)
 
 
 def constant_elements(
@@ -728,5 +735,5 @@ class _Walk:
         if self.reader.clock:
             conds = {name for name in conds if not RESET_NAME_RE.search(name)}
         return ProcessFacts(
-            [[t, op, list(d), list(i)] for t, op, d, i in sorted(assigns)], sorted(conds)
+            [(t, op, list(d), list(i)) for t, op, d, i in sorted(assigns)], sorted(conds)
         )
