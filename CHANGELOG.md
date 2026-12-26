@@ -63,7 +63,9 @@ the major version, and schema changes ship with a migration.
   `no_synchronizer`. Crossings that are false go where a combinational process gives the bits of a
   vector different sources, also in a loop, and behind a constant bit (`v <= a & '0';`). A process
   that is not understood (a call of a procedure, a variable that is a stage itself) stays `unknown`.
-  No schema or IR version change; needs a rebuild, which `update` does.
+  A comment
+  between two parts of a VHDL statement no longer matters: one behind `rising_edge` hid the
+  crossing. No schema or IR version change; needs a rebuild, which `update` does.
 - **The iterations of a `for` or `foreach` loop in a SystemVerilog process are told apart, and a
   constant bit is no crossing (#797, #798). False crossings go.** Behind
   `for (int i = 0; i < 4; i++) begin m[i] = a[i]; m[i+4] = b[i]; end`, each bit of `m` counted as made
