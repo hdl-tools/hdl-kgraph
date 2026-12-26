@@ -136,15 +136,11 @@ def test_each_use_has_its_verdict(tmp_path: Path, fixtures_dir: Path, form: str)
 
 @pytest.mark.parametrize("cell", ["sync2", "mid"])
 def test_in_vhdl(tmp_path: Path, fixtures_dir: Path, cell: str) -> None:
-    """VHDL has no assignment facts: only the name makes u1 a synchronizer, and
-    what is in front of u2 is not known."""
-    text = _text(fixtures_dir, name="top.vhd").replace(
-        "m <= d; q <= m;", "d_meta <= d; q <= d_meta;"
-    )
-    text = text.replace("signal m :", "signal d_meta :")
+    """u2 has logic in front of it, as in SystemVerilog (#796)."""
+    text = _text(fixtures_dir, name="top.vhd")
     text = re.sub(r"(u\d : entity work\.)sync2", rf"\g<1>{cell}", text)
     payload = _build(tmp_path, text, name="top.vhd")
-    assert [v for v, _where in _rows(payload)] == ["n_flop", "unknown"]
+    assert [v for v, _where in _rows(payload)] == ["logic_before_sync", "n_flop"]
 
 
 # -- equal uses are one entry ----------------------------------------------------

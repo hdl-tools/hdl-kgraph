@@ -74,7 +74,7 @@ def test_a_signal_with_a_library_word(tmp_path: Path, fixtures_dir: Path, word: 
         _LINE, f"m <= {word.upper()};"
     )
     (tmp_path / "top.vhd").write_text(text)
-    assert _rows(tmp_path) == [("m", "ca", "cb", "unknown")]
+    assert _rows(tmp_path) == [("m", "ca", "cb", "no_synchronizer")]
     assert _stubs(tmp_path) == set()
 
 
@@ -97,7 +97,8 @@ def test_a_signal_with_a_library_word(tmp_path: Path, fixtures_dir: Path, word: 
 )
 def test_the_target_of_an_assignment(tmp_path: Path, fixtures_dir: Path, line: str) -> None:
     (tmp_path / "top.vhd").write_text(_text(fixtures_dir, line))
-    assert _rows(tmp_path) == [("m", "ca", "cb", "unknown")]
+    why = "logic_before_sync" if "with" in line or "when" in line else "no_synchronizer"
+    assert _rows(tmp_path) == [("m", "ca", "cb", why)]
 
 
 @pytest.mark.parametrize(
@@ -147,7 +148,7 @@ def test_two_concurrent_registers(tmp_path: Path, fixtures_dir: Path, name: str)
 def test_a_clock_with_a_library_word(tmp_path: Path, fixtures_dir: Path) -> None:
     text = _text(fixtures_dir).replace("cb", "input")
     (tmp_path / "top.vhd").write_text(text)
-    assert _rows(tmp_path) == [("m", "ca", "input", "unknown")]
+    assert _rows(tmp_path) == [("m", "ca", "input", "no_synchronizer")]
 
 
 @pytest.mark.parametrize("split", [False, True], ids=["one_file", "entity_apart"])
@@ -161,7 +162,7 @@ def test_ports_with_library_words(tmp_path: Path, fixtures_dir: Path, split: boo
         (tmp_path / "entity.vhd").write_text(entity)
         text = f"{_CONTEXT}architecture rtl of stage{rest}"
     (tmp_path / "top.vhd").write_text(text)
-    assert _rows(tmp_path) == [("input", "ca", "ck", "unknown")]
+    assert _rows(tmp_path) == [("input", "ca", "ck", "no_synchronizer")]
     assert _stubs(tmp_path) == set()
 
 
@@ -174,7 +175,7 @@ def test_a_signal_of_a_package(tmp_path: Path, fixtures_dir: Path, use: str) -> 
     text = _text(fixtures_dir).replace("  signal error : std_logic;\n", "")
     text = text.replace("entity top", f"use {use};\nentity top", 1)
     (tmp_path / "top.vhd").write_text(text)
-    assert _rows(tmp_path) == [("m", "ca", "cb", "unknown")]
+    assert _rows(tmp_path) == [("m", "ca", "cb", "no_synchronizer")]
     # Without the clause nothing declares it.
     (tmp_path / "top.vhd").write_text(text.replace(f"use {use};\n", ""))
     assert _rows(tmp_path) == []
@@ -185,7 +186,7 @@ def test_a_signal_of_a_package(tmp_path: Path, fixtures_dir: Path, use: str) -> 
 def test_an_inner_region_sees_the_signal(tmp_path: Path, fixtures_dir: Path, kind: str) -> None:
     head = "b : block begin" if kind == "block" else "b : if true generate"
     (tmp_path / "top.vhd").write_text(_text(fixtures_dir, f"{head} {_LINE} end {kind};"))
-    assert _rows(tmp_path) == [("m", "ca", "cb", "unknown")]
+    assert _rows(tmp_path) == [("m", "ca", "cb", "no_synchronizer")]
 
 
 def test_a_variable_hides_the_signal(tmp_path: Path, fixtures_dir: Path) -> None:

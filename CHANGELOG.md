@@ -33,6 +33,26 @@ the major version, and schema changes ship with a migration.
   The records cost more tokens than reading the module's file (`bench context`: 33.7% more for
   `apb4_register_bank`); the lines cost 83.4% less than that. `--verbose` prints what was printed
   before, unchanged. No schema or IR version change, and no rebuild.
+- **A synchronizer in a VHDL process is recognized by its structure (#796).** The tool recorded
+  nothing of what a VHDL process loads its registers with. So two correct flops read `unknown`, or
+  `n_flop` with a confidence of 0.6 if they had a name like `sync` or `meta`, and logic in front of or
+  between them was not found. VHDL processes and concurrent assignments, with variables, loops,
+  shift registers and aggregates, are now judged like `always_ff`, `always_comb` and `assign`.
+  Names no longer count where the structure is known: one flop called `d_sync` is
+  `no_synchronizer`. Crossings that are false go where a combinational process gives the bits of a
+  vector different sources, also in a loop, and behind a constant bit (`v <= a & '0';`). A process
+  that is not understood (a call of a procedure, a variable that is a stage itself) stays `unknown`.
+  A comment
+  between two parts of a VHDL statement no longer matters: one behind `rising_edge` hid the
+  crossing. No schema or IR version change; needs a rebuild, which `update` does.
+- **The iterations of a `for` or `foreach` loop in a SystemVerilog process are told apart, and a
+  constant bit is no crossing (#797, #798). False crossings go.** Behind
+  `for (int i = 0; i < 4; i++) begin m[i] = a[i]; m[i+4] = b[i]; end`, each bit of `m` counted as made
+  of all of `a` and `b`, so a flop on the clock of `b` that reads `m[5]` was listed as a crossing from
+  the clock of `a`. The same went for a generate loop with a step other than 1 (`i += 2`). A flop
+  that reads `w[0]` behind `assign w = {a, 1'b0};` was listed, too, and so was one behind
+  `assign w[0] = 1'b0;`. `{3{1'b0}}` counts as three constants. A bit whose source is not known
+  keeps its row. No schema or IR version change; needs a rebuild, which `update` does.
 - **VHDL bits are told apart behind a constant, a variable or a loop parameter, and records and
   aggregates are copied part by part (#664). False crossings go.** A flop that read `v(K)` with a
   `constant K`, `v(16#1#)`, `v(v'high)`, `v(n)` with a variable that is set to a constant, or `v(k)`

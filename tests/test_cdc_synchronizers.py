@@ -110,8 +110,15 @@ def test_handshake_payload(fixtures_dir: Path) -> None:
     )
 
 
-def test_vhdl_uses_name_hints_only(fixtures_dir: Path) -> None:
+def test_vhdl_synchronizer(fixtures_dir: Path) -> None:
     got = _by_signal(_graph(fixtures_dir, "sync_vhdl.vhd"))
+    assert got == {"a_q": Synchronizer("n_flop", 2, 1.0, "structure")}
+
+
+def test_a_vhdl_process_that_is_not_understood_uses_name_hints(fixtures_dir: Path) -> None:
+    text = (fixtures_dir / "sync_vhdl.vhd").read_text()
+    text = text.replace("d_sync <= d_meta;", "load(d_sync, d_meta);\n      d_sync <= d_meta;")
+    got = _by_signal(build_graph([VhdlParser().parse(Path("sync_vhdl.vhd"), text)]))
     assert got == {"a_q": Synchronizer("n_flop", None, SYNC_HINT_CAP, "name")}
 
 

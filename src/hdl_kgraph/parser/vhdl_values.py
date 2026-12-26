@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping
-from itertools import product
+from itertools import count, product
 from math import prod
 from typing import NamedTuple
 
@@ -63,6 +63,7 @@ class Loop(NamedTuple):
 
     left: str
     right: str
+    way: str = "to"
 
 
 Env = Mapping[str, "Values | Loop | None"]
@@ -184,6 +185,49 @@ class ProcessValues:
                 given[word] = value
         return list(self._each(select, given) or [""])
 
+    def together(
+        self, selects: list[tuple[TSNode, str]], loops: dict[str, list[str]]
+    ) -> list[list[str]]:
+        """The selects of the name nodes of one statement for each combination of the values
+        that the names in them have: ``[["[0]", "[4]"], ["[1]", "[5]"]]`` for ``m(i+4) <=
+        a(i)`` in a loop. The parameter of a loop whose bounds are no numbers stays, with a
+        name of its own and its bounds in *loops* (:mod:`.loop_heads`). ``""`` for a select
+        that is not known."""
+        given: dict[str, Values] = {}
+        texts: list[str] = []
+        for ref, select in selects:
+            env = self._at.get(ref.id, {})
+            words = {m[0] for m in _WORD_RE.finditer(select)}
+            local = words & (self._variables | env.keys() | self._hidden)
+            if any(env.get(word) is None or f"{word}'" in select for word in local):
+                texts.append("")
+                continue
+            for word in sorted(local):
+                value = env[word]
+                if isinstance(value, Loop):
+                    left, right, way = value
+                    down = way == "downto"
+                    bounds = [left, ">=" if down else "<=", right, "-" if down else "+", "1"]
+                    name = next(
+                        name
+                        for n in count()
+                        if loops.setdefault(name := f"{word}__for{n}", bounds) == bounds
+                    )
+                    select = _put(select, {word: name})
+                elif value is not None:
+                    given[word] = value
+            texts.append(select)
+        if prod(map(len, given.values())) > MAX_VALUES:
+            return [[""] * len(texts)]
+        return [
+            [_put(text, dict(zip(given, way, strict=True))) for text in texts]
+            for way in product(*given.values())
+        ]
+
+    def is_known(self, ref: TSNode, name: str) -> bool:
+        """Whether the variable *name* has known values at the name node *ref*."""
+        return self._at.get(ref.id, {}).get(name) is not None
+
     @staticmethod
     def _each(text: str, given: Mapping[str, Values]) -> Values | None:
         """*text* with each combination of the values *given*; ``None`` for too many."""
@@ -198,13 +242,13 @@ class ProcessValues:
         those between two; ``None`` for any other index."""
         out = ""
         for step in split_select(select) or [select]:
-            count = sum(m[0] == name for m in _WORD_RE.finditer(step))
-            if count:
+            times = sum(m[0] == name for m in _WORD_RE.finditer(step))
+            if times:
                 index = step[1:-1]
                 alone = re.fullmatch(rf"{name}(?:[+-]\w+)?|\w+[+-]{name}", index)
-                if count > 1 or alone is None:
+                if times > 1 or alone is None:
                     return None
-                ends = (_put(index, {name: end}) for end in loop)
+                ends = (_put(index, {name: end}) for end in loop[:2])
                 step = f"[{':'.join(ends)}]"
             out += step
         return out
@@ -374,4 +418,4 @@ class ProcessValues:
             low, high = (int(right), int(left)) if found[2] == "downto" else (int(left), int(right))
             if high - low < MAX_VALUES:
                 return tuple(str(n) for n in range(low, high + 1)) or None
-        return Loop(left, right)
+        return Loop(left, right, found[2])

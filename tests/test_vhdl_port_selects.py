@@ -84,7 +84,7 @@ def _rows(payload: dict[str, Any]) -> list[tuple[str, str]]:
         (
             "u : entity work.sync port map (cb, q(1), w);\n"
             "  process (cb) begin if rising_edge(cb) then r <= q(2); end if; end process;",
-            [("d", "multi_bit_n_flop/2"), ("q", "unknown")],
+            [("d", "multi_bit_n_flop/2"), ("q", "no_synchronizer")],
         ),
         ("u : entity work.sync port map (cb, m(1)(2), r);", [("d", "multi_bit_n_flop/2")]),
         # `m(1)` is one element of `m`, but a whole row.
@@ -96,17 +96,17 @@ def _rows(payload: dict[str, Any]) -> list[tuple[str, str]]:
         ("u : entity work.sync port map (cb, to_x01(q(1)), r);", [("d", "unknown")]),
         ("u : entity work.sync port map (cb, q(1) and d(0), r);", [("d", "unknown")]),
         ("u : entity work.sync port map (cb, q(q'high), r);", [("d", "unknown")]),
-        # A process behind it has no facts of its own.
-        ("u : entity work.cap port map (c => cb, d => q(1), q => r);", [("d", "unknown")]),
+        # One flop behind it.
+        ("u : entity work.cap port map (c => cb, d => q(1), q => r);", [("d", "no_synchronizer")]),
         # Nothing crosses.
         ("u : entity work.sync port map (cb, d(1), r);", []),
         ("u : entity work.sync port map (cb, f(1), r);", []),
         # Outputs.
-        ("u : entity work.cap port map (ca, d(0), v(1));\n  " + _READ, [("v", "unknown")]),
+        ("u : entity work.cap port map (ca, d(0), v(1));\n  " + _READ, [("v", "no_synchronizer")]),
         (
             "g : for i in 0 to 3 generate\n"
             "    u : entity work.cap port map (ca, d(i), v(i));\n  end generate;\n  " + _READ,
-            [("v", "unknown")],
+            [("v", "no_synchronizer")],
         ),
         # `i` is a loop parameter, not a net that `v(i)` drives.
         (
@@ -137,7 +137,7 @@ def test_bits_of_a_clock_bus_stay_two_domains(tmp_path: Path, fixtures_dir: Path
         "  u2 : entity work.cap2 port map (c => clks(1), d => w, q => r);"
     )
     payload = _built(tmp_path, fixtures_dir, body)
-    assert _rows(payload) == [("q", "unknown")]  # from clks(0) to clks(1)
+    assert _rows(payload) == [("q", "no_synchronizer")]  # from clks(0) to clks(1)
     [entry] = payload["cdc_suspects"]
     assert entry["driver_id"] != entry["reader_id"]
 

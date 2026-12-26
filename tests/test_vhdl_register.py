@@ -49,8 +49,8 @@ def _verdict(entry: dict[str, Any]) -> str:
 
 _FORMS = {
     # The same register, in each form that has a clock.
-    "control": "unknown",  # a process records no facts
-    "launch": "unknown",
+    "control": "no_synchronizer",
+    "launch": "no_synchronizer",
     "capture": "no_synchronizer",
     "both": "no_synchronizer",
     "event": "no_synchronizer",
@@ -72,7 +72,7 @@ _FORMS = {
     "async_load": "logic_in_chain",
     "without_edge": "logic_in_chain",
     "other_value": "logic_in_chain",
-    "shift": "unknown",
+    "shift": "n_flop/2",
 }
 
 
@@ -112,7 +112,7 @@ def test_an_assignment_without_an_edge_stays_combinational(
         ("clk_b", 1),
     ]
     [crossing] = payload["cdc_suspects"]
-    assert (crossing["signal_name"], _verdict(crossing)) == ("y", "unknown")
+    assert (crossing["signal_name"], _verdict(crossing)) == ("y", "logic_before_sync")
 
 
 def test_a_synchronized_asynchronous_clear_is_no_capture_enable(
@@ -223,8 +223,11 @@ def test_the_edges_of_one_statement(
     } == resets
     assert refs[EdgeKind.READS].keys() == reads
     assert refs[EdgeKind.DRIVES].keys() == {"q"}
-    if not clocks:
-        assert facts == (None, None)
+    if not clocks:  # what it is made of, as for any assignment (#796)
+        assigns, conds = facts
+        assert (assigns is None) == ("guarded" in text)
+        assert {name for _q, _op, data, _i in assigns or [] for name in data} <= reads
+        assert set(conds or []) <= reads
 
 
 @pytest.mark.parametrize(
@@ -259,7 +262,7 @@ def test_the_edges_of_one_statement(
             [["q", "copy", [], []], ["q", "copy", ["d"], []], ["q", "logic", ["kill"], []]],
             ["a"],
         ),
-        ("q <= q & d when rising_edge(clk);", None, None),
+        ("q <= q & d when rising_edge(clk);", [["q", "logic", ["d", "q"], []]], []),
     ],
 )
 def test_the_facts_of_one_statement(

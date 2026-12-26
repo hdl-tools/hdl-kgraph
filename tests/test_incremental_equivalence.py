@@ -13915,13 +13915,13 @@ _HIDDEN_CASES = {
     # #646: a VHDL clock edge without an edge function, and a test of data.
     "vhdl_event": (
         "vhdl_classic_edge/top.vhd", None, "if cb'event and cb = '1' then", "if cb = '1' then",
-        {"unknown"}, set(),
+        {"no_synchronizer"}, set(),
     ),
     "vhdl_wait": (
         "vhdl_classic_edge/top.vhd",
         ("(cb) begin if cb'event and cb = '1' then q <= a_q; end if;",
          "begin wait until cb = '1'; q <= a_q;"),
-        "cb = '1';", "cb = '1' for 5 ns;", {"unknown"}, set(),
+        "cb = '1';", "cb = '1' for 5 ns;", {"no_synchronizer"}, set(),
     ),
     # #625: the second bit gates the launching clock, or the capturing one.
     "element_gate": (
@@ -13935,7 +13935,7 @@ _HIDDEN_CASES = {
     ),
     # #624: a VHDL signal named like a library's object, a selected assignment.
     "vhdl_name": (
-        "vhdl_library_names/top.vhd", None, "m <= error;", "m <= en;", {"unknown"}, set(),
+        "vhdl_library_names/top.vhd", None, "m <= error;", "m <= en;", {"no_synchronizer"}, set(),
     ),
     "vhdl_declared": (
         "vhdl_library_names/top.vhd", ("m <= error;", "m <= en;"),
@@ -13944,7 +13944,7 @@ _HIDDEN_CASES = {
     "vhdl_select": (
         "vhdl_library_names/top.vhd",
         ("m <= error;", "with en select m <= d when '1', '0' when others;"),
-        "m <= d when", "m <= error when", set(), {"unknown"},
+        "m <= d when", "m <= error when", set(), {"logic_before_sync"},
     ),
     # #621: a bus that holds a bit or shifts it, directly and through a net.
     "hold": (

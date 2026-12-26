@@ -1550,8 +1550,8 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   attribute (`(* ASYNC_REG = "TRUE" *)`, any `*sync*`/`*cdc*` attribute) on
   a first-stage register, else a `*sync*` / `*meta*` / `*_ffN` name — are
   used only when the structure is *inconclusive* (a first stage fanning out
-  to several flops, none of which uses it in logic (#685); a VHDL process, for which no register-transfer facts are
-  recorded), never against a disqualifying structure, and are capped at
+  to several flops, none of which uses it in logic (#685); a [VHDL process that is not
+  understood](#vhdl-processes)), never against a disqualifying structure, and are capped at
   **0.6** with `stages: null`. Not recognized: a FIFO memory whose pointers
   are not both `gray` (binary pointers synchronized bit by bit stay
   `multi_bit_n_flop`, and their memory `null`; a memory read at a
@@ -1631,7 +1631,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   range (#773). So `m[g] <= q[g]; o[g] <= m[3-g];`, where an iteration reads the flop of another
   one, stays `logic_in_chain`. The same goes for an index with a function, a parameter of the
   module that differs between its instances, or a parameter that the loop or the process
-  declares, and for a loop with another step than one or more than 64 iterations.
+  declares, and for a loop with more than 64 iterations.
 
   <a id="cdc-bit-synchronizers"></a>**A bus through one synchronizer per bit (#570).** In
   `for (genvar g = 0; g < 4; g++) sync1 u(.clk(cb), .d(q[g]), .q(r[g]));` the port of `sync1`
@@ -1641,7 +1641,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   `q[1]`), and where the synchronizer is some levels further down. The memory of a FIFO whose gray
   pointers cross this way is `async_fifo`. All bits of a register that get into one clock count
   together, also those read in place. One bit stays an `n_flop`, however many synchronizers
-  take it, and so do registers of one bit and two bits that go to two clocks. Bits that are not known, as in a loop
+  take it, and so do registers of one bit and two bits that go to two clocks. Bits that are not known, as in
   whose bounds have no value, count as a bus; one bit whose index has no value (`q[K]`) is one bit.
 
   **A register that bundles unrelated bits** (two status bits, or the input pins that a test
@@ -1683,7 +1683,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   | `logic_in_chain` | the reader uses the crossing net in logic, a mux select or a condition; or a register before the second stage feeds logic, or fans out to several processes with no attribute/name hint to rescue it (none does if one of them uses it in logic) |
   | `logic_before_sync` | the capture side may be fine, but the crossing net is not a plain copy of the launching register: logic, a mux or a second register drives it, and that can glitch (`assign irq_o = en & pend;` in front of a 2-flop synchronizer; registering `irq_o` gives `n_flop`). [An inverter alone](#cdc-inverters) is not such logic. `via` is that process's qualified name (`timer.assign@230`) |
   | `no_synchronizer` | no second register stage follows the capture (a single flop, or the net is not registered at all) |
-  | `unknown` | the walk reached a process without register-transfer facts (an IR built before #190, or VHDL with no hint), so no verdict can be given; rebuild, or read the RTL |
+  | `unknown` | the walk reached a process without register-transfer facts (an IR built before #190, or a [VHDL process that is not understood](#vhdl-processes) with no hint), so no verdict can be given; rebuild, or read the RTL |
 
   The reason is part of the grouping key, so the occurrences merged into one
   entry share it.
@@ -1742,11 +1742,26 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   '0' when rst = '1' else d when rising_edge(clk);` a reset-named net whose
   level loads a constant before the edge is an asynchronous reset, also for
   the RDC view; one with another name (`kill`) is data, so it stays
-  in the CDC view only. Unlike a VHDL process, such an assignment records what it
-  copies, so two of them in a row are an `n_flop`. Only the synthesis form
+  in the CDC view only. Two of them in a row are an `n_flop`. Only the synthesis form
   counts as a copy: a value or condition of any other kind (`rising_edge(clk) or
-  en = '1'`, another value after the edge) is logic, and a shift register `s <=
-  s(0) & d` is `unknown` or judged by its name, as in a process.
+  en = '1'`, another value after the edge) is logic.
+- <a id="vhdl-processes"></a>**A VHDL process is judged like an `always_ff` or an `always_comb`
+  (#796).** `s1 <= a_q; s2 <= s1;` behind `if rising_edge(clk)` is an `n_flop` with 2 stages, and one
+  flop is `no_synchronizer`, with any name. All verdicts apply: `gray`, `handshake`, `logic_in_chain`
+  and the others, also in a mix of both languages. A concurrent assignment and a process without a
+  clock are followed in the same way: `t <= a_q and e;` in front of the flops is `logic_before_sync`.
+  - The clocked forms are `if rising_edge(clk)` (or any [form of the edge](#vhdl-process-clock)) alone,
+    in an `elsif` or in an `else` behind an asynchronous reset, several of them in a row, and one
+    `wait until` at the start or the end of the process.
+  - A conversion (`std_logic_vector(x)`, `to_x01(x)`, `unsigned'(x)`) is a copy. So are `s <= s(0) &
+    d;` (also as a concurrent assignment), each element of `for i in 1 to 3 loop s(i) <= s(i - 1);
+    end loop;` and a delay (`after 1 ns`).
+  - A variable counts as what it was given on each way to the place that reads it: `v := a_q; s1 <=
+    v;` copies `a_q`. A counter in a variable is logic.
+  - **Not understood**, so that the crossing stays `unknown` or is judged by its name: a process with
+    a variable that is a stage itself (`s2 <= v; v := a_q;`), a call of a procedure, `force`, an
+    assignment outside of the edge that is no reset branch, and an edge inside of another condition
+    (`if en = '1' then if rising_edge(clk) then`).
 - <a id="vhdl-process-clock"></a>**The clock of a VHDL process (#646)** is the net of a
   `rising_edge` or `falling_edge` call, or the one whose event an `if`, an `elsif`, a
   conditional assignment or a `wait until` tests beside its level: `clk'event and clk = '1'`,
@@ -1779,7 +1794,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
 
   In 1 and 2 a label comes before `all` before `others`. `use entity`, `use configuration` and
   `use open` are read, and `port map` where it renames ports. Every configuration declaration of
-  the design counts, whichever is elaborated. Where two of them, or the iterations of a loop
+  the design counts, whichever is elaborated. Where two of them, or the iterations of
   (`for g(0)`), bind one instance to different entities, it has an edge to each at confidence
   0.6, and crossings of all of them are listed, in every iteration. An index that is no number
   (`for g(k)`) may leave iterations out, unless it is the range of the loop as written there.
@@ -2175,9 +2190,15 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   vector with a reset synchronizer per bit lists only the bits used on another clock.
   - A bit is known by a constant index or range, also with a parameter, by the variable of a
     generate loop with known bounds around an instance, and by a member of a `struct`
-    declared in place or by a `typedef`. All else reads or writes the whole net: a run-time index, the variable of
-    a procedural loop, a member of a `union`, a sum that may wrap (`v[1'b1 + 1'b1]`), a net
+    declared in place or by a `typedef`. All else reads or writes the whole net: a run-time index, a member of a `union`, a sum that may wrap (`v[1'b1 + 1'b1]`), a net
     with several declarations, and a port with other dimensions than the net on it.
+  - <a id="process-loops"></a>**A `for` or `foreach` loop in a process counts as its iterations
+    (#797).** With `for (int i = 0; i < 4; i++) begin m[i] = a[i]; m[i+4] = b[i]; end`, `m[5]` is of
+    `b[1]` only. The loop may count up or down by any constant step, as may a generate loop, and
+    its bounds may be parameters. The index counts as not known, so that it takes the whole net, in
+    a loop that ends on a signal or on a second condition (`i < 4 && en`), where the body writes the
+    variable, behind the loop, for more than 256 values in one statement, and where the bit goes
+    through a variable of the process (`t = a[i]; m[i] = t;`).
   - <a id="parameter-values"></a>**A parameter with several values stands for the bits it
     selects in all instances of its module (#753).** `rx #(.K(2)) u0` and `rx #(.K(3)) u1` read
     `w[2]` and `w[3]` through `w[K]`: no crossing if both are written on the clock of the reader.
@@ -2198,18 +2219,19 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     In a generate loop, a copy of the genvar in an `int` (`automatic int k = g;`) counts as the
     genvar; a shorter variable may be the same in two iterations and does not.
   - **A bit without a writer in the graph keeps its rows.** Something may write it in a way
-    that the graph does not record: a black box. A constant
-    (`assign v[1] = 1'b0;`) looks the same and keeps them, too. A value in the
-    declaration (`logic [1:0] v = 0;`) or in an `initial` block is no writer.
+    that the graph does not record: a black box. A constant is known (#798): behind
+    `assign v = {a, 1'b0};`, `assign v[0] = 1'b0;` or `v <= a & '0';`, a flop that reads `v[0]` has no row. One that
+    goes through an operator (`{a, 1'b0} ^ {1'b0, b}`) looks like a value that is not known and
+    keeps it. A value in the declaration (`logic [1:0] v = 0;`) or in an `initial` block is no writer.
   - **A copy is followed bit by bit (#664)**: `assign v = {b, a};`, `assign {y, x} = v;`,
     `assign v = x;`, `assign v[1:0] = ~x[2:1];`, the same in a generate loop (`assign v[g] =
     x[g];`), and in an `always_comb` or `always @*` without `if`, `case`, a loop, a call or a
     local variable in the copy. A concatenation on a port (`.d({b, a})`, `.q({y, x})`) is
     such a copy too, but not on an instance array. The places count from the right end, whatever the
     ranges (`[0:3]`, `[7:4]`). It takes nets, parts with constant bounds, constants with a size,
-    `~` and concatenations of these, and both sides must have the same, known width. Else each
+    `~`, concatenations of these and `{3{...}}` with a number, and both sides must have the same, known width. Else each
     bit of the target takes all of the source, as before: an operator, `!`, a cast, a
-    replication, `{<<{x}}`, a sign or zero extension, an unknown width, a range against the
+    replication with a parameter, `{<<{x}}`, a sign or zero extension, an unknown width, a range against the
     direction of its net, a run-time index, or a target that the same statement or block also
     writes in another way.
   - **An `` `ifdef `` inside a statement (#664)** may give a compile other bits than the text that
@@ -2260,8 +2282,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     `t <= (a => x, b => y);`), through a port of the type as well.
     The whole net counts behind a run-time index, a variable that a loop or a procedure changes
     or that keeps its value from the run before, a constant with no value in the build (its
-    package gives it in the body, or a function makes it), a constant of a block, a copy in a
-    process, and where fields of a record stand side by side (`w <= r.a & r.b;`) or a field that is
+    package gives it in the body, or a function makes it), a constant of a block, and where fields of a record stand side by side (`w <= r.a & r.b;`) or a field that is
     a vector is copied to another net (`w <= r.d;`).
   - Not told apart (#664): a `union` in a copy, and two `` `ifdef `` branches that connect two
     bits of one net to a port. Their false rows stay.
