@@ -137,7 +137,7 @@ import json
 import re
 from bisect import bisect_left
 from collections import defaultdict
-from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Container, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
 from itertools import product
@@ -440,6 +440,27 @@ _CASE_ITEM_TYPES = frozenset(
 #: One blocking assignment's value as the register-transfer facts see it
 #: (#261): ``(op, data roots, index roots)``.
 _BlockingDef = tuple[str, tuple[str, ...], tuple[str, ...]]
+#: What a clocked process gives a net: ``(lhs, op, data roots, index roots)``.
+_Fact = tuple[str, str, tuple[str, ...], tuple[str, ...]]
+#: Where a variable of a process is not followed in statement order (#801).
+_OUT_OF_ORDER_TYPES = frozenset(
+    {
+        "assignment_pattern",
+        "bit_select",
+        "class_new",
+        "constant_range",
+        "function_subroutine_call",
+        "inc_or_dec_expression",
+        "indexed_range",
+        "loop_statement",
+        "method_call",
+        "par_block",
+        "select",
+        "streaming_concatenation",
+        "subroutine_call_statement",
+        "tf_call",
+    }
+)
 #: The blocking assignments that may reach a point of a clocked process:
 #: name -> (their values, whether the register's value may still reach).
 _BlockingState = dict[str, tuple[frozenset[_BlockingDef], bool]]
@@ -1102,6 +1123,10 @@ class _Walker(_WalkerBase[_Scope]):
         #: not tell what is meant in the process (:meth:`_find_homonyms`).
         self._homonyms: dict[str, list[tuple[int, int]]] = {}
         self._inline_blocking: set[str] = set()
+        #: The variables of the clocked process at hand that are followed (#801), and what the
+        #: declarations of them load: :meth:`_followed_variables`.
+        self._followed: dict[str, TSNode | None] = {}
+        self._followed_made: set[_Fact] = set()
         #: Package subroutines of other files (``pkg.name`` -> its declarations)
         #: a process may call (#284, #576), parsed on first use.
         self._extern_tasks: Mapping[str, str | Sequence[PackageTask]] = extern_tasks or {}
@@ -5298,13 +5323,21 @@ class _Walker(_WalkerBase[_Scope]):
                     placed.add((call.id, id(callee.sub)))
         walked = {at: each for at, each in walked.items() if any(each)}
         inlines = [inline for each in walked.values() for inline in each if inline is not None]
-        if clocked and (inlines or any(a.type in _BLOCKING_TYPES for a in assignments)):
+        followed = self._followed_variables(body, assignments, locals_) if clocked else {}
+        lost: set[str] = set()
+        if clocked and (inlines or any(a.type in _BLOCKING_TYPES for a in assignments) or followed):
             # #261: a read after a blocking assignment sees its value, not a register.
             self._inlines, self._inline_blocking = walked, set()
+            self._followed, self._followed_made = followed, set()
             try:
-                self._blocking_walk(body, {}, locals_, facts)
+                self._blocking_walk(body, {}, locals_ - followed.keys(), facts)
             finally:
-                self._inlines = {}
+                self._inlines, self._followed = {}, {}
+            if followed:
+                kept = locals_ - followed.keys()
+                alone = {fact for a in assignments for fact in self._assign_facts(a, kept)}
+                facts |= self._followed_made
+                facts, lost = _without_variables(facts, followed.keys(), alone)
             blocking = {
                 lhs
                 for a in assignments
@@ -5349,7 +5382,10 @@ class _Walker(_WalkerBase[_Scope]):
             [lhs, op, list(data), list(index)] for lhs, op, data, index in sorted(facts)
         ]
         self._loop_index_facts(proc, body)
-        if clocked and (held := self._local_reads(assignments, calls, inlines, locals_)):
+        held = lost
+        if clocked:
+            held |= self._local_reads(assignments, calls, inlines, locals_, followed.keys())
+        if held:
             proc.attrs["local_reads"] = sorted(held)
         self._note_copies(proc, assignments, clocked, spelled, inlines)
         if shifts := {part for a in assignments if (part := self._shifted(a))}:
@@ -5368,6 +5404,8 @@ class _Walker(_WalkerBase[_Scope]):
         self._collect_signal_idents(body, idents, skip=frozenset({"event_control"}))
         if not clocked:  # in `made`
             in_assign.update(n.id for value in self._first_values(body) for n in self._names(value))
+        first = [value for value in followed.values() if value is not None]
+        in_assign.update(n.id for value in first for n in self._names(value))
         cond = {self._hier_root(n) for n in idents if n.id not in in_assign}
         cond = _through(cond, made).keys() - locals_
         cond |= self._loop_sources(assignments) - locals_
@@ -5418,11 +5456,12 @@ class _Walker(_WalkerBase[_Scope]):
         calls: Sequence[tuple[TSNode, _Callee, _CallFlow]],
         inlines: list[_Inline],
         locals_: set[str],
+        followed: Collection[str],
     ) -> set[str]:
         """What the variables of a clocked process, and of the tasks written in place, are
-        made of: its facts name neither these nor where they go (#767)."""
+        made of: its facts name neither these nor where they go (#767). Not those *followed*."""
         out: set[str] = set()
-        own = locals_ - self._own_loops
+        own = locals_ - self._own_loops - set(followed)
         frames: list[tuple[list[TSNode], set[str], Mapping[str, str], set[str]]]
         frames = [(assignments, own, {}, set())]
         for inline in inlines:
@@ -5440,6 +5479,55 @@ class _Walker(_WalkerBase[_Scope]):
             if not own.isdisjoint(self._root_name(n) for n in flow.driven):
                 out |= flow.data | flow.selects | flow.effects.reads
         return out - locals_ - {""}
+
+    def _followed_variables(
+        self, body: TSNode, assignments: list[TSNode], locals_: set[str]
+    ) -> dict[str, TSNode | None]:
+        """The variables of the clocked process *body* that :meth:`_blocking_walk` follows like
+        those of the module (#801), each with the declaration that gives it a value, if any.
+
+        Each mention of one is a value or a target of an assignment, outside of loops, calls
+        and indices; all else stays in :meth:`_local_reads`."""
+        out: dict[str, TSNode | None] = {}
+        decls: list[TSNode] = []
+        self._find_all(body, frozenset({"variable_decl_assignment"}), decls)
+        for decl in decls:
+            name = self._identifier(decl)
+            plain = name in locals_ and self._child(decl, "unpacked_dimension") is None
+            if plain and name not in self._own_loops and self._in_order(decl, body):
+                out[name] = decl if self._child(decl, "expression") is not None else None
+        if not out:
+            return out
+        values = [node for node in out.values() if node is not None]
+        inside = {a.id for a in [*assignments, *values]}
+        for node in self._names(body):
+            name = self._hier_root(node)
+            if name in out and not self._in_order(node, body, inside):
+                del out[name]
+        for name, value in list(out.items()):
+            if value is not None and any(self._hier_root(n) in locals_ for n in self._names(value)):
+                del out[name]  # ``logic w = v;``
+        # Nor what another variable takes that is not followed: an index may be made of it.
+        taken = [{self._hier_root(n) for n in self._names(a)} for a in assignments]
+        others = locals_ - out.keys()
+        while lost := {n for names in taken if names & others for n in names & out.keys()}:
+            others |= lost
+            for name in lost:
+                del out[name]
+        return out
+
+    @staticmethod
+    def _in_order(node: TSNode, body: TSNode, inside: Collection[int] = ()) -> bool:
+        """Whether *node* is in no loop, call, index or ``fork`` of the process *body*, and in
+        one of the assignments *inside*, if there are any."""
+        found = not inside
+        at: TSNode | None = node
+        while at is not None and at.id != body.id:
+            if at.type in _OUT_OF_ORDER_TYPES:
+                return False
+            found = found or at.id in inside
+            at = at.parent
+        return found
 
     # -- what the variables of a combinational process are made of (#767) ----
 
@@ -5844,6 +5932,17 @@ class _Walker(_WalkerBase[_Scope]):
             if kind == "inc_or_dec_expression" or _STEP_RE.search(self._text(node)) is None:
                 return state
             return self._blocking_children(node, state, locals_, facts)  # ``q <= s++``
+        if kind == "variable_decl_assignment" and self._followed:
+            name = self._identifier(node)
+            value = self._child(node, "expression")
+            if value is not None and name in self._followed:
+                made = self._rhs_facts(value)
+                self._followed_made.add((name, *made))
+                around = node.parent.parent if node.parent is not None else None
+                lifetime = self._child(around, "lifetime") if around is not None else None
+                if lifetime is not None and self._text(lifetime).strip() == "automatic":
+                    state[name] = (frozenset({made}), False)
+            return state
         if kind in ("tf_call", "method_call_body") and node.id in self._inlines:
             # #272: the task's body, in place of the call
             outs = [
@@ -8418,6 +8517,41 @@ def _merged(one: _Parts, other: Mapping[str, set[str]]) -> _Parts:
     for name, parts in other.items():
         out.setdefault(name, set()).update(parts)
     return out
+
+
+def _without_variables(
+    facts: set[_Fact], names: Collection[str], written: set[_Fact]
+) -> tuple[set[_Fact], set[str]]:
+    """The *facts* of the nets of a clocked process, without those of its variables *names*,
+    and what only goes into such a variable. Where a value may be one of an earlier edge, it is
+    logic of all that the variable is given. *written*: the facts of the assignments alone."""
+    given: dict[str, set[str]] = {name: set() for name in names}
+    for lhs, _op, data, index in facts:
+        if lhs in given:
+            given[lhs].update(data, index)
+    changed = True
+    while changed:
+        changed = False
+        for held in given.values():
+            more = {source for name in held & given.keys() for source in given[name]} - held
+            changed = changed or bool(more)
+            held |= more
+    out: set[_Fact] = set()
+    for lhs, op, data, index in facts:
+        if lhs in given:
+            continue
+        taken = {*data, *index}
+        if through := taken & given.keys():
+            for name in through:
+                taken |= given[name]
+            out.add((lhs, "logic", tuple(sorted(taken - given.keys())), ()))
+        elif lhs in data and (lhs, op, data, index) not in written:
+            # Its own value, through a variable: it may hold it or shift it.
+            out.add((lhs, "logic", data, index))
+        else:
+            out.add((lhs, op, data, index))
+    used = {name for _lhs, _op, data, index in out for name in (*data, *index)}
+    return out, {name for held in given.values() for name in held} - given.keys() - used
 
 
 def _through(names: Iterable[str], made: Mapping[str, _Source]) -> _Parts:

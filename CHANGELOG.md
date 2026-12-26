@@ -33,6 +33,11 @@ the major version, and schema changes ship with a migration.
   The records cost more tokens than reading the module's file (`bench context`: 33.7% more for
   `apb4_register_bank`); the lines cost 83.4% less than that. `--verbose` prints what was printed
   before, unchanged. No schema or IR version change, and no rebuild.
+- **A value that goes through a variable of a clocked SystemVerilog process is no logic (#801).**
+  `automatic logic v; v = a_q; s1 <= v; s2 <= s1;` read `logic_in_chain`; it is an `n_flop`, as with a
+  `v` of the module. A variable that is also used in a condition, an index, a loop or a call, or that
+  may hold a value of an earlier edge, counts as logic, as before. No schema or IR version change;
+  needs a rebuild, which `update` does.
 - **A gray code that is written with a concatenation is recognized (#800).** A correct pointer behind
   `gray <= bin ^ {1'b0, bin[3:1]}` or `gray <= {bin[3], bin[3:1] ^ bin[2:0]}` read
   `multi_bit_n_flop`; it is `gray` now, as behind `bin ^ (bin >> 1)`. A vector whose range the tool
