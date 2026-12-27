@@ -613,10 +613,9 @@ class SqliteStore:
         The loaded result is identical to a full ``save()`` of the same graph;
         this is the contract ``test_update_graph_matches_full_rebuild`` pins.
 
-        A scoped write (*touched_files* and *affected_srcs*) that changes no
-        node or edge, with *summary_inputs* equal to the stored
+        A write that changes no node or edge, with *summary_inputs* equal to the stored
         :data:`SUMMARY_INPUTS_META`, leaves the derived data as it is and says
-        so (:attr:`derived_kept`, #454). After any other write the caller must
+        so (:attr:`derived_kept`, #454, #817). After any other write the caller must
         refresh it, and end with :meth:`save_summaries` or
         :meth:`mark_summaries_current`.
         """
@@ -684,6 +683,18 @@ class SqliteStore:
             self.last_write_stats = stats
         finally:
             conn.close()
+
+    def holds(self, graph: nx.MultiDiGraph, summary_inputs: str) -> bool:
+        """Whether every node and edge of the whole design *graph* is stored, and no
+        other, and the derived data is current for *summary_inputs* (#817): then it
+        need not be computed again. Stops at the first difference."""
+        if graph.graph.get(PARTIAL_GRAPH) or not self.db_path.is_file():
+            return False
+        try:
+            with self._connect() as conn:
+                return _derived_current(conn, summary_inputs) and _holds_rows(conn, graph)
+        except (SchemaVersionError, sqlite3.Error):
+            return False  # the write that follows deals with it
 
     @property
     def derived_kept(self) -> bool:
@@ -1960,12 +1971,16 @@ def _apply_delta(
         rows = [row for row, count in new_refs.get(file, Counter()).items() for _ in range(count)]
         conn.executemany("INSERT INTO ref_index VALUES (?, ?, ?, ?, ?)", rows)
 
+    # Before the summaries are written: what is stored counts (#817).
+    kept = not (node_upserts or node_deletes or edge_srcs_rewritten)
+    kept = kept and _derived_current(conn, summary_inputs)
     _refresh_small_tables(conn, root, options_hash, discrepancies, summaries)
 
     return {
         "nodes_upserted": len(node_upserts),
         "nodes_deleted": len(node_deletes),
         "edge_srcs_rewritten": edge_srcs_rewritten,
+        "derived_kept": int(kept),
     }
 
 
@@ -2250,6 +2265,26 @@ def _derived_current(conn: sqlite3.Connection, summary_inputs: str | None) -> bo
     if row is None or row[0] != summary_inputs:
         return False
     return {name for (name,) in conn.execute("SELECT name FROM summaries")} == set(BUILDERS)
+
+
+def _holds_rows(conn: sqlite3.Connection, graph: nx.MultiDiGraph) -> bool:
+    """Whether the stored nodes and edges are those of *graph*."""
+    count = 0
+    for row in conn.execute("SELECT * FROM nodes"):
+        count += 1
+        if row[0] not in graph or _node_row(row[0], graph.nodes[row[0]]) != row:
+            return False
+    if count != graph.number_of_nodes():
+        return False
+    (count,) = conn.execute("SELECT COUNT(*) FROM edges").fetchone()
+    if count != graph.number_of_edges():
+        return False
+    edges = Counter(_edge_row(src, dst, data) for src, dst, data in graph.edges(data=True))
+    for row in conn.execute("SELECT src, dst, kind, confidence, attrs, unit FROM edges"):
+        if not edges[row]:
+            return False
+        edges[row] -= 1
+    return True
 
 
 def _same_but_derived(stored: Counter[tuple[Any, ...]], new: Counter[tuple[Any, ...]]) -> bool:

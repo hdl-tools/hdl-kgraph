@@ -325,6 +325,7 @@ def test_save_incremental_touches_only_changed_node_rows(store) -> None:
         "nodes_upserted": 1,
         "nodes_deleted": 0,
         "edge_srcs_rewritten": 0,
+        "derived_kept": 0,  # a row changed (#817)
     }
 
 

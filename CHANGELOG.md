@@ -771,6 +771,10 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A comment-only edit keeps the summaries where the whole design is linked again (#817).** With a
+  VHDL file, a `bind`, a configuration or `--enrich`, `update` computed the clock, CDC, RDC and other
+  design-wide summaries again although no row had changed. Now it compares the rows first, as the
+  incremental link does (#454). No schema or IR version change.
 - **VHDL flops in a generate loop are stages (#813).** In `for i in 0 to 3 generate` the parameter in
   `m(i) <= aw(i); z(i) <= m(i);` was taken for a run-time index, so the crossing read
   `logic_in_chain`; behind a copy (`w(i) <= aw(i);`) it read `logic_before_sync`. Now it is judged as
