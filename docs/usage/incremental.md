@@ -124,6 +124,7 @@ changed. It keeps them only when all of these hold:
   stored: ids, names, files, line numbers, confidences and attributes. SDC and
   XDC commands, guards and objects are nodes and edges too. Comments and white
   space change no row; an edit that moves a line does.
+  This is so whether the link was incremental or not (#817).
 - **The settings are the same:** `[build].top`, and `[cdc]` `static`,
   `same_clock` and `async_groups`, in the same order.
 - **The tool is the same**: after an upgrade `update` rebuilds everything
@@ -210,9 +211,18 @@ The parse is always incremental; the pass-2 *link* re-resolves only the dirty
 closure except in these cases, which still re-link the whole design (the
 reason is reported as `incremental_link_skipped` in the build report):
 
-- the design contains **VHDL** (library/architecture scoping is not modeled yet);
-- it contains VHDL **configuration** bindings;
-- the build is **enriched** (`--enrich`).
+- the design contains **VHDL** (library/architecture scoping is not modeled);
+- it contains a SystemVerilog **`bind`** or a VHDL **configuration**;
+- the build is **enriched** (`--enrich`);
+- the edited file declares **variables of a package** (#573), or now other **constants** of one
+  than before (#587);
+- a **hierarchical name** leads through a unit of the edited file (#571);
+- the edited file has a port that can be of an **interface** behind another port (#542);
+- a filelist compiles the files **in another order** (#581).
+
+That is planned to stay so (#90): on a real design the analysis after the link takes nearly all
+of the time, and a dependency that `update` missed would leave an old edge. An edit that changes
+no row skips that analysis [here, too](#when-the-summaries-are-kept-454).
 
 Flow scripts and test benches do **not** force a full re-link (#90). SDC/XDC,
 UPF, Tcl flow scripts, Perl generators, SLN scenarios and cocotb tests resolve

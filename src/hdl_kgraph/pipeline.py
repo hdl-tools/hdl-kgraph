@@ -2304,18 +2304,19 @@ def _execute(
     # The bounded-link path has only a partial graph in memory, so it defers the
     # summaries: they are recomputed from the written DB via the SQL-native scans
     # below (summaries=None tells save_incremental to leave the table untouched).
-    summaries: dict[str, str] | None
-    if report.bounded_link:
-        summaries = None
-    else:
-        summaries = {
-            name: json.dumps(p)
-            for name, p in build_summaries(
-                graph, options.top, options.static, options.same_clock, options.async_groups
-            ).items()
-        }
-    opts_hash = options_hash(base, options, inputs)
+    # Nor are they computed where the link gave the stored rows (#817).
+
+    def summaries_of_graph() -> dict[str, str]:
+        built = build_summaries(
+            graph, options.top, options.static, options.same_clock, options.async_groups
+        )
+        return {name: json.dumps(payload) for name, payload in built.items()}
+
     inputs_key = summary_inputs(options)
+    summaries: dict[str, str] | None = None
+    if not report.bounded_link and not (incremental and store.holds(graph, inputs_key)):
+        summaries = summaries_of_graph()
+    opts_hash = options_hash(base, options, inputs)
     if incremental:
         # Scope the delta write to the dirty closure only when the link was
         # incremental — a full re-link fallback can touch any clean edge, so
@@ -2360,6 +2361,8 @@ def _execute(
             # Now the DB reflects the delta: recompute the whole-design summaries
             # out-of-core (M12.5 SQL scans) and read the graph counts back.
             _refresh_summaries_and_counts_from_db(store, report, options)
+        elif summaries is None:  # another process wrote the database since (#817)
+            store.save_summaries(summaries_of_graph(), inputs_key)
         else:
             store.mark_summaries_current(inputs_key)
     else:
