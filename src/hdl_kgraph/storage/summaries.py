@@ -949,6 +949,16 @@ def _assign_gates(conn: sqlite3.Connection) -> list[clocks.Gate]:
     return sorted(out)
 
 
+def _assign_muxes(conn: sqlite3.Connection) -> list[clocks.Mux]:
+    """SQL twin of ``clocks.assign_muxes`` (#819): only PROCESS rows carrying
+    ``mux_terms``."""
+    procs, refs = _fact_processes(conn, "mux_terms")
+    out: list[clocks.Mux] = []
+    for pid, attrs in procs.items():
+        out.extend(clocks.muxes_of(pid, attrs, refs.get(pid, [])))
+    return sorted(out)
+
+
 def _process_branches(conn: sqlite3.Connection) -> dict[str, Branches]:
     """SQL twin of ``clocks._process_branches`` (#737)."""
     rows = conn.execute(
@@ -1778,6 +1788,10 @@ class SharedViews:
         return _assign_gates(self._conn)
 
     @functools.cached_property
+    def muxes(self) -> list[clocks.Mux]:
+        return _assign_muxes(self._conn)
+
+    @functools.cached_property
     def selects(self) -> list[clocks.SelectBinding]:
         return _select_bindings(self._conn)
 
@@ -1877,21 +1891,23 @@ class SharedViews:
         inactive: clocks.SdcInactive | None = None,
         taken: Compile | None = None,
         apart: Iterable[str] = (),
+        muxed: tuple[clocks.Gate, ...] = (),
     ) -> clocks.AliasView:
         """:func:`clock_view_sql`; ``None`` decides the SDC guards without tops,
-        and takes the compile without defines (#639)."""
+        and takes the compile without defines (#639). *muxed* are the tied muxes
+        (#819, :func:`~hdl_kgraph.graph.clocks.tied_muxes`)."""
         conn = self._conn
         if inactive is None:
             inactive = _sql_sdc_inactive(conn)
         taken = taken or self.compiles.default
-        key = (inactive.key, taken, tuple(sorted(apart)))
+        key = (inactive.key, taken, tuple(sorted(apart)), muxed)
         if key not in self._clock_views:
             view = self._clock_views[key] = clocks.alias_view(
                 taken.bindings(self.bindings),
                 _edge_pairs(conn, EdgeKind.CLOCKED_BY),
                 lambda: _SqlHierarchy(conn, present=taken.present),
                 taken.copies(self.copies, self.skipped_copies),
-                taken.driving(self.gates),
+                [*taken.driving(self.gates), *muxed],
                 lambda: taken.driving(_process_edges(conn, EdgeKind.DRIVES)),
                 taken.bindings(self.selects),
                 self.sdc_paths(inactive),
@@ -3128,6 +3144,12 @@ def _cdc_suspects(
     )
     if ties.apart(scope.modules, view):
         view = views.clock_view(inactive, taken, scope.modules)
+    # A clock mux whose select is tied passes the clock it picks (#819).
+    pins = [n for n, by in named.items() if scope.pin(n, by)]
+    held = ties.Ties(first, pins, scope).held(view).roots
+    muxed = clocks.tied_muxes(view, taken.driving(views.muxes), held)
+    if muxed:
+        view = views.clock_view(inactive, taken, scope.modules, muxed)
 
     reach: list[BitReach] = []
 
@@ -3194,7 +3216,7 @@ def _cdc_suspects(
     # The modules whose instances the verdicts have to tell apart (#656).
     settled = shared_cells.settle(
         view,
-        lambda cells: views.clock_view(inactive, taken, [*scope.modules, *cells]),
+        lambda cells: views.clock_view(inactive, taken, [*scope.modules, *cells], muxed),
         analyse,
         bindings,
         linked,
