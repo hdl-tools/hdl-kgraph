@@ -4198,6 +4198,11 @@ Per task, median of 4 repetitions:
   The list changes only what it names; the fixture `tests/fixtures/cdc_quasi_static` covers it. The
   repository of the design above was not re-measured for this change.
 
+  **Mux and gate qualifiers (#821).** Base a6d3b2ad (#830), on the three public FPGA designs of #822 below.
+  Every clock summary is byte-identical: cdbus 27 CDC entries / 22 unsynchronized, xfcp 32 / 21, ossc 13 / 8;
+  none of them qualifies crossing data with a synchronized select through a hold mux or a gate. The
+  repository of the design above was not re-measured for this change.
+
   **Tied clock muxes (#819).** Base 921af97 (#829), on the three public FPGA designs of #822 below, each
   built again with the base and with the change: every clock summary is byte-identical (cdbus 27 CDC
   entries / 22 unsynchronized / 6 domains, xfcp 32 / 21 / 9, ossc 13 / 8 / 4). Pass 1 finds 4 muxes of two

@@ -1507,6 +1507,7 @@ _FIXTURE_SETS = [
     ["sdc_input_delay/top.sv", "sdc_input_delay/top.sdc"],
     ["cdc_quasi_static/top.sv"],
     ["cdc_tied_clock_mux/top.sv", "cdc_tied_clock_mux/top.sdc"],
+    ["cdc_gate_qualifier/top.sv"],
     # #820: a net read only as an asynchronous reset is no CDC data read.
     ["cdc_async_reset/top.sv", "cdc_async_reset/top_vhdl.vhd"],
 ]
