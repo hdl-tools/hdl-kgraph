@@ -799,6 +799,13 @@ the major version, and schema changes ship with a migration.
   a clock, or whose select is untied, tied to both values or tied in only some instances of a module
   analysed as one, stays its own domain. Pass 1 records the mux (`mux_terms`); rebuild once for an
   older IR. No schema or IR version change.
+- **A hold mux or gate on a synchronized select qualifies the data it passes (#821).** Data
+  captured as `dout <= s2 ? data_a : dout` or `pq <= s2 & pulse_a`, with `s2` the synchronized
+  request, was listed as an unsynchronized `logic_in_chain` / `logic_before_sync` crossing although
+  `if (s2) dout <= data_a` was a `handshake`. Now the mux or gate is read like that enable: the
+  crossing is a `handshake` whose `via` names the request's synchronizer. A mux on the raw control,
+  data of another domain on both arms, data of a third clock, or a gated net used in logic stays
+  listed. No schema or IR version change.
 - **A comment-only edit keeps the summaries where the whole design is linked again (#817).** With a
   VHDL file, a `bind`, a configuration or `--enrich`, `update` computed the clock, CDC, RDC and other
   design-wide summaries again although no row had changed. Now it compares the rows first, as the
