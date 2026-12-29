@@ -800,6 +800,17 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **`tree` keeps generate scopes, and `--enrich` lists each instance once (#826).** `tree`
+  printed an instance in a generate block by its bare name, so the `u` of an `if (SEL)` branch,
+  the `u` of its `else` and a third `u` beside them read alike, and the branch not taken was
+  listed as a plain child. Now an instance reads with its blocks (`B.u`, `g[*].m`), one in an
+  `if`/`case` generate branch is marked `[conditional]`, and the `get_hierarchy` payload carries
+  `scope` / `conditional`, present only then. With `--enrich`, the slang overlay matched
+  elaborated instances by bare name, so each same-named instance took every copy: `tree` listed
+  three `m` with five `u` each and `discrepancies` reported `mid.u ... elaborates to 2 instances`
+  twice. It now matches by generate scope: an unrolled instance is listed as its copies
+  (`g[0].m`, `g[1].m`), one in a branch not taken is left out (`elaborated_count: 0`), and a
+  discrepancy names its scoped path (`top.g[*].m`).
 - **A clock mux whose select `set_case_analysis` ties passes the clock it picks (#819).** With
   `scan_mode` tied to 0, `assign gclk = scan_mode ? scan_clk : clk_n;` was a clock domain of its
   own, so a flop of `clk` read by a `gclk` flop was listed as an unsynchronized `clk -> gclk`

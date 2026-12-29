@@ -39,6 +39,14 @@ def jsonable(value: Any) -> Any:
     if isinstance(value, enum.Enum):
         return value.value
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        fields = dataclasses.fields(value)
+        if any(f.metadata.get("omit_default") for f in fields):
+            # A field marked so is left out while it holds its default (#826).
+            return {
+                f.name: jsonable(getattr(value, f.name))
+                for f in fields
+                if not (f.metadata.get("omit_default") and getattr(value, f.name) == f.default)
+            }
         return jsonable(dataclasses.asdict(value))
     if isinstance(value, dict):
         return {k: jsonable(v) for k, v in value.items()}
