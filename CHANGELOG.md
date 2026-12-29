@@ -791,6 +791,7 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- CDC: data qualified by a synchronized select through a hold mux (`s2 ? data_a : dout`) or a gate (`s2 & pulse_a`) in front of the capturing flop is now a `handshake`, like data captured under the same enable; it was listed as `logic_in_chain` or `logic_before_sync` (#821).
 - **A comment-only edit keeps the summaries where the whole design is linked again (#817).** With a
   VHDL file, a `bind`, a configuration or `--enrich`, `update` computed the clock, CDC, RDC and other
   design-wide summaries again although no row had changed. Now it compares the rows first, as the
