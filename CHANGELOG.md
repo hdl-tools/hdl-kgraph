@@ -11,6 +11,12 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **`query cdc --all` lists every crossing (#825).** `query cdc` answers from the stored summary,
+  which keeps 50 entries, and there was no way to get the rest short of loading the graph and
+  calling `cdc_report`. `--all` (also with `--json`) computes the summary again from the database
+  with the settings it was built with, uncapped, without a full graph load. A cut list now names the
+  option: ``listing 50 crossing(s), spread over clock pairs (`query cdc --all` lists every one)``. No
+  schema or payload change.
 - **A warning where a macro picks a clock and another build has another text of it.** With
   `` `define CAP clk_b `` and `` `define CAP clk_a `` under `` `ifdef FPGA ``, ``@(posedge `CAP)`` is
   read as `clk_b` (#511), and a crossing that only the FPGA build has was missing without a word.

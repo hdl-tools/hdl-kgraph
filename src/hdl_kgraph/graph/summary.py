@@ -761,14 +761,22 @@ def select_listed(
     )
 
 
-def shape_cdc(active: list[dict[str, Any]], suppressed: list[dict[str, Any]]) -> dict[str, Any]:
+def shape_cdc(
+    active: list[dict[str, Any]], suppressed: list[dict[str, Any]], capped: bool = True
+) -> dict[str, Any]:
     """The CDC part of the ``clock_domains`` payload from per-occurrence suspect
-    dicts — shared by both builders so the counts cannot drift (#193)."""
+    dicts — shared by both builders so the counts cannot drift (#193).
+
+    With *capped* false (``query cdc --all``, #825) both lists are whole: no
+    entry is left out, so nothing is ``truncated`` or ``omitted``."""
+    cap = MAX_CDC_ENTRIES if capped else None
     ranked = _grouped(active)
     groups = [entry for entry, _ in ranked]
-    listed, omitted = select_listed(ranked, MAX_CDC_ENTRIES)
+    listed, omitted = select_listed(ranked, len(ranked) if cap is None else cap)
     ranked_suppressed = _grouped(suppressed)
-    listed_suppressed, omitted_suppressed = select_listed(ranked_suppressed, MAX_CDC_ENTRIES)
+    listed_suppressed, omitted_suppressed = select_listed(
+        ranked_suppressed, len(ranked_suppressed) if cap is None else cap
+    )
     return {
         "cdc_suspect_count": len(active),
         # Crossings with no recognized synchronizer, or an unsafe one (#190),
@@ -800,8 +808,8 @@ def shape_cdc(active: list[dict[str, Any]], suppressed: list[dict[str, Any]]) ->
             and not synchronizers.counts_unsynchronized(s["synchronizer"], s.get("conditional"))
         ),
         # Whether either list was cut at MAX_CDC_ENTRIES (#207).
-        "cdc_suspects_truncated": len(groups) > MAX_CDC_ENTRIES,
-        "cdc_suppressed_truncated": len(ranked_suppressed) > MAX_CDC_ENTRIES,
+        "cdc_suspects_truncated": cap is not None and len(groups) > cap,
+        "cdc_suppressed_truncated": cap is not None and len(ranked_suppressed) > cap,
         # What a cut list left out, per (clock pair, reason) group (#217).
         "cdc_suspects_omitted": omitted,
         "cdc_suppressed_omitted": omitted_suppressed,
@@ -903,8 +911,12 @@ def clock_summary(
     same_clock: Iterable[Iterable[str]] = (),
     async_groups: str = clocks.DEFAULT_ASYNC_GROUPS,
     compiles: Compiles | None = None,
+    capped: bool = True,
 ) -> dict[str, Any]:
     """The ``clock_domains`` tool payload: domains plus CDC suspects.
+
+    *capped* false lists every CDC entry, not the top
+    :data:`MAX_CDC_ENTRIES` (#825).
 
     A module instantiated on several clocks is analysed per instance path
     (#180); ``instance_contexts`` lists those modules and paths, and a crossing
@@ -1062,6 +1074,7 @@ def clock_summary(
             **shape_undecided(analyses, qual_of),
             **shape_derived(index, qual_of, name_of, labels),
         },
+        capped,
     )
 
 
@@ -1134,6 +1147,7 @@ def assemble_clock_payload(
     same_clock: dict[str, Any] | None = None,
     unmatched: dict[str, Any] | None = None,
     compiles: Mapping[str, Any] | None = None,
+    capped: bool = True,
 ) -> dict[str, Any]:
     """The ``clock_domains`` payload, in its key order — shared by the NetworkX
     and SQL builders, which supply per-occurrence suspect dicts. Keys added
@@ -1143,6 +1157,7 @@ def assemble_clock_payload(
     cdc = shape_cdc(
         [s for s in suspects if not s["declared_safe"]],
         [s for s in suspects if s["declared_safe"]],
+        capped,
     )
     payload: dict[str, Any] = {
         "cdc_analysis": analysis,

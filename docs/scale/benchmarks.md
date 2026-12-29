@@ -4192,6 +4192,13 @@ Per task, median of 4 repetitions:
   register that a crossing of one of their compiles ends at. Of 80 designs that were tried before the
   change, each fell back, and 67 such registers were missing.
 
+  **`query cdc --all` (#825).** Base 494ec90 (#818). On two public FPGA designs, `alexforencich/xfcp`
+  (`lib/eth/example/DE2-115`, 32 CDC entries) and `dukelec/cdbus` (`example/top_spi`, 27), both under the
+  cap, `query cdc --json --all` prints exactly what `query cdc --json` prints. It recomputes the clock
+  summary from SQLite: xfcp 6.1 s and 84 MB peak against 2.8 s and 51 MB from the stored summary, cdbus
+  1.6 s either way (one run each, wall clock, including the interpreter start). The repository of the
+  design above was not re-measured for this change.
+
   **Macros whose text a branch overrides (#771).** Base b05c432 (#755), on the whole repository of the design:
   every summary, node and edge is the same with and without `SYNTHESIS`, as the design has no such macro. A
   build takes 60.6 to 62.1 and 52.3 to 54.2 s of CPU time (59.3 to 61.9 and 52.4 to 53.7 s before; 2 runs side by
