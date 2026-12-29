@@ -926,7 +926,11 @@ def rdc_cmd(db_path: Path | None, as_json: bool) -> None:
     flops' domain mixes the foreign launcher in), marked AMBIGUOUS when a
     launcher or flop is clocked by several domains, the launch -> reset clocks,
     the launchers, the resets, how many flops, and the shortest path's depth
-    and first process. Review each finding (the exit code is always 0).
+    and first process. Then the data paths between flops of one clock under
+    different asynchronous resets, where the source's reset does not also
+    reset the reader (#823): one line per pair of registers, with the resets
+    on either side, the nets read and the first process on the way. Review
+    each finding (the exit code is always 0).
 
     Answered from the bounded out-of-core summary (the first 20 entries).
     """
@@ -946,8 +950,10 @@ def rdc_cmd(db_path: Path | None, as_json: bool) -> None:
         click.echo(warning)
     entries = keys.get("rdc_crossings", [])
     if not entries:
-        click.echo("no reset-domain crossings found")
+        if not keys.get("rdc_data_crossings"):
+            click.echo("no reset-domain crossings found")
         _rdc_not_listed(keys)
+        _rdc_data(keys)
         return
     click.echo(
         f"{keys['rdc_count']} reset-domain crossing(s), "
@@ -981,6 +987,34 @@ def rdc_cmd(db_path: Path | None, as_json: bool) -> None:
         )
         click.echo(f"    launched by {launchers}")
         click.echo(f"    resets {resets}: {e['flop_count']} flop(s), {path}")
+    _rdc_data(keys)
+
+
+def _rdc_data(keys: dict[str, Any]) -> None:
+    """The data paths between flops of one clock under different asynchronous
+    resets (#823), two lines each."""
+    entries = keys.get("rdc_data_crossings", [])
+    if not entries:
+        return
+    click.echo(
+        f"{keys['rdc_data_count']} data path(s) between flops of one clock under "
+        "different asynchronous resets"
+    )
+    if keys.get("rdc_data_crossings_truncated"):
+        click.echo(f"listing {len(entries)}")
+    for e in entries:
+        signals = ", ".join(e["signals"])
+        if e.get("signal_count"):
+            signals += f" (+{e['signal_count'] - len(e['signals'])} more)"
+        via = f" via {e['via']}" if e.get("via") else ""
+        click.echo(
+            f"RESET_DATA({', '.join(e['source_resets'])} -> {', '.join(e['reader_resets'])})"
+            f"  {e['clock']}"
+        )
+        click.echo(f"    {e['launcher']} -> {e['reader']} reads {signals}{via}")
+        if e.get("instances"):
+            more = e["instance_count"] - len(e["instances"])
+            click.echo(f"    in {', '.join(e['instances'])}" + (f" (+{more} more)" if more else ""))
 
 
 def _rdc_not_listed(keys: dict[str, Any]) -> None:

@@ -200,6 +200,11 @@ def test_query_clock_domains_json_is_bounded_payload(project: Path) -> None:
         "rdc_count",
         "rdc_flop_count",
         "rdc_crossings",
+        # Present only when flops of one clock under different asynchronous
+        # resets exchange data (#823): multi_instance_reset.sv's swapped
+        # resets, reset_assign_cond.sv's chain of rac_regs instances.
+        "rdc_data_count",
+        "rdc_data_crossings",
         # Present only when branches change a clock (#639): those of
         # clock_assign_ifdef.sv put another one on its net (#689).
         "ifdef_compiles",
