@@ -1503,6 +1503,8 @@ _FIXTURE_SETS = [
     ["vector_bits/unrecorded.sv"],
     # #749: synchronizer stages written in place in a generate loop.
     ["cdc_generate_stages/top.sv"],
+    # #822: primary inputs launched in their set_input_delay -clock.
+    ["sdc_input_delay/top.sv", "sdc_input_delay/top.sdc"],
 ]
 
 

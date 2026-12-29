@@ -2928,6 +2928,26 @@ def _clock_port_refs(conn: sqlite3.Connection, skip: Container[str] = ()) -> lis
     )
 
 
+def _input_delays(
+    conn: sqlite3.Connection, inactive: clocks.SdcInactive
+) -> list[clocks.InputDelay]:
+    """SQL twin of :func:`hdl_kgraph.graph.clocks.graph_input_delays` (#822):
+    what *inactive* holds is not read."""
+    skip = inactive.nodes
+    return sorted(
+        (str(src), str(clock), str(dst))
+        for src, clock, dst in conn.execute(
+            "SELECT e.src, json_extract(sn.attrs, '$.clock'), e.dst FROM edges e "
+            "JOIN nodes sn ON sn.id = e.src JOIN nodes dn ON dn.id = e.dst "
+            "WHERE e.kind = ? AND sn.kind = ? AND dn.kind = ? "
+            "AND json_extract(sn.attrs, '$.set_type') = 'input_delay' "
+            "AND json_extract(sn.attrs, '$.clock') IS NOT NULL",
+            (EdgeKind.CONSTRAINS.value, NodeKind.TIMING_CONSTRAINT.value, NodeKind.PORT.value),
+        )
+        if src not in skip and dst not in skip and clock
+    )
+
+
 def _constraint_objects(
     conn: sqlite3.Connection, inactive: clocks.SdcInactive
 ) -> tuple[list[clocks.ConstraintRow], list[clocks.ConstraintEdge]]:
@@ -3019,9 +3039,13 @@ def _cdc_suspects(
     facts = _SqlSyncFacts(conn)
     black_box = _sql_black_box_nets(conn, inactive)
     in_blocks = functools.cache(lambda: _sql_block_nets(conn, names.name, tops))
-    clocked = list(_process_edges(conn, EdgeKind.CLOCKED_BY))
+    # Input ports an SDC set_input_delay -clock launches in its clock (#822).
+    delay_clocked, delay_drives = clocks.input_delay_launchers(
+        _input_delays(conn, inactive), _clock_object_refs(conn, inactive), views.directions
+    )
+    clocked = list(_process_edges(conn, EdgeKind.CLOCKED_BY)) + delay_clocked
     reads = list(_process_edges(conn, EdgeKind.READS))
-    drives = list(_process_edges(conn, EdgeKind.DRIVES))
+    drives = list(_process_edges(conn, EdgeKind.DRIVES)) + delay_drives
     resets_whole = list(_process_edges(conn, EdgeKind.RESETS, whole=True))
     case_refs = _case_analysis_refs(conn, black_box, inactive) + (
         clocks.config_case_refs(

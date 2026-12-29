@@ -4192,6 +4192,16 @@ Per task, median of 4 repetitions:
   register that a crossing of one of their compiles ends at. Of 80 designs that were tried before the
   change, each fell back, and 67 such registers were missing.
 
+  **Input ports launched by `set_input_delay -clock` (#822).** Base 494ec90 (#818), on three public FPGA
+  designs with multi-clock SDC, each built from its project's source list: `dukelec/cdbus`
+  (`example/top_spi`), `alexforencich/xfcp` (`lib/eth/example/DE2-115`) and `marqs85/ossc`. Every clock
+  summary is unchanged (cdbus 27 suspects / 22 unsynchronized, xfcp 32 / 21, ossc 13 / 8): the constrained
+  inputs are read only by flops of the constraint's own clock (cdbus `sdi` on `spi_clk`), are `inout` (the
+  MDIO, SD and I2C pins of xfcp and ossc), or name a virtual clock (cdbus `vclk`). The ossc video inputs are
+  constrained inside `foreach_in_collection`, which is not read. No public design at hand reads a
+  constrained input in another clock; the fixture `tests/fixtures/sdc_input_delay` covers that case. The
+  repository of the design above was not re-measured for this change.
+
   **Macros whose text a branch overrides (#771).** Base b05c432 (#755), on the whole repository of the design:
   every summary, node and edge is the same with and without `SYNTHESIS`, as the design has no such macro. A
   build takes 60.6 to 62.1 and 52.3 to 54.2 s of CPU time (59.3 to 61.9 and 52.4 to 53.7 s before; 2 runs side by
