@@ -255,6 +255,7 @@ def clock_summary_sql(
     reset_reads: str | None = None,
     quasi_static: Iterable[str] | None = None,
     clock_cells: Sequence[clocks.ClockCell] | None = None,
+    implies: Sequence[tuple[str, str]] | None = None,
 ) -> dict[str, Any]:
     """The ``clock_domains`` tool payload (domains + CDC suspects) from SQLite.
 
@@ -278,7 +279,8 @@ def clock_summary_sql(
     the ``cdc_reset_reads`` meta key.
     *quasi_static* is the ``[cdc] quasi_static`` list (#827); ``None`` reads the
     ``cdc_quasi_static`` meta key. *clock_cells* is the ``[cdc] clock_cells``
-    list (#819); ``None`` reads the ``cdc_clock_cells`` meta key.
+    list (#819); ``None`` reads the ``cdc_clock_cells`` meta key. *implies* is
+    the ``[rdc] implies`` list (#823); ``None`` reads the ``rdc_implies`` meta key.
     """
     views = views or SharedViews(conn)
     quasi = list(configured_quasi_static(conn) if quasi_static is None else quasi_static)
@@ -294,6 +296,7 @@ def clock_summary_sql(
     if reset_reads is None:
         reset_reads = configured_reset_reads(conn)
     cells = configured_clock_cells(conn) if clock_cells is None else list(clock_cells)
+    pairs = configured_implies(conn) if implies is None else list(implies)
     clocked = conn.execute(
         "SELECT e.src, e.dst, e.confidence, n.name FROM edges e "
         "JOIN nodes n ON n.id = e.dst WHERE e.kind = ?",
@@ -321,6 +324,7 @@ def clock_summary_sql(
         reset_reads=reset_reads,
         quasi_static=quasi,
         clock_cells=cells,
+        implies=pairs,
     )
     view = index.view or view  # with the shared cells apart (#656)
     domain_objs = _clock_domain_objs(conn, view, clocked, names)
@@ -372,6 +376,7 @@ def clock_summary_sql(
             reset_reads=reset_reads,
             quasi_static=quasi,
             clock_cells=cells,
+            implies=pairs,
         )
         other_view = other.view or other_view
         nets = other_view.sources(flow)
@@ -398,6 +403,7 @@ def clock_summary_sql(
             fed,
             taken,
             found,
+            implies_nets=other.implies_nets,
         )
         clocks.note_undecided(other, undecided)
         clocks.note_through_passed(other, passed)
@@ -423,6 +429,7 @@ def clock_summary_sql(
         rdc_fed,
         others=other_resets,
         flow=flow,
+        implies_nets=index.implies_nets,
     )
     clocks.note_undecided(index, rdc_undecided)  # #314
     clocks.note_through_passed(index, rdc_passed)  # #340
@@ -557,6 +564,28 @@ def clock_cells_from_meta(raw: str | None) -> list[clocks.ClockCell]:
         (str(e[0]), str(e[1]), str(e[2]))
         for e in value
         if isinstance(e, list) and len(e) == 3 and all(isinstance(x, str) for x in e)
+    ]
+
+
+def configured_implies(conn: sqlite3.Connection) -> list[tuple[str, str]]:
+    """The ``[rdc] implies`` pairs (#823) a database was built with, from the
+    ``rdc_implies`` meta key; a database without it has none."""
+    return implies_from_meta(_meta_value(conn, "rdc_implies"))
+
+
+def implies_from_meta(raw: str | None) -> list[tuple[str, str]]:
+    """The ``rdc_implies`` meta value (#823, JSON ``[[reset, implied reset],
+    ...]``) as its pairs; a value that is not such a list is none."""
+    try:
+        value = json.loads(raw) if raw else []
+    except ValueError:
+        return []
+    if not isinstance(value, list):
+        return []
+    return [
+        (str(e[0]), str(e[1]))
+        for e in value
+        if isinstance(e, list) and len(e) == 2 and all(isinstance(x, str) for x in e)
     ]
 
 
@@ -1662,6 +1691,7 @@ def _rdc_keys(
     found: list[tuple[clocks.AliasView, list[rdc.RdcCrossing]]] | None = None,
     others: Sequence[rdc.Found] = (),
     flow: NetFlow | None = None,
+    implies_nets: Sequence[clocks.ImpliesNets] = (),
 ) -> dict[str, Any]:
     """The reset-domain-crossing keys (#225), mirroring
     :func:`hdl_kgraph.graph.rdc.graph_rdc_crossings` over SQLite;
@@ -1671,7 +1701,8 @@ def _rdc_keys(
     ``-through`` instance objects some crossing passes through (#340);
     *top_ports* are the false paths' top-level ``get_ports`` matches
     (#347); *fed* collects the pins the listed crossings only pass (#518);
-    *taken*, *found*, *others* and *flow* are of the other compiles (#639)."""
+    *taken*, *found*, *others* and *flow* are of the other compiles (#639);
+    *implies_nets* the ``[rdc] implies`` pairs' nets (#823)."""
     resets = conn.execute(
         "SELECT e.src, e.dst, e.confidence, json_extract(e.attrs, '$.is_async'), n.kind "
         "FROM edges e JOIN nodes n ON n.id = e.src WHERE e.kind = ?",
@@ -1752,6 +1783,7 @@ def _rdc_keys(
         flow,
         design,
         _apart_branches(conn),
+        implies_nets,
     )
     if passed is not None:
         passed |= safe.paths.passed
@@ -3167,6 +3199,7 @@ def _cdc_suspects(
     reset_reads: str = clocks.DEFAULT_RESET_READS,
     quasi_static: Iterable[str] = (),
     clock_cells: Sequence[clocks.ClockCell] = (),
+    implies: Sequence[tuple[str, str]] = (),
 ) -> tuple[list[dict[str, Any]], clocks.CdcIndex]:
     """CDC suspects through the oracle's own :func:`hdl_kgraph.graph.clocks.cdc_crossings`
     (per-process domains, the combinational bridge to a fixpoint (#213), #180
@@ -3406,6 +3439,16 @@ def _cdc_suspects(
     classes = clocks.add_sdc_same_clock(
         index, configured, declared, view, names.name, objects, misses, group_ambiguous
     )
+    implied = clocks.resolve_implies(
+        implies,
+        _sql_nets_named(conn),
+        lambda: _SqlHierarchy(conn),
+        names.name,
+        tops,
+        black_box,
+        in_blocks,
+    )
+    index.implies_nets = implied.nets
     masters = clocks.generated_masters(
         generated, view, objects, lambda: _SqlHierarchy(conn), names.name, tops
     )
@@ -3584,6 +3627,7 @@ def _cdc_suspects(
         unheld=found.unheld,
         quasi=quasi,
         cell_misses=[(clock_cells[i], n) for i, n in cell_misses],
+        implies=implied,
     )
     clocks.note_array_steps(index.unmatched, lambda: _sql_instance_arrays(conn))  # #427
     clocks.note_low_objects(

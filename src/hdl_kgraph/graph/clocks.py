@@ -11044,6 +11044,7 @@ UNMATCHED_SOURCES = (
     "quasi_static",  # #827: the config lists first
     "same_clock",
     "clock_cells",  # #819: the config lists first
+    "rdc_implies",  # #823
     "set_case_analysis",
     "sdc_same_clock",
     "sdc_clock",
@@ -11316,6 +11317,7 @@ def unmatched_names(
     unheld: Mapping[tuple[str, str], str] = MappingProxyType({}),
     quasi: QuasiStatic | None = None,
     cell_misses: Iterable[tuple[ClockCell, int]] = (),
+    implies: ResolvedImplies | None = None,
 ) -> list[dict[str, Any]]:
     """The names that match no net (#254), sorted by source
     (:data:`UNMATCHED_SOURCES`), then name, deduplicated: each ``[cdc]
@@ -11381,7 +11383,9 @@ def unmatched_names(
     builders. Each ``[cdc] clock_cells`` entry that passes no clock
     (*cell_misses*, :func:`cell_gates`, #819) is a ``clock_cells`` entry named by
     its cell pattern, with ``clock_in`` / ``clock_out`` and ``instances``, the
-    instances of the cell found."""
+    instances of the cell found. Each ``[rdc] implies`` pattern that matches no
+    net (*implies*, :func:`resolve_implies`, #823) is a ``rdc_implies`` entry
+    with its ``pair``."""
     rows: dict[tuple[Any, ...], dict[str, Any]] = {}
 
     def add(
@@ -11427,6 +11431,9 @@ def unmatched_names(
                 add("quasi_static", text.strip(), quasi.ambiguous.get(key))
     for (cell, clock_in, clock_out), found in cell_misses:  # #819
         add("clock_cells", cell, clock_in=clock_in, clock_out=clock_out, instances=found)
+    if implies is not None:  # #823
+        for pair, text in implies.misses:
+            add("rdc_implies", text, implies.ambiguous.get((pair, text)), pair=list(pair))
     for tc_id, pattern, file, line in decls:
         if (tc_id, pattern) not in matched:
             row = add(
@@ -12522,6 +12529,11 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
                 "connected by name to one net"
             )
             lines.append(f"[cdc] clock_cells cell {name!r} {seen}; it passes no clock")
+        elif source == "rdc_implies":  # #823
+            pair = " implies ".join(row.get("pair", []))
+            lines.append(
+                f"[rdc] implies pattern {name!r} {miss} (pair: {pair}); it implies nothing{hint}"
+            )
         elif source == "set_case_analysis":
             where = f"{row.get('file')}:{row.get('line')}"
             lines.append(
@@ -13027,6 +13039,9 @@ class CdcIndex:
     #: pattern's instance path, one sorted list per canonical group
     #: (:func:`same_clock_nets`), so the RDC view can match its own roots.
     same_clock_nets: list[list[SameClockNet]] = field(default_factory=list)
+    #: The nets of each ``[rdc] implies`` pair (#823, :func:`resolve_implies`),
+    #: for the RDC view to match in its own roots (:func:`implied_roots`).
+    implies_nets: list[ImpliesNets] = field(default_factory=list)
     #: The domain roots each group matched in this view (#248), sorted.
     same_clock_roots: list[list[str]] = field(default_factory=list)
     #: The crossings the groups hide (#248): whole :data:`Crossing` tuples of
@@ -14553,6 +14568,77 @@ def same_clock_nets(
     return out
 
 
+#: The nets of one ``[rdc] implies`` pair (#823): those of the asserting reset,
+#: then those of the reset it asserts (:func:`same_clock_nets` of each).
+ImpliesNets = tuple[list[SameClockNet], list[SameClockNet]]
+
+
+@dataclass
+class ResolvedImplies:
+    """The ``[rdc] implies`` pairs (#823) resolved (:func:`resolve_implies`)."""
+
+    #: One entry per pair, in the order given.
+    nets: list[ImpliesNets] = field(default_factory=list)
+    #: ``(pair, pattern)`` of each pattern that matches no net.
+    misses: list[tuple[tuple[str, str], str]] = field(default_factory=list)
+    #: The units of those that only named nets outside a top-level unit (#269).
+    ambiguous: dict[tuple[tuple[str, str], str], list[str]] = field(default_factory=dict)
+
+
+def resolve_implies(
+    pairs: Sequence[tuple[str, str]],
+    nets_named: Callable[[str, bool], Iterable[str]],
+    hierarchy: Callable[[], Hierarchy],
+    name_of: Callable[[str], str],
+    tops: Iterable[str] = (),
+    black_box: BlackBoxLookup | None = None,
+    blocks: Callable[[], BlockNets] | None = None,
+) -> ResolvedImplies:
+    """The nets of each ``[rdc] implies`` pair (#823), each pattern resolved like
+    a ``[cdc] same_clock`` member (:func:`same_clock_nets`). Shared by both
+    builders."""
+    out = ResolvedImplies()
+    if not pairs:
+        return out
+    misses: list[tuple[int, str]] = []
+    held: dict[tuple[int, str], list[str]] = {}
+    found = same_clock_nets(
+        [[text] for pair in pairs for text in pair],
+        nets_named,
+        hierarchy,
+        name_of,
+        tops,
+        misses,
+        black_box,
+        held,
+        blocks=blocks,
+    )
+    out.nets = [(found[2 * i], found[2 * i + 1]) for i in range(len(pairs))]
+    for i, text in misses:
+        key = (pairs[i // 2], text)
+        out.misses.append(key)
+        if (i, text) in held:
+            out.ambiguous[key] = held[(i, text)]
+    return out
+
+
+def implied_roots(
+    pairs: Iterable[ImpliesNets],
+    view: AliasView,
+    name_of: Callable[[str], str],
+    objects: SdcObjects,
+) -> dict[str, set[str]]:
+    """Reset root -> the roots in *view* whose assertion asserts it, by the
+    ``[rdc] implies`` pairs (#823; :func:`same_clock_roots` of their nets)."""
+    out: dict[str, set[str]] = defaultdict(set)
+    for asserting, asserted in pairs:
+        sources = {r for net in asserting for r in same_clock_roots(view, net, name_of, objects)}
+        for net in asserted:
+            for root in same_clock_roots(view, net, name_of, objects):
+                out[root] |= sources - {root}
+    return {root: found for root, found in out.items() if found}
+
+
 def _named_bits(net: str, select: str) -> str:
     return bit_id(net, select) if select else net
 
@@ -15295,6 +15381,7 @@ def cdc_report(
     reset_mode: str = DEFAULT_RESET_READS,
     quasi_static: Iterable[str] = (),
     clock_cells: Sequence[ClockCell] = (),
+    implies: Sequence[tuple[str, str]] = (),
 ) -> tuple[list[CdcSuspect], CdcIndex]:
     """Signals driven in one domain and read by a process in another, plus the
     :class:`CdcIndex` they came from (its ``ambiguous`` processes were skipped).
@@ -15321,7 +15408,8 @@ def cdc_report(
     a net read only as a process's asynchronous reset test out of the CDC
     list (:func:`reset_test_reads`). *clock_cells* is the ``[cdc] clock_cells``
     list (#819, :func:`cell_gates`): an instance of a cell it declares passes its
-    input clock to its output.
+    input clock to its output. *implies* is the ``[rdc] implies`` list (#823): its
+    nets go to :attr:`CdcIndex.implies_nets` for the RDC report.
     """
     tops = list(tops)
     static = list(static)
@@ -15564,6 +15652,16 @@ def cdc_report(
     classes = add_sdc_same_clock(
         index, configured, declared, view, name_of, objects, misses, group_ambiguous
     )
+    implied = resolve_implies(
+        implies,
+        graph_nets_named(g),
+        lambda: GraphHierarchy(g),
+        name_of,
+        tops,
+        black_box,
+        in_blocks,
+    )
+    index.implies_nets = implied.nets
     masters = generated_masters(generated, view, objects, lambda: GraphHierarchy(g), name_of, tops)
     elements = element_reads(GraphDesign(g), index, view, name_of, classes, masters, facts)
     syncs, unsyncs = synchronizers.classify_with_reasons(
@@ -15759,6 +15857,7 @@ def cdc_report(
         unheld=found.unheld,
         quasi=quasi,
         cell_misses=[(clock_cells[i], n) for i, n in cell_misses],
+        implies=implied,
     )
     note_array_steps(index.unmatched, lambda: graph_instance_arrays(g))  # #427
     note_low_objects(

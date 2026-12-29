@@ -49,7 +49,7 @@ def _echo_merge_report(report: MergeReport) -> None:
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
     default=None,
     help="Take [build] top, [cdc] static, same_clock, async_groups, reset_reads, "
-    "quasi_static and clock_cells from this "
+    "quasi_static and clock_cells, and [rdc] implies, from this "
     "hdl-kgraph.toml instead of combining the ones the sources were built with "
     "(a key the file omits is empty, or its default). Other keys are ignored.",
 )
@@ -91,6 +91,7 @@ def merge(
             reset_reads=config.cdc_reset_reads,
             quasi_static=list(config.cdc_quasi_static),
             clock_cells=list(config.cdc_clock_cells),
+            implies=list(config.rdc_implies),
         )
     renderer = _ProgressRenderer()
     try:

@@ -857,6 +857,12 @@ quasi_static = ["u_regs/cfg_mode_q"]
 # domain; cell is a glob on the module name, the pins connect by name (#819)
 clock_cells = [{ cell = "ICG_*", clock_in = "CK", clock_out = "Q" }]
 
+[rdc]
+# reset pairs: asserting the first always asserts the second, so a data path
+# from a flop under the first to one of the same clock under the second is no
+# reset-domain crossing; the same patterns as [cdc] same_clock (#823)
+implies = [["rst_a_n", "rst_b_n"]]
+
 [sdc]                    # default SDC hierarchy separator (default "/", #373)
 hierarchy_separator = "/"
 

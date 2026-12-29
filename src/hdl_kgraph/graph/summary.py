@@ -944,12 +944,14 @@ def clock_summary(
     reset_reads: str = clocks.DEFAULT_RESET_READS,
     quasi_static: Iterable[str] = (),
     clock_cells: Iterable[clocks.ClockCell] = (),
+    implies: Iterable[tuple[str, str]] = (),
 ) -> dict[str, Any]:
     """The ``clock_domains`` tool payload: domains plus CDC suspects.
 
     *capped* false lists every CDC entry, not the top
     :data:`MAX_CDC_ENTRIES` (#825). *quasi_static* is the ``[cdc] quasi_static``
-    list (#827). *clock_cells* is the ``[cdc] clock_cells`` list (#819).
+    list (#827). *clock_cells* is the ``[cdc] clock_cells`` list (#819),
+    *implies* the ``[rdc] implies`` list (#823).
 
     A module instantiated on several clocks is analysed per instance path
     (#180); ``instance_contexts`` lists those modules and paths, and a crossing
@@ -969,6 +971,7 @@ def clock_summary(
     groups = clocks.same_clock_groups(same_clock)
     quasi = list(quasi_static)
     cells = list(clock_cells)
+    pairs = list(implies)
     suspect_objs, index = clocks.cdc_report(
         graph,
         view,
@@ -980,6 +983,7 @@ def clock_summary(
         reset_mode=reset_reads,
         quasi_static=quasi,
         clock_cells=cells,
+        implies=pairs,
     )
     view = index.view or view  # with the shared cells apart (#656)
     domain_objs = clocks.clock_domains(graph, view)
@@ -1048,6 +1052,7 @@ def clock_summary(
             reset_mode=reset_reads,
             quasi_static=quasi,
             clock_cells=cells,
+            implies=pairs,
         )
         other_view = other.view or other_view
         nets = other_view.sources(flow)
@@ -1073,6 +1078,7 @@ def clock_summary(
             fed,
             taken,
             found,
+            implies_nets=other.implies_nets,
         )
         clocks.note_undecided(other, undecided)
         clocks.note_through_passed(other, passed)
@@ -1098,6 +1104,7 @@ def clock_summary(
         compiles.default,
         others=other_resets,
         flow=flow,
+        implies_nets=index.implies_nets,
     )
     clocks.note_undecided(index, rdc_undecided)  # #314
     clocks.note_through_passed(index, rdc_passed)  # #340
@@ -1357,6 +1364,7 @@ def build_summaries(
     reset_reads: str = clocks.DEFAULT_RESET_READS,
     quasi_static: Iterable[str] = (),
     clock_cells: Iterable[clocks.ClockCell] = (),
+    implies: Iterable[tuple[str, str]] = (),
 ) -> dict[str, dict[str, Any]]:
     """Compute every persisted whole-design summary from *graph*.
 
@@ -1367,7 +1375,7 @@ def build_summaries(
     *async_groups* the ``[cdc] async_groups`` mode (#276), *reset_reads*
     the ``[cdc] reset_reads`` mode (#820), *quasi_static* the ``[cdc]
     quasi_static`` list (#827), *clock_cells* the ``[cdc] clock_cells`` list
-    (#819).
+    (#819), *implies* the ``[rdc] implies`` list (#823).
 
     The result is passed straight to ``json.dumps`` by the pipeline, so run it
     through :func:`jsonable` here — one place — rather than trusting every
@@ -1386,6 +1394,7 @@ def build_summaries(
             reset_reads,
             tuple(quasi_static),
             tuple(clock_cells),
+            tuple(implies),
         )
 
 
@@ -1398,6 +1407,7 @@ def _summaries(
     reset_reads: str = clocks.DEFAULT_RESET_READS,
     quasi_static: tuple[str, ...] = (),
     clock_cells: tuple[clocks.ClockCell, ...] = (),
+    implies: tuple[tuple[str, str], ...] = (),
 ) -> dict[str, dict[str, Any]]:
     compiles = clocks.graph_compiles(graph)
     shared: dict[str, Callable[[], dict[str, Any]]] = {
@@ -1411,6 +1421,7 @@ def _summaries(
             reset_reads=reset_reads,
             quasi_static=quasi_static,
             clock_cells=clock_cells,
+            implies=implies,
         ),
         "subsystems": lambda: subsystems.subsystem_summary(graph, compiles),
     }

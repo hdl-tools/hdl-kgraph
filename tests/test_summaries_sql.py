@@ -1513,6 +1513,8 @@ _FIXTURE_SETS = [
     ["cdc_registers/top.sv"],
     ["rdc_reset_data/top.sv"],
     ["rdc_reset_data_qualifier/top.sv"],
+    # #823: [rdc] implies (the parity itself runs without the declaration).
+    ["rdc_reset_implies/top.sv"],
     # #820: a net read only as an asynchronous reset is no CDC data read.
     ["cdc_async_reset/top.sv", "cdc_async_reset/top_vhdl.vhd"],
 ]

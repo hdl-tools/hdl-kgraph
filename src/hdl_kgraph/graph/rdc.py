@@ -876,6 +876,7 @@ def graph_rdc_keys(
     found: list[tuple[clocks.AliasView, list[RdcCrossing]]] | None = None,
     others: Sequence[Found] = (),
     flow: NetFlow | None = None,
+    implies_nets: Sequence[clocks.ImpliesNets] = (),
 ) -> dict[str, Any]:
     """The RDC payload keys over a materialised graph (the NetworkX oracle);
     *static_nets* are the case-analysis ties (:attr:`clocks.CdcIndex.static_values`),
@@ -891,7 +892,9 @@ def graph_rdc_keys(
     #347); *fed* collects the pins the listed crossings only pass
     (:func:`clocks.fed_nets`, #518). *taken* is the compile to analyse (#639);
     for the others the crossings go to *found*, and are then *others* of the
-    one without defines, with the *flow* (:func:`added_crossings`)."""
+    one without defines, with the *flow* (:func:`added_crossings`).
+    *implies_nets* are the ``[rdc] implies`` pairs' nets
+    (:attr:`clocks.CdcIndex.implies_nets`, #823)."""
     from hdl_kgraph.schema import EdgeKind, NodeKind
 
     def edges(kind: EdgeKind) -> list[tuple[str, str, dict[str, Any]]]:
@@ -973,6 +976,7 @@ def graph_rdc_keys(
         flow=flow,
         design=design,
         apart=clocks.apart_branches(g),
+        implies_nets=implies_nets,
     )
     if passed is not None:
         passed |= safe.paths.passed
@@ -1001,6 +1005,7 @@ def finish_rdc(
     flow: NetFlow | None = None,
     design: BitFacts | None = None,
     apart: Callable[[str, str], bool] | None = None,
+    implies_nets: Sequence[clocks.ImpliesNets] = (),
 ) -> dict[str, Any]:
     """The RDC payload keys from the analysed facts; shared by both builders.
     *undecided* collects the false paths the graph cannot match to a
@@ -1021,7 +1026,10 @@ def finish_rdc(
     vector apart (:class:`~hdl_kgraph.graph.bit_reach.BitReach`, #632), *apart* the processes that
     no compile has together (#737). The data paths between flops of one clock
     under different asynchronous resets follow, last (#823,
-    :func:`~hdl_kgraph.graph.reset_data.shape_reset_data`)."""
+    :func:`~hdl_kgraph.graph.reset_data.shape_reset_data`), with the
+    ``[rdc] implies`` pairs (*implies_nets*, matched in *view*'s roots like
+    *same_clock_nets*) as reset edges; the entries they hide are counted in
+    ``rdc_data_implied_count``, present only when non-zero."""
     bits = safe.paths.reach = None if design is None else BitReach(design, index, view, facts)
     async_resets = [(p, n, c) for p, n, c, flag in resets if flag]
     sync_resets = [(p, n, c) for p, n, c, flag in resets if not flag]
@@ -1061,7 +1069,22 @@ def finish_rdc(
     if same_hidden:
         out["rdc_same_clock_suppressed_count"] = same_hidden
     # Data paths between flops of one clock under different resets (#823).
-    data = reset_data.reset_data_crossings(
-        index, view, async_resets, synchronizers.condition_roots(index, facts, clocks.base_id)
+    conditions = synchronizers.condition_roots(index, facts, clocks.base_id)
+    data = reset_data.shape_reset_data(
+        reset_data.reset_data_crossings(index, view, async_resets, conditions),
+        qual_of,
+        name_of,
+        labels,
     )
-    return out | reset_data.shape_reset_data(data, qual_of, name_of, labels)
+    if implies_nets:  # #823
+        assert sdc_objects is not None
+        implied = clocks.implied_roots(implies_nets, view, name_of, sdc_objects)
+        unhidden = reset_data.shape_reset_data(
+            reset_data.reset_data_crossings(index, view, async_resets, conditions, implied),
+            qual_of,
+            name_of,
+            labels,
+        )
+        hidden = data.get("rdc_data_count", 0) - unhidden.get("rdc_data_count", 0)
+        data = unhidden | ({"rdc_data_implied_count": hidden} if hidden else {})
+    return out | data

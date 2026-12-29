@@ -702,10 +702,23 @@ def clock_cells_meta(options: BuildOptions) -> str:
     return json.dumps([list(entry) for entry in clock_cells_of(options)])
 
 
+def implies_of(options: BuildOptions) -> list[tuple[str, str]]:
+    """The ``[rdc] implies`` pairs of *options* (#823), sorted and deduplicated,
+    so the build and the meta key read one list."""
+    return sorted({(x, y) for x, y in options.implies})
+
+
+def implies_meta(options: BuildOptions) -> str:
+    """The ``rdc_implies`` meta value of *options* (#823), like
+    :func:`static_meta`: JSON ``[[reset, implied reset], ...]``."""
+    return json.dumps([list(pair) for pair in implies_of(options)])
+
+
 def summary_settings(options: BuildOptions) -> dict[str, Any]:
-    """The ``[cdc] reset_reads`` (#820), ``quasi_static`` (#827) and
-    ``clock_cells`` (#819) keyword arguments of the summary builders, each only
-    when set, as :func:`summary_inputs` holds them, so the calls read as before."""
+    """The ``[cdc] reset_reads`` (#820), ``quasi_static`` (#827),
+    ``clock_cells`` (#819) and ``[rdc] implies`` (#823) keyword arguments of the
+    summary builders, each only when set, as :func:`summary_inputs` holds them,
+    so the calls read as before."""
     settings: dict[str, Any] = {}
     if options.reset_reads != DEFAULT_RESET_READS:
         settings["reset_reads"] = options.reset_reads
@@ -713,6 +726,8 @@ def summary_settings(options: BuildOptions) -> dict[str, Any]:
         settings["quasi_static"] = list(options.quasi_static)
     if options.clock_cells:
         settings["clock_cells"] = clock_cells_of(options)
+    if options.implies:
+        settings["implies"] = implies_of(options)
     return settings
 
 
@@ -787,6 +802,8 @@ def summary_inputs(options: BuildOptions) -> str:
         inputs["quasi_static"] = list(options.quasi_static)
     if options.clock_cells:  # #819, likewise
         inputs["clock_cells"] = [list(entry) for entry in clock_cells_of(options)]
+    if options.implies:  # #823, likewise
+        inputs["implies"] = [list(pair) for pair in implies_of(options)]
     return json.dumps(inputs, sort_keys=True)
 
 
@@ -1777,6 +1794,7 @@ def _refresh_summaries_and_counts_from_db(
                     reset_reads=options.reset_reads,
                     quasi_static=list(options.quasi_static),
                     clock_cells=clock_cells_of(options),
+                    implies=implies_of(options),
                 )
             ),
             "power_domains": json.dumps(power_summary_sql(conn)),
@@ -2451,6 +2469,8 @@ def _execute(
     store.set_meta("cdc_quasi_static", quasi_static_meta(options))
     # The `[cdc] clock_cells` list (#819), likewise (see `clock_cells_meta`).
     store.set_meta("cdc_clock_cells", clock_cells_meta(options))
+    # The `[rdc] implies` pairs (#823), likewise (see `implies_meta`).
+    store.set_meta("rdc_implies", implies_meta(options))
     # The files moved after their includers (#443), so `update` re-parses
     # the ones whose position changes.
     store.set_meta(INCLUDE_ORDER_META, json.dumps(include_order or []))
@@ -2796,6 +2816,7 @@ def _update(
         or meta.get("cdc_reset_reads", json.dumps(DEFAULT_RESET_READS)) != reset_reads_meta(options)
         or meta.get("cdc_quasi_static", "[]") != quasi_static_meta(options)
         or meta.get("cdc_clock_cells", "[]") != clock_cells_meta(options)
+        or meta.get("rdc_implies", "[]") != implies_meta(options)
     )
     outdated = _outdated_reading(store, meta.get(CDC_READING_META))
     # Units stored without the macro state they read (#483): whether they are
@@ -2893,6 +2914,7 @@ def _update(
         store.set_meta("cdc_reset_reads", reset_reads_meta(options))
         store.set_meta("cdc_quasi_static", quasi_static_meta(options))
         store.set_meta("cdc_clock_cells", clock_cells_meta(options))
+        store.set_meta("rdc_implies", implies_meta(options))
         store.set_meta(CDC_READING_META, CDC_READING)
         _refresh_summaries_and_counts_from_db(store, report.build, options)
         report.build.warnings = [

@@ -39,6 +39,12 @@ Schema::
                                      # bodiless library cells that pass a
                                      # clock from one pin to another (#819)
 
+    [rdc]
+    implies = [["rst_a_n", "rst_b_n"]]  # asserting the first reset always
+                                     # asserts the second (#823): a data path
+                                     # from a flop under it to one under the
+                                     # second is no reset-domain crossing
+
     [[lint.waivers]]                 # acknowledge a known lint finding
     check  = "unread-signal"         # required; exact check name
     name   = "soc_top.dbg_*"         # glob on the finding name
@@ -88,6 +94,8 @@ _CDC_KEYS = frozenset(
     {"static", "same_clock", "async_groups", "reset_reads", "quasi_static", "clock_cells"}
 )
 _CLOCK_CELL_KEYS = ("cell", "clock_in", "clock_out")
+
+_RDC_KEYS = frozenset({"implies"})
 
 _SDC_KEYS = frozenset({"hierarchy_separator"})
 #: Default ``[sdc] hierarchy_separator`` (#373).
@@ -172,6 +180,8 @@ class BuildConfig:
     # ``[cdc] clock_cells``: library cells that pass a clock, as
     # ``(cell, clock_in, clock_out)`` (#819).
     cdc_clock_cells: list[tuple[str, str, str]] = field(default_factory=list)
+    # ``[rdc] implies``: ``(x, y)`` reset pairs, asserting x asserts y (#823).
+    rdc_implies: list[tuple[str, str]] = field(default_factory=list)
 
     @classmethod
     def load(cls, path: Path) -> BuildConfig:
@@ -250,6 +260,13 @@ class BuildConfig:
             )
         config.cdc_reset_reads = str(reset_reads)
 
+        rdc_table = data.pop("rdc", {})
+        if not isinstance(rdc_table, dict):
+            raise ConfigError(f"{path}: [rdc] must be a table")
+        for key in sorted(set(rdc_table) - _RDC_KEYS):
+            config.warnings.append(f"unknown key [rdc].{key} ignored")
+        config.rdc_implies = _implies(path, rdc_table)
+
         sdc = data.pop("sdc", {})
         if not isinstance(sdc, dict):
             raise ConfigError(f"{path}: [sdc] must be a table")
@@ -297,6 +314,22 @@ def _clock_cells(
         cell, clock_in, clock_out = (str(item).strip() for item in fields)
         cells.append((cell, clock_in, clock_out))
     return cells
+
+
+def _implies(path: Path, table: dict[str, object]) -> list[tuple[str, str]]:
+    """``[rdc] implies`` (#823): pairs of non-empty net patterns."""
+    value = table.get("implies", [])
+    if not isinstance(value, list) or not all(
+        isinstance(pair, list)
+        and len(pair) == 2
+        and all(isinstance(item, str) and item.strip() for item in pair)
+        for pair in value
+    ):
+        raise ConfigError(
+            f"{path}: [rdc].implies must be a list of [reset, implied reset] pairs "
+            "of non-empty strings"
+        )
+    return [(str(x).strip(), str(y).strip()) for x, y in value]
 
 
 def _str_groups(path: Path, table: dict[str, object], key: str, section: str) -> list[list[str]]:
@@ -414,6 +447,10 @@ class BuildOptions:
     # pin to another. Stored in the ``cdc_clock_cells`` meta key; a change
     # re-runs ``update``'s summaries like ``static``.
     clock_cells: list[tuple[str, str, str]] = field(default_factory=list)
+    # ``[rdc] implies`` (#823): ``(x, y)`` reset pairs, asserting x asserts y.
+    # Stored in the ``rdc_implies`` meta key; a change re-runs ``update``'s
+    # summaries like ``static``.
+    implies: list[tuple[str, str]] = field(default_factory=list)
     jobs: int | None = None  # pass-1 parse workers; None = auto, 1 = serial
     # Let filelists reference sources/+incdir+ dirs outside the build root,
     # relaxing the #68 containment (opt-in; default keeps tokens root-confined).
@@ -479,4 +516,5 @@ def resolve_build_options(
         enrich=config.enrich,
         quasi_static=list(config.cdc_quasi_static),
         clock_cells=list(config.cdc_clock_cells),
+        implies=list(config.rdc_implies),
     )

@@ -4198,6 +4198,16 @@ Per task, median of 4 repetitions:
   fixture `tests/fixtures/rdc_reset_data_qualifier` covers the qualified forms. The repository of
   the design above was not re-measured for this change.
 
+  **`[rdc] implies` (#823).** Base abca59ee (the qualifier of #823), on the three public FPGA designs of
+  #822 below, each built again with the base and with the change and no `[rdc]` table: every clock
+  summary is byte-identical (cdbus 5 reset-domain data paths, xfcp 1, ossc 0). On cdbus, whose 5 paths
+  run from `spi_reset_n` to `reset_n` in `qspi_slave` and in `spi_slave` (as `cdctl_regs_m/reset_n`
+  under the top `cdctl_spi`), `implies = [["spi_reset_n", "reset_n"]]` hides the 3 of the top-level
+  `qspi_slave` (a bare name matches on a top-level unit only), adding
+  `["spi_slave_m/spi_reset_n", "cdctl_regs_m/reset_n"]` hides the other 2 (`rdc_data_implied_count` 5),
+  and the reverse pair `["reset_n", "spi_reset_n"]` hides none. The repository of the design above was
+  not re-measured for this change.
+
   **`[cdc] clock_cells` (#819).** Base 1042e9b6 (#832), on the three public FPGA designs of #822 below,
   each built again with the base and with the change and no `clock_cells` list: every clock summary is
   byte-identical (cdbus 27 CDC entries / 22 unsynchronized / 6 domains, xfcp 32 / 21 / 9, ossc 13 / 8 / 4).

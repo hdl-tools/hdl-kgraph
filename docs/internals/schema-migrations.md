@@ -381,6 +381,18 @@ and present only when one is found, so an entry without one is byte-identical.
 It reads the condition facts the classifier already has; no table, column,
 meta key or IR encoding changed. `SCHEMA_VERSION` stays put.
 
+### The `[rdc] implies` list needs no bump (#823)
+
+The last part of #823 records the `[rdc] implies` pairs in a new `rdc_implies`
+meta key (JSON `[[reset, implied reset], ...]`; absent: none). A declaration
+hides `rdc_data_crossings` entries, counted in `rdc_data_implied_count`, appended
+after the other `rdc_data_*` keys and present only when above 0, and a pattern
+that matches no net adds an `unmatched_names` entry of a new `source:
+"rdc_implies"`. No table, column or IR encoding changed, and a build without the
+list stores the same summaries as before: the list joins the summary inputs only
+when it is not empty, so `update` keeps an older database's summaries.
+`SCHEMA_VERSION` stays put.
+
 ### Bus-protocol reset names need no bump (#226)
 
 #226 widens the reset name rule (`presetn`, `hresetn`, `prst_n`, ...), which

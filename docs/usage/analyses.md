@@ -2237,7 +2237,27 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   process's conditions, not which assignment each guards, and the reset value is not compared with
   the condition, so it is for review. An enable reset by only some of the source resets, one of
   another clock, or a crossing net that is itself the condition (the enable's own path, `en_a`
-  into `q`) is no qualifier. Not yet modelled: a declaration of reset order. A reset picked by an `if`/`case` generate or `` `ifdef `` counts every
+  into `q`) is no qualifier.
+  <a id="reset-data-implies"></a>**Declared reset order (#823).** When the reset tree is outside
+  the design (two ports, a reset controller modelled elsewhere), only a declaration can say that a
+  reset never asserts alone:
+  ```toml
+  [rdc]
+  implies = [["rst_a_n", "rst_b_n"]]
+  ```
+  declares that asserting `rst_a_n` always asserts `rst_b_n`, so `rst_a_n` implies `rst_b_n` as a
+  reset it drives does: `a (rst_a_n) -> q (rst_b_n)` is not listed, `q (rst_b_n) -> p (rst_a_n)`
+  still is, and a register under `rst_b_n` can now qualify a path out of `rst_a_n`. Pairs chain
+  (`[a, c]` and `[c, b]` imply `[a, b]`). Each pattern resolves like a `[cdc] same_clock` member (the
+  leaf by name or glob, a hierarchical instance path from the leaf up, an ambiguous bare name only on
+  a top-level unit). `rdc_data_implied_count`, after the other `rdc_data_*` keys and present only
+  when above 0, counts the entries the declarations hide, and `query rdc` prints it. A pattern that
+  matches no net is a build warning, `[rdc] implies pattern 'X' matches no net (pair: X implies Y);
+  it implies nothing`, and an `unmatched_names` entry with `source: "rdc_implies"` and its `pair`.
+  The declarations are not checked against the design, and they do not change the clock-to-clock
+  reset crossings (`rdc_crossings`). The pairs are stored in the `rdc_implies` meta key, so the SQL
+  fallback, `update` (a change recomputes the summaries) and `merge` (the union) read them.
+  A reset picked by an `if`/`case` generate or `` `ifdef `` counts every
   alternative as upstream, so a crossing that only one alternative has can be missed; review each
   entry.
 - **`` `ifdef `` alternatives are marked, not counted twice (#193).** With no

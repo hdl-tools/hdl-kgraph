@@ -110,6 +110,8 @@ class CdcSettings:
     quasi_static: list[str] = field(default_factory=list)
     #: The ``[cdc] clock_cells`` entries (#819), as ``(cell, clock_in, clock_out)``.
     clock_cells: list[tuple[str, str, str]] = field(default_factory=list)
+    #: The ``[rdc] implies`` pairs (#823), as ``(reset, implied reset)``.
+    implies: list[tuple[str, str]] = field(default_factory=list)
 
 
 def _meta_json(meta: dict[str, str], key: str, src: Path, warnings: list[str]) -> list:
@@ -177,17 +179,27 @@ def source_cdc_settings(meta: dict[str, str], src: Path, warnings: list[str]) ->
                 if isinstance(e, list) and len(e) == 3 and all(isinstance(x, str) for x in e)
             }
         ),
+        implies=sorted(
+            {
+                (str(e[0]), str(e[1]))
+                for e in _meta_json(meta, "rdc_implies", src, warnings)
+                if isinstance(e, list) and len(e) == 2 and all(isinstance(x, str) for x in e)
+            }
+        ),
     )
 
 
 def _settings_kwargs(settings: CdcSettings) -> dict[str, Any]:
-    """The ``quasi_static`` (#827) and ``clock_cells`` (#819) keyword arguments
-    of ``build_summaries``, each only when set, so the call reads as before."""
+    """The ``quasi_static`` (#827), ``clock_cells`` (#819) and ``implies``
+    (#823) keyword arguments of ``build_summaries``, each only when set, so the
+    call reads as before."""
     kwargs: dict[str, Any] = {}
     if settings.quasi_static:
         kwargs["quasi_static"] = settings.quasi_static
     if settings.clock_cells:
         kwargs["clock_cells"] = settings.clock_cells
+    if settings.implies:
+        kwargs["implies"] = settings.implies
     return kwargs
 
 
@@ -205,7 +217,7 @@ def combine_cdc_settings(
     ``async_groups`` (#276) is the sources' mode when they agree, else the
     default (``"synchronized"``, which hides less), with a warning, and so
     is ``reset_reads`` (#820; the default ``"cdc"`` hides less). ``quasi_static``
-    (#827) and ``clock_cells`` (#819) are unions.
+    (#827), ``clock_cells`` (#819) and ``implies`` (#823) are unions.
     """
     tops = {tuple(sorted(set(s.top))) for _, s in per_source}
     modes = sorted({s.async_groups for _, s in per_source})
@@ -218,6 +230,7 @@ def combine_cdc_settings(
         reset_reads=reset_modes[0] if len(reset_modes) == 1 else DEFAULT_RESET_READS,
         quasi_static=sorted({p for _, s in per_source for p in s.quasi_static}),
         clock_cells=sorted({c for _, s in per_source for c in s.clock_cells}),
+        implies=sorted({p for _, s in per_source for p in s.implies}),
     )
     if len(reset_modes) > 1:
         named = "; ".join(f"{src}: {s.reset_reads!r}" for src, s in per_source)
@@ -576,6 +589,7 @@ def run_merge(
             reset_reads=cdc.reset_reads,
             quasi_static=sorted(set(cdc.quasi_static)),
             clock_cells=sorted({(c[0], c[1], c[2]) for c in cdc.clock_cells}),
+            implies=sorted({(p[0], p[1]) for p in cdc.implies}),
         )
     # A cocotb testbench's DUT was fixed at parse time from its source's tops;
     # re-target it to the merged ones (#341), or to its filename DUT when there
@@ -653,6 +667,7 @@ def run_merge(
     store.set_meta("cdc_reset_reads", json.dumps(settings.reset_reads))
     store.set_meta("cdc_quasi_static", json.dumps(settings.quasi_static))
     store.set_meta("cdc_clock_cells", json.dumps([list(c) for c in settings.clock_cells]))
+    store.set_meta("rdc_implies", json.dumps([list(p) for p in settings.implies]))
     # A tie or same-clock name that matches no net does nothing (#254).
     warnings.extend(unmatched_warnings(store))
     warnings.extend(header_copy_warnings(store))
