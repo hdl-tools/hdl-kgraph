@@ -4192,6 +4192,14 @@ Per task, median of 4 repetitions:
   register that a crossing of one of their compiles ends at. Of 80 designs that were tried before the
   change, each fell back, and 67 such registers were missing.
 
+  **Generate scopes in `tree` and `--enrich` (#826).** Base a6d3b2ad (#830), the three public FPGA designs of
+  #822 below, each built with `--enrich` (slang) on the base and with the change. cdbus and ossc are unchanged
+  (`tree` 25 and 49 lines, discrepancies 0 and 1, no elaborated copies). xfcp (DE2-115, `TARGET = "ALTERA"`)
+  now stamps 11 instances `elaborated_count: 0`: the Xilinx primitives (`IDDR`, `ODDR`, `BUFG`, `BUFIO`,
+  `BUFR`) in `lib/eth/rtl/{iddr,oddr,ssio_ddr_in}.v` inside `if (TARGET == "XILINX")` blocks that slang did
+  not instantiate, so `tree` lists 71 lines instead of 88. Its discrepancies stay 0. The repository of the
+  design above was not re-measured for this change.
+
   **Tied clock muxes (#819).** Base 921af97 (#829), on the three public FPGA designs of #822 below, each
   built again with the base and with the change: every clock summary is byte-identical (cdbus 27 CDC
   entries / 22 unsynchronized / 6 domains, xfcp 32 / 21 / 9, ossc 13 / 8 / 4). Pass 1 finds 4 muxes of two

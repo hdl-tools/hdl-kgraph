@@ -246,7 +246,7 @@ def test_cli_build_enrich_and_discrepancies(project: Path) -> None:
 def test_reconcile_reports_wrong_target() -> None:
     """Elaboration binding an instance to a different module than the heuristic
     name match is recorded as a wrong_target discrepancy."""
-    from hdl_kgraph.enrich.slang_backend import _reconcile
+    from hdl_kgraph.enrich.slang_backend import _Elaborated, _reconcile
 
     g = nx.MultiDiGraph()
     ensure_node(g, Node(id="m", kind=NodeKind.MODULE, name="top"))
@@ -257,7 +257,8 @@ def test_reconcile_reports_wrong_target() -> None:
 
     result = EnrichmentResult()
     # Elaboration says top.u_x binds to "bar", not the heuristic guess "foo".
-    _reconcile(g, {("top", "u_x"): {"bar": ["top.u_x"]}}, result)
+    seen = {("top", "u_x"): {"bar": ["top.u_x"]}}
+    _reconcile(g, _Elaborated(seen, seen, set()), result)
     assert len(result.discrepancies) == 1
     assert result.discrepancies[0].kind == "wrong_target"
     assert result.discrepancies[0].heuristic == "foo"

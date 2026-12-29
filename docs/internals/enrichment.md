@@ -37,6 +37,13 @@ failure surfaces as a diagnostic.
   elaborated `INSTANCE` node per iteration is added (id
   `elab:instance:<hierarchical.path>`) with `INSTANTIATES`/`DECLARES` edges at
   `1.0`, so the graph reflects elaborated reality.
+- **Matched by generate scope (#826):** a syntactic instance is matched to the
+  elaborated ones by its name with its generate blocks (`B.u`, `g[].m` for every
+  iteration of a loop), so a `u` inside a generate branch and a `u` beside it
+  each get their own count. One in an `if`/`case` generate branch of a module
+  that elaborated, which elaboration does not have, sits in a branch not taken:
+  it is stamped `attrs["elaborated_count"] = 0`, and `tree` leaves it out. A
+  discrepancy names the instance by that path (`top.g[*].m`).
 - **Disagreement → discrepancy, not overwrite:** a binding whose elaborated
   target differs from the heuristic guess is recorded as a `wrong_target`
   discrepancy rather than silently rewritten.

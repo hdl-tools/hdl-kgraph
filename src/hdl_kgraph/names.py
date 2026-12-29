@@ -11,10 +11,10 @@ and stays doubled). :func:`vhdl_name` makes that stored form,
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from fnmatch import fnmatchcase
 from functools import lru_cache
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 #: One extended identifier, as a regex to embed in others.
 EXTENDED_ID = r"\\(?:[^\\\n]|\\\\)+\\"
@@ -377,3 +377,17 @@ def _is_statement(texts: list[str], at: int) -> bool:
     starts = behind[:1].isalnum() or behind[:1] in ("\\", '"', "(", "+", "-", "?")
     # ``'1'`` is a value, the tick alone that of an attribute.
     return (starts or len(behind) == 3) and behind not in _BEHIND_A_VALUE
+
+
+def generate_scope(attrs: Mapping[str, Any], loop: str = "[]") -> list[str]:
+    """The generate blocks around a node, outermost first, from its
+    ``attrs["generate"]`` (#826): each by its label, an unnamed one by its IEEE
+    1800 27.6 name (``attrs["implicit_blocks"]``), a loop's followed by *loop*
+    (``g[]``, or ``g[*]`` to show it)."""
+    implicit = list(attrs.get("implicit_blocks") or ())
+    out = []
+    for at, scope in enumerate(attrs.get("generate") or ()):
+        text = str(scope)
+        label = text.removesuffix("[]") or (str(implicit[at]) if at < len(implicit) else "")
+        out.append(label + (loop if text.endswith("[]") else ""))
+    return out
