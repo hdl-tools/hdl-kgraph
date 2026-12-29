@@ -2152,6 +2152,32 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   synchronizer `nexys_video_top.always@96` (`clk_cpu_i`) and the TAP's
   `jtag_tap.always@380` into `apb4_register_bank`. Not modelled: the #193
   `` `ifdef `` alternative mark.
+- <a id="reset-data-crossings"></a>**Data paths between reset domains of one clock (#823).** `query rdc`
+  (and the `rdc_data_*` keys of the `clock_domains` payload) also lists a register under one set of
+  asynchronous resets whose value reaches, directly or through combinational logic of any depth, a
+  register of the **same** clock under another: while the source's reset asserts alone, the source
+  changes asynchronously to the clock and the reader can go metastable.
+  ```verilog
+  always @(posedge clk or negedge rst_a_n) if (!rst_a_n) a <= 1'b0; else a <= d;
+  always @(posedge clk or negedge rst_b_n) if (!rst_b_n) q <= 1'b0; else q <= a;
+  ```
+  lists `RESET_DATA(top.rst_a_n -> top.rst_b_n)  clk` / `top.always@2 -> top.always@3 reads a`.
+  A source reset that also asserts every reset of the reader is not a crossing: a reader reset that
+  the source reset drives through combinational logic (`rst_i_n = rst_a_n & por_n`) or through a
+  register it resets asynchronously (a reset synchronizer, whose output asserts with it), at any
+  depth. So `rst_a_n -> rst_i_n` is not listed, but `rst_i_n -> rst_a_n` is, since `por_n` asserts
+  `rst_i_n` alone. Polarity is not checked. A register with no asynchronous reset is neither side, and
+  a path between clocks is a CDC crossing, not one of these. One entry per pair of registers, by
+  declaration (`launcher`, `reader`, `signals`, the first 3, `signal_count` past that, `clock`,
+  `source_resets`, `reader_resets`, and `via`, the first combinational process on the way) and
+  pair of reset sets, so two instances of one module with their resets swapped are two entries; a
+  process analysed per instance path (#180) adds `instances` (`launcher path -> reader path`, the
+  first 3) and `instance_count`. At most 20 are listed (`rdc_data_crossings_truncated`);
+  `rdc_data_count` counts them, and all are present only when some pair is found. Not yet
+  modelled: a qualifier that holds the capture off while the source reset is active, and a
+  declaration of reset order. A reset picked by an `if`/`case` generate or `` `ifdef `` counts every
+  alternative as upstream, so a crossing that only one alternative has can be missed; review each
+  entry.
 - **`` `ifdef `` alternatives are marked, not counted twice (#193).** With no
   defines, both branches of every `` `ifdef `` on an undefined name are kept,
   and the declarations of the non-selected branch carry `conditional` (their

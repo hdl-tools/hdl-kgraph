@@ -11,6 +11,12 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **RDC: data paths between flops of one clock under different asynchronous resets (#823).**
+  `query rdc` said `no reset-domain crossings found` for a register under `rst_a_n` read by one of
+  the same clock under `rst_b_n`, the usual reset-domain-crossing check. It now lists each such pair
+  (`rdc_data_crossings` in the `clock_domains` payload, present only when one is found), unless the
+  source reset also asserts the reader's: through combinational logic or a reset synchronizer it
+  drives. A qualifier and declared reset orders are not modelled yet.
 - **`[cdc] reset_reads = "rdc"` leaves a reset-only read to the RDC view (#820).** A reset launched
   in `clka` that resets `clkb` flops (`always @(posedge clkb or negedge rst_a_n) if (!rst_a_n) ...`)
   is listed as an unsynchronized `clka -> clkb` CDC crossing once per process it resets, as well as

@@ -4192,6 +4192,15 @@ Per task, median of 4 repetitions:
   register that a crossing of one of their compiles ends at. Of 80 designs that were tried before the
   change, each fell back, and 67 such registers were missing.
 
+  **Reset-domain data paths (#823).** On the graphs of #821's measurement below (base a6d3b2ad), every key
+  the clock summary had is unchanged; the new list has cdbus 5 entries, xfcp 1, ossc 0. cdbus's are its SPI
+  slaves: `spi_reset_n = reset_n && !nss` resets the `sck` flops of a transfer, which flops under `reset_n`
+  read (`bit_cnt`, `crc_on`, `crc_pass`, `byte_end`); the design keeps them on purpose (no `sck` edge comes
+  while `nss` is high), so they are to review, not bugs. The other way, `reset_n -> spi_reset_n`, is implied
+  and not listed. xfcp's is `eth_mac_1g_rgmii_fifo`'s `tx_sync_reg_1` under the MAC's `rst` read by the
+  `logic_clk` side under the board's, one clock in this example. The repository of the design above was not
+  re-measured for this change.
+
   **Mux and gate qualifiers (#821).** Base a6d3b2ad (#830), on the three public FPGA designs of #822 below.
   Every clock summary is byte-identical: cdbus 27 CDC entries / 22 unsynchronized, xfcp 32 / 21, ossc 13 / 8;
   none of them qualifies crossing data with a synchronized select through a hold mux or a gate. The
