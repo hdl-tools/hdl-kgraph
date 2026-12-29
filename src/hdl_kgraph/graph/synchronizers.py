@@ -2125,6 +2125,20 @@ def crossing_registers(
     return _Classifier(index, facts, base_id).registers
 
 
+def condition_roots(
+    index: Any, facts: Facts, base_id: Callable[[str], str]
+) -> Callable[[str], frozenset[str] | None]:
+    """Process -> the roots it reads in a condition (:attr:`_Shape.cond`), or
+    ``None`` without transfer facts (#823). Shared by both builders."""
+    classifier = _Classifier(index, facts, base_id)
+
+    def of(proc: str) -> frozenset[str] | None:
+        shape = classifier.shape(proc)
+        return None if shape is None else frozenset(shape.cond)
+
+    return of
+
+
 def refine_crossings(
     index: Any,
     crossings: Iterable[tuple[str, str, str, str, str, float]],

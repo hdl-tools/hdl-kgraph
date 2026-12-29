@@ -1061,5 +1061,7 @@ def finish_rdc(
     if same_hidden:
         out["rdc_same_clock_suppressed_count"] = same_hidden
     # Data paths between flops of one clock under different resets (#823).
-    data = reset_data.reset_data_crossings(index, view, async_resets)
+    data = reset_data.reset_data_crossings(
+        index, view, async_resets, synchronizers.condition_roots(index, facts, clocks.base_id)
+    )
     return out | reset_data.shape_reset_data(data, qual_of, name_of, labels)

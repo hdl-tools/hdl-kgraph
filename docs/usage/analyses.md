@@ -2227,9 +2227,17 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   pair of reset sets, so two instances of one module with their resets swapped are two entries; a
   process analysed per instance path (#180) adds `instances` (`launcher path -> reader path`, the
   first 3) and `instance_count`. At most 20 are listed (`rdc_data_crossings_truncated`);
-  `rdc_data_count` counts them, and all are present only when some pair is found. Not yet
-  modelled: a qualifier that holds the capture off while the source reset is active, and a
-  declaration of reset order. A reset picked by an `if`/`case` generate or `` `ifdef `` counts every
+  `rdc_data_count` counts them, and all are present only when some pair is found.
+  <a id="reset-data-qualifier"></a>**A qualifier is named (#823).** A reader that loads under a
+  condition driven, directly or through combinational logic, by a register of the same clock that
+  every source reset the reader's resets do not imply also resets (`if (en_a) q <= a;` with `en_a`
+  reset by `rst_a_n`) is held off while the source reset asserts, when that register's reset value
+  disables the load. The entry ends with `qualifier`, that register's net (`top.en_a`), and
+  `query rdc` adds `[qualified by top.en_a]`. It stays listed and counted: the facts record a
+  process's conditions, not which assignment each guards, and the reset value is not compared with
+  the condition, so it is for review. An enable reset by only some of the source resets, one of
+  another clock, or a crossing net that is itself the condition (the enable's own path, `en_a`
+  into `q`) is no qualifier. Not yet modelled: a declaration of reset order. A reset picked by an `if`/`case` generate or `` `ifdef `` counts every
   alternative as upstream, so a crossing that only one alternative has can be missed; review each
   entry.
 - **`` `ifdef `` alternatives are marked, not counted twice (#193).** With no

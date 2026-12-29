@@ -11,6 +11,11 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **RDC data paths name a qualifier (#823).** A reset-domain data path whose reader loads under an
+  enable that a register of the same clock, reset by the source reset, drives (`if (en_a) q <= a;`)
+  is held off while that reset asserts. Its `rdc_data_crossings` entry now ends with `qualifier`
+  (the enable register's net) and `query rdc` marks it `[qualified by ...]`. It stays listed and
+  counted for review: which assignment the condition guards, and the reset value, are not checked.
 - **CDC entries name their source and destination registers (#824).** A CDC row named the net
   read at the destination and the launching process, so with logic between them the registers
   were not in it, and triage per register pair was hard. Each entry now lists

@@ -1098,7 +1098,8 @@ def _rdc_data(keys: dict[str, Any]) -> None:
             f"RESET_DATA({', '.join(e['source_resets'])} -> {', '.join(e['reader_resets'])})"
             f"  {e['clock']}"
         )
-        click.echo(f"    {e['launcher']} -> {e['reader']} reads {signals}{via}")
+        held = f"  [qualified by {e['qualifier']}]" if e.get("qualifier") else ""
+        click.echo(f"    {e['launcher']} -> {e['reader']} reads {signals}{via}{held}")
         if e.get("instances"):
             more = e["instance_count"] - len(e["instances"])
             click.echo(f"    in {', '.join(e['instances'])}" + (f" (+{more} more)" if more else ""))

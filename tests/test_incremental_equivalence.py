@@ -648,6 +648,39 @@ def test_a_destination_reading_another_source_matches_full(
 
 
 @pytest.mark.parametrize("bounded", [False, True], ids=["inmem", "bounded"])
+def test_an_enable_moved_to_the_reader_reset_matches_full(
+    tmp_path: Path, fixtures_dir: Path, bounded: bool
+) -> None:
+    """#823: resetting `en_a` by `rst_b_n` instead of `rst_a_n` makes it no
+    qualifier of the paths from `a`; update gives what build gives."""
+    src = fixtures_dir / "rdc_reset_data_qualifier" / "top.sv"
+    (tmp_path / "top.sv").write_text(src.read_text())
+    options = BuildOptions(bounded_link=bounded)
+    run_build(tmp_path, options=options)
+
+    def qualifiers() -> list[str]:
+        payload = json.loads(
+            SqliteStore(default_db_path(tmp_path)).load_summary("clock_domains") or ""
+        )
+        return [e["qualifier"] for e in payload["rdc_data_crossings"] if "qualifier" in e]
+
+    assert qualifiers() == ["top.en_a", "top.en_a"]
+    _replace(
+        tmp_path,
+        "top.sv",
+        "always @(posedge clk or negedge rst_a_n) if (!rst_a_n) en_a <= 1'b0;",
+        "always @(posedge clk or negedge rst_b_n) if (!rst_b_n) en_a <= 1'b0;",
+    )
+    run_update(tmp_path, options=options)
+    updated = _summaries(tmp_path)
+    inc_nodes, inc_edges = _signature(_graph(tmp_path))
+    run_build(tmp_path, options=options)
+    assert _signature(_graph(tmp_path)) == (inc_nodes, inc_edges)
+    assert _summaries(tmp_path) == updated
+    assert qualifiers() == []
+
+
+@pytest.mark.parametrize("bounded", [False, True], ids=["inmem", "bounded"])
 def test_a_read_moved_onto_a_quasi_static_register_matches_full(
     tmp_path: Path, fixtures_dir: Path, bounded: bool
 ) -> None:
