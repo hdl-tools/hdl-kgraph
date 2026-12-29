@@ -791,6 +791,14 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **A clock mux whose select `set_case_analysis` ties passes the clock it picks (#819).** With
+  `scan_mode` tied to 0, `assign gclk = scan_mode ? scan_clk : clk_n;` was a clock domain of its
+  own, so a flop of `clk` read by a `gclk` flop was listed as an unsynchronized `clk -> gclk`
+  crossing although `gclk` is `~clk`. Now the mux is read like a gate of the operand the tie picks
+  (#216): `gclk` is in the `clk` domain, listed under its `gated`. A mux that picks a net that is not
+  a clock, or whose select is untied, tied to both values or tied in only some instances of a module
+  analysed as one, stays its own domain. Pass 1 records the mux (`mux_terms`); rebuild once for an
+  older IR. No schema or IR version change.
 - **A comment-only edit keeps the summaries where the whole design is linked again (#817).** With a
   VHDL file, a `bind`, a configuration or `--enrich`, `update` computed the clock, CDC, RDC and other
   design-wide summaries again although no row had changed. Now it compares the rows first, as the

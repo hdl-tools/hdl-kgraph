@@ -6737,6 +6737,8 @@ class _Walker(_WalkerBase[_Scope]):
             proc.attrs["gate_terms"] = [gate]
         elif pair is None:
             self._part_copy(proc, decl, name, self._text(expr))
+            if (mux := self._mux_fact(name, expr)) is not None:
+                proc.attrs["mux_terms"] = [mux]
 
     def _attribute_instances(self, decl: TSNode) -> dict[str, str] | None:
         """``(* NAME = value *)`` instances right before a declaration (#190).
@@ -6768,6 +6770,7 @@ class _Walker(_WalkerBase[_Scope]):
         self._statement_dataflow(proc, node)
         aliases: list[list[str]] = []
         gates: list[list[Any]] = []
+        muxes: list[list[str]] = []
         for assignments in self._children(node, "list_of_net_assignments"):
             for assignment in self._children(assignments, "net_assignment"):
                 lvalue = self._child(assignment, "net_lvalue")
@@ -6779,9 +6782,13 @@ class _Walker(_WalkerBase[_Scope]):
                     gates.append(gate)
                 elif lvalue is not None and expr is not None:
                     self._part_copy(proc, node, self._text(lvalue), self._text(expr))
+                    if (mux := self._net_mux(lvalue, expr)) is not None:
+                        muxes.append(mux)
         self._alias_facts(proc, node, aliases)
         if gates:
             proc.attrs["gate_terms"] = gates
+        if muxes:
+            proc.attrs["mux_terms"] = muxes
         names = " ".join(
             [*(n for p in aliases for n in p), *(f"{g[0]} {' '.join(g[1])}" for g in gates)]
         )
@@ -7263,6 +7270,33 @@ class _Walker(_WalkerBase[_Scope]):
         if not lhs or not self._gate_terms(expr, terms) or lhs in terms:
             return None
         return [lhs, list(dict.fromkeys(terms))]
+
+    def _net_mux(self, lvalue: TSNode, expr: TSNode) -> list[str] | None:
+        """:meth:`_mux_fact` of an assignment whose LHS is a bare identifier."""
+        kids = [c for c in lvalue.children if c.type not in _SCOPE_TYPES]
+        if len(kids) != 1 or kids[0].type not in _IDENTIFIER_TYPES:
+            return None
+        return self._mux_fact(self._root_name(kids[0]), expr)
+
+    def _mux_fact(self, lhs: str, expr: TSNode) -> list[str] | None:
+        """``[lhs, select, value, picked, other]`` when *expr* is a ``?:`` of two bare
+        identifiers on a select test (:meth:`_select_test`, any width): a select
+        tied to *value* passes *picked*, tied to the other value *other* (#819).
+        The clock analysis reads it only for a clock whose select is tied."""
+        expr = self._strip_parens(expr)
+        if not lhs or expr.type != "conditional_expression":
+            return None
+        kids = expr.children
+        if len(kids) != 5 or kids[1].type != "?" or kids[3].type != ":":
+            return None
+        test = self._select_test(kids[0])
+        picked, other = self._bare_name(kids[2]), self._bare_name(kids[4])
+        if test is None or not test[2] or not picked or not other:
+            return None
+        sel, value, _any = test
+        if lhs in (sel, picked, other) or sel in (picked, other):
+            return None
+        return [lhs, sel, value, picked, other]
 
     def _gate_terms(self, node: TSNode, out: list[str]) -> bool:
         """Append the identifiers of an AND/OR/NOT tree to *out*; False if *node*
