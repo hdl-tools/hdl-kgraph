@@ -988,6 +988,111 @@ def tied_muxes(view: AliasView, muxes: Iterable[Mux], tied: Mapping[str, str]) -
     return tuple(sorted(out))
 
 
+#: One ``[cdc] clock_cells`` entry (#819): ``(cell, clock_in, clock_out)``, the
+#: instances of a cell whose name matches the glob *cell* pass the clock on their
+#: pin *clock_in* to their pin *clock_out*.
+ClockCell = tuple[str, str, str]
+
+#: ``(instance_id, cell, pin, net_id, confidence)``: one pin of an instance bound
+#: to a net of its own module by name (:func:`cell_pins`); *net_id* is ``""`` when
+#: the actual is not the bare name of exactly one net. A *pin* ``""`` stands for
+#: the instance itself, so one with no pin bound by name is still counted.
+CellPin = tuple[str, str, str, str, float]
+
+
+def cell_matches(cell: str, pattern: str) -> bool:
+    """Whether the cell (module) name *cell* matches the ``[cdc] clock_cells``
+    glob *pattern* (#819): by its whole name, or its last dotted part (``work.icg``)."""
+    return fnmatch.fnmatchcase(cell, pattern) or fnmatch.fnmatchcase(
+        cell.rsplit(".", 1)[-1], pattern
+    )
+
+
+def cell_gates(
+    cells: Sequence[ClockCell], pins: Iterable[CellPin]
+) -> tuple[tuple[Gate, ...], list[tuple[int, int]]]:
+    """The declared clock cells (#819, ``[cdc] clock_cells``) as the one-term
+    gates they are, and the entries that pass no clock.
+
+    An instance of a cell that an entry matches (:func:`cell_matches`) whose
+    *clock_in* and *clock_out* pins are each bound to one net (*pins*,
+    :func:`cell_pins`) is a gate of the *clock_out* net from the *clock_in* net,
+    keyed by the instance, so :func:`join_gated` joins a clock it drives to the
+    input clock's domain, as for an ICG with a body (#216). Its enables are not
+    read: the declaration says the cell passes the clock. An instance with a pin
+    unbound, bound by position or to an expression stays its own domain.
+
+    The misses are ``(entry index, matched instances)`` for each entry that makes
+    no gate, so :func:`unmatched_names` can say so. Shared by the NetworkX and
+    SQL paths."""
+    by_inst: dict[str, tuple[str, dict[str, list[tuple[str, float]]]]] = {}
+    for inst, cell, pin, net, conf in pins:
+        by_inst.setdefault(inst, (cell, defaultdict(list)))[1][pin].append((net, conf))
+    gates: set[Gate] = set()
+    misses: list[tuple[int, int]] = []
+    for i, (pattern, clock_in, clock_out) in enumerate(cells):
+        made = matched = 0
+        for inst, (cell, bound) in sorted(by_inst.items()):
+            if not cell_matches(cell, pattern):
+                continue
+            matched += 1
+            ins, outs = bound.get(clock_in, []), bound.get(clock_out, [])
+            if len(ins) != 1 or len(outs) != 1:
+                continue
+            (src, in_conf), (dst, out_conf) = ins[0], outs[0]
+            if src and dst and src != dst:
+                gates.add((inst, dst, (src,), min(in_conf, out_conf)))
+                made += 1
+        if not made:
+            misses.append((i, matched))
+    return tuple(sorted(gates)), misses
+
+
+def cell_pins(g: nx.MultiDiGraph, cells: Sequence[ClockCell]) -> list[CellPin]:
+    """The pins of the instances a ``[cdc] clock_cells`` entry may match (#819):
+    each named binding (``.CK(clk)``; one by position only to a cell with a body),
+    its actual resolved by name among the nets its module declares. SQL twin
+    ``storage.summaries._cell_pins``."""
+    if not cells:
+        return []
+    out: list[CellPin] = []
+
+    @functools.cache
+    def declared(scope: str) -> dict[str, list[str]]:
+        found: dict[str, list[str]] = defaultdict(list)
+        for _s, node, e in g.out_edges(scope, data=True):
+            kind = g.nodes[node]["kind"]
+            if e["kind"] is EdgeKind.DECLARES and kind in (NodeKind.SIGNAL, NodeKind.PORT):
+                found[g.nodes[node]["name"]].append(node)
+        return found
+
+    for inst, data in g.nodes(data=True):
+        if data["kind"] is not NodeKind.INSTANCE:
+            continue
+        cell = str(data["attrs"].get("target") or "")
+        if not any(cell_matches(cell, c[0]) for c in cells):
+            continue
+        out.append((inst, cell, "", "", 1.0))  # the instance, with no pin
+        nets: dict[str, list[str]] = defaultdict(list)
+        for scope, _i, d in g.in_edges(inst, data=True):
+            if d["kind"] is EdgeKind.DECLARES:
+                for name, ids in declared(scope).items():
+                    nets[name].extend(ids)
+        for _i, port, d in g.out_edges(inst, data=True):
+            if d["kind"] is not EdgeKind.CONNECTS:
+                continue
+            attrs, formal = d["attrs"], g.nodes[port]
+            pin = attrs.get("port_name") or (
+                "" if formal["attrs"].get("unresolved") else formal["name"]
+            )
+            found = nets.get(str(attrs.get("expr_text") or "").strip(), [])
+            if pin:
+                out.append(
+                    (inst, cell, str(pin), found[0] if len(found) == 1 else "", d["confidence"])
+                )
+    return sorted(out)
+
+
 def clock_copies(
     uf: _UnionFind, copies: Iterable[tuple[str, str]], clock_nets: Iterable[str]
 ) -> list[tuple[str, str]]:
@@ -10938,6 +11043,7 @@ UNMATCHED_SOURCES = (
     "static",
     "quasi_static",  # #827: the config lists first
     "same_clock",
+    "clock_cells",  # #819: the config lists first
     "set_case_analysis",
     "sdc_same_clock",
     "sdc_clock",
@@ -11209,6 +11315,7 @@ def unmatched_names(
     other_objects: Iterable[OtherObject] = (),
     unheld: Mapping[tuple[str, str], str] = MappingProxyType({}),
     quasi: QuasiStatic | None = None,
+    cell_misses: Iterable[tuple[ClockCell, int]] = (),
 ) -> list[dict[str, Any]]:
     """The names that match no net (#254), sorted by source
     (:data:`UNMATCHED_SOURCES`), then name, deduplicated: each ``[cdc]
@@ -11271,7 +11378,10 @@ def unmatched_names(
     #391: a ``-from`` / ``-to`` object matching an input or output pin of a hierarchical
     instance) is a ``sdc_pin_direction`` entry with ``file`` / ``line`` and
     :meth:`~hdl_kgraph.graph.pin_flops.PinNote.entry`. Shared by both
-    builders."""
+    builders. Each ``[cdc] clock_cells`` entry that passes no clock
+    (*cell_misses*, :func:`cell_gates`, #819) is a ``clock_cells`` entry named by
+    its cell pattern, with ``clock_in`` / ``clock_out`` and ``instances``, the
+    instances of the cell found."""
     rows: dict[tuple[Any, ...], dict[str, Any]] = {}
 
     def add(
@@ -11315,6 +11425,8 @@ def unmatched_names(
             key = (CONFIG_QUASI_ID.format(i), static_pattern(text))
             if key not in quasi.matched:
                 add("quasi_static", text.strip(), quasi.ambiguous.get(key))
+    for (cell, clock_in, clock_out), found in cell_misses:  # #819
+        add("clock_cells", cell, clock_in=clock_in, clock_out=clock_out, instances=found)
     for tc_id, pattern, file, line in decls:
         if (tc_id, pattern) not in matched:
             row = add(
@@ -12400,6 +12512,16 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
         elif source == "same_clock":
             group = ", ".join(row.get("group", []))
             lines.append(f"[cdc] same_clock member {name!r} {miss} (group: {group}){hint}")
+        elif source == "clock_cells":  # #819
+            pins = f"{row.get('clock_in')} and {row.get('clock_out')}"
+            found = int(row.get("instances", 0))
+            seen = (
+                "matches no instance"
+                if not found
+                else f"matches {found} instance(s), none with {pins} each "
+                "connected by name to one net"
+            )
+            lines.append(f"[cdc] clock_cells cell {name!r} {seen}; it passes no clock")
         elif source == "set_case_analysis":
             where = f"{row.get('file')}:{row.get('line')}"
             lines.append(
@@ -15172,6 +15294,7 @@ def cdc_report(
     apart: Iterable[str] = (),
     reset_mode: str = DEFAULT_RESET_READS,
     quasi_static: Iterable[str] = (),
+    clock_cells: Sequence[ClockCell] = (),
 ) -> tuple[list[CdcSuspect], CdcIndex]:
     """Signals driven in one domain and read by a process in another, plus the
     :class:`CdcIndex` they came from (its ``ambiguous`` processes were skipped).
@@ -15196,7 +15319,9 @@ def cdc_report(
     to analyse per instance from the start (#656, :attr:`CdcIndex.apart`).
     *reset_mode* is the ``[cdc] reset_reads`` mode (#820): ``"rdc"`` leaves
     a net read only as a process's asynchronous reset test out of the CDC
-    list (:func:`reset_test_reads`).
+    list (:func:`reset_test_reads`). *clock_cells* is the ``[cdc] clock_cells``
+    list (#819, :func:`cell_gates`): an instance of a cell it declares passes its
+    input clock to its output.
     """
     tops = list(tops)
     static = list(static)
@@ -15297,11 +15422,16 @@ def cdc_report(
     )
     if ties.apart(scope.modules, view):
         view = clock_view(g, inactive, taken, scope.modules)
+    # A declared clock cell passes its input clock to its output (#819).
+    celled, cell_misses = cell_gates(clock_cells, cell_pins(g, clock_cells))
+    if celled:
+        view = clock_view(g, inactive, taken, scope.modules, celled)
     # A clock mux whose select is tied passes the clock it picks (#819).
     pins = [n for n, by in named.items() if scope.pin(n, by)]
     held = ties.Ties(first, pins, scope).held(view).roots
-    muxed = tied_muxes(view, taken.driving(assign_muxes(g)), held)
-    if muxed:
+    tied = tied_muxes(view, taken.driving(assign_muxes(g)), held)
+    muxed = (*celled, *tied)
+    if tied:
         view = clock_view(g, inactive, taken, scope.modules, muxed)
 
     reach: list[BitReach] = []
@@ -15628,6 +15758,7 @@ def cdc_report(
         other_clock_objects(graph_clock_rows(sdc)),
         unheld=found.unheld,
         quasi=quasi,
+        cell_misses=[(clock_cells[i], n) for i, n in cell_misses],
     )
     note_array_steps(index.unmatched, lambda: graph_instance_arrays(g))  # #427
     note_low_objects(

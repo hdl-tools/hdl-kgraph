@@ -852,6 +852,10 @@ async_groups = "synchronized"
 # their own unsynchronized crossings are listed with quasi_static: true and not
 # counted as unsynchronized (#827)
 quasi_static = ["u_regs/cfg_mode_q"]
+# library clock cells with no body that pass a clock from one pin to another
+# (an ICG, a clock buffer): the output pin's net joins the input pin's clock
+# domain; cell is a glob on the module name, the pins connect by name (#819)
+clock_cells = [{ cell = "ICG_*", clock_in = "CK", clock_out = "Q" }]
 
 [sdc]                    # default SDC hierarchy separator (default "/", #373)
 hierarchy_separator = "/"

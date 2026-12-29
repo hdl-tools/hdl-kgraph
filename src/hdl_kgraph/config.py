@@ -35,6 +35,9 @@ Schema::
     quasi_static = ["u_cfg/mode_q"]  # registers stable while another clock reads
                                      # them: not tied; their own unsynchronized
                                      # crossings are listed apart (#827)
+    clock_cells = [{ cell = "ICG_*", clock_in = "CK", clock_out = "Q" }]
+                                     # bodiless library cells that pass a
+                                     # clock from one pin to another (#819)
 
     [[lint.waivers]]                 # acknowledge a known lint finding
     check  = "unread-signal"         # required; exact check name
@@ -81,7 +84,10 @@ _BUILD_KEYS = frozenset(
 
 _LINT_KEYS = frozenset({"waivers"})
 
-_CDC_KEYS = frozenset({"static", "same_clock", "async_groups", "reset_reads", "quasi_static"})
+_CDC_KEYS = frozenset(
+    {"static", "same_clock", "async_groups", "reset_reads", "quasi_static", "clock_cells"}
+)
+_CLOCK_CELL_KEYS = ("cell", "clock_in", "clock_out")
 
 _SDC_KEYS = frozenset({"hierarchy_separator"})
 #: Default ``[sdc] hierarchy_separator`` (#373).
@@ -163,6 +169,9 @@ class BuildConfig:
     warnings: list[str] = field(default_factory=list)
     # ``[cdc] quasi_static``: registers stable while another clock reads them (#827).
     cdc_quasi_static: list[str] = field(default_factory=list)
+    # ``[cdc] clock_cells``: library cells that pass a clock, as
+    # ``(cell, clock_in, clock_out)`` (#819).
+    cdc_clock_cells: list[tuple[str, str, str]] = field(default_factory=list)
 
     @classmethod
     def load(cls, path: Path) -> BuildConfig:
@@ -224,6 +233,7 @@ class BuildConfig:
             config.warnings.append(f"unknown key [cdc].{key} ignored")
         config.cdc_static = _str_list(path, cdc, "static", "cdc")
         config.cdc_quasi_static = _str_list(path, cdc, "quasi_static", "cdc")
+        config.cdc_clock_cells = _clock_cells(path, cdc, config.warnings)
         config.cdc_same_clock = _str_groups(path, cdc, "same_clock", "cdc")
         async_groups = cdc.get("async_groups", DEFAULT_ASYNC_GROUPS)
         if async_groups not in ASYNC_GROUPS_MODES:
@@ -262,6 +272,31 @@ def _str_list(path: Path, table: dict[str, object], key: str, section: str = "bu
     if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
         raise ConfigError(f"{path}: [{section}].{key} must be a list of strings")
     return value
+
+
+def _clock_cells(
+    path: Path, table: dict[str, object], warnings: list[str]
+) -> list[tuple[str, str, str]]:
+    """``[cdc] clock_cells`` (#819): tables of ``cell``, ``clock_in`` and
+    ``clock_out``, each a non-empty string."""
+    value = table.get("clock_cells", [])
+    if not isinstance(value, list):
+        raise ConfigError(f"{path}: [cdc].clock_cells must be a list of tables")
+    cells: list[tuple[str, str, str]] = []
+    for i, entry in enumerate(value, 1):
+        if not isinstance(entry, dict):
+            raise ConfigError(f"{path}: [cdc].clock_cells entry {i} must be a table")
+        for key in sorted(set(entry) - set(_CLOCK_CELL_KEYS)):
+            warnings.append(f"unknown key {key!r} in [cdc].clock_cells entry {i} ignored")
+        fields = [entry.get(key) for key in _CLOCK_CELL_KEYS]
+        for key, item in zip(_CLOCK_CELL_KEYS, fields, strict=True):
+            if not isinstance(item, str) or not item.strip():
+                raise ConfigError(
+                    f"{path}: [cdc].clock_cells entry {i}: {key!r} (a non-empty string) is required"
+                )
+        cell, clock_in, clock_out = (str(item).strip() for item in fields)
+        cells.append((cell, clock_in, clock_out))
+    return cells
 
 
 def _str_groups(path: Path, table: dict[str, object], key: str, section: str) -> list[list[str]]:
@@ -375,6 +410,10 @@ class BuildOptions:
     # listed apart, not counted. Stored in the ``cdc_quasi_static`` meta key; a
     # change re-runs ``update``'s summaries like ``static``.
     quasi_static: list[str] = field(default_factory=list)
+    # ``[cdc] clock_cells`` (#819): bodiless cells that pass a clock from one
+    # pin to another. Stored in the ``cdc_clock_cells`` meta key; a change
+    # re-runs ``update``'s summaries like ``static``.
+    clock_cells: list[tuple[str, str, str]] = field(default_factory=list)
     jobs: int | None = None  # pass-1 parse workers; None = auto, 1 = serial
     # Let filelists reference sources/+incdir+ dirs outside the build root,
     # relaxing the #68 containment (opt-in; default keeps tokens root-confined).
@@ -439,4 +478,5 @@ def resolve_build_options(
         warnings=list(config.warnings),
         enrich=config.enrich,
         quasi_static=list(config.cdc_quasi_static),
+        clock_cells=list(config.cdc_clock_cells),
     )
