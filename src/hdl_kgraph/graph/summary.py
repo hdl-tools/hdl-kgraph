@@ -913,11 +913,13 @@ def clock_summary(
     compiles: Compiles | None = None,
     capped: bool = True,
     reset_reads: str = clocks.DEFAULT_RESET_READS,
+    clock_cells: Iterable[clocks.ClockCell] = (),
 ) -> dict[str, Any]:
     """The ``clock_domains`` tool payload: domains plus CDC suspects.
 
     *capped* false lists every CDC entry, not the top
-    :data:`MAX_CDC_ENTRIES` (#825).
+    :data:`MAX_CDC_ENTRIES` (#825). *clock_cells* is the ``[cdc] clock_cells``
+    list (#819).
 
     A module instantiated on several clocks is analysed per instance path
     (#180); ``instance_contexts`` lists those modules and paths, and a crossing
@@ -935,8 +937,17 @@ def clock_summary(
     view = clocks.clock_view(graph, inactive, compiles.default)
     others = compiles.beside(view)
     groups = clocks.same_clock_groups(same_clock)
+    cells = list(clock_cells)
     suspect_objs, index = clocks.cdc_report(
-        graph, view, tops, static, groups, async_groups, compiles.default, reset_mode=reset_reads
+        graph,
+        view,
+        tops,
+        static,
+        groups,
+        async_groups,
+        compiles.default,
+        reset_mode=reset_reads,
+        clock_cells=cells,
     )
     view = index.view or view  # with the shared cells apart (#656)
     domain_objs = clocks.clock_domains(graph, view)
@@ -1003,6 +1014,7 @@ def clock_summary(
             taken,
             index.apart,
             reset_mode=reset_reads,
+            clock_cells=cells,
         )
         other_view = other.view or other_view
         nets = other_view.sources(flow)

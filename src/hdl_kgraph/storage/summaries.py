@@ -253,6 +253,7 @@ def clock_summary_sql(
     views: SharedViews | None = None,
     capped: bool = True,
     reset_reads: str | None = None,
+    clock_cells: Sequence[clocks.ClockCell] | None = None,
 ) -> dict[str, Any]:
     """The ``clock_domains`` tool payload (domains + CDC suspects) from SQLite.
 
@@ -273,7 +274,8 @@ def clock_summary_sql(
     summaries of one refresh (#454). *capped* false lists every CDC entry
     (``query cdc --all``, #825); the stored summary is always capped.
     *reset_reads* is the ``[cdc] reset_reads`` mode (#820); ``None`` reads
-    the ``cdc_reset_reads`` meta key.
+    the ``cdc_reset_reads`` meta key. *clock_cells* is the ``[cdc] clock_cells``
+    list (#819); ``None`` reads the ``cdc_clock_cells`` meta key.
     """
     views = views or SharedViews(conn)
     if tops is None:
@@ -287,6 +289,7 @@ def clock_summary_sql(
         async_groups = configured_async_groups(conn)
     if reset_reads is None:
         reset_reads = configured_reset_reads(conn)
+    cells = configured_clock_cells(conn) if clock_cells is None else list(clock_cells)
     clocked = conn.execute(
         "SELECT e.src, e.dst, e.confidence, n.name FROM edges e "
         "JOIN nodes n ON n.id = e.dst WHERE e.kind = ?",
@@ -312,6 +315,7 @@ def clock_summary_sql(
         async_groups,
         inactive,
         reset_reads=reset_reads,
+        clock_cells=cells,
     )
     view = index.view or view  # with the shared cells apart (#656)
     domain_objs = _clock_domain_objs(conn, view, clocked, names)
@@ -361,6 +365,7 @@ def clock_summary_sql(
             taken,
             index.apart,
             reset_reads=reset_reads,
+            clock_cells=cells,
         )
         other_view = other.view or other_view
         nets = other_view.sources(flow)
@@ -525,6 +530,28 @@ def configured_reset_reads(conn: sqlite3.Connection) -> str:
     """The ``[cdc] reset_reads`` mode (#820) a database was built with, from
     the ``cdc_reset_reads`` meta key; a database without it uses ``"cdc"``."""
     return _parse_reset_reads(_meta_value(conn, "cdc_reset_reads"))
+
+
+def configured_clock_cells(conn: sqlite3.Connection) -> list[clocks.ClockCell]:
+    """The ``[cdc] clock_cells`` list (#819) a database was built with, from the
+    ``cdc_clock_cells`` meta key; a database without it has none."""
+    return clock_cells_from_meta(_meta_value(conn, "cdc_clock_cells"))
+
+
+def clock_cells_from_meta(raw: str | None) -> list[clocks.ClockCell]:
+    """The ``cdc_clock_cells`` meta value (#819, JSON ``[[cell, clock_in,
+    clock_out], ...]``) as its entries; a value that is not such a list is none."""
+    try:
+        value = json.loads(raw) if raw else []
+    except ValueError:
+        return []
+    if not isinstance(value, list):
+        return []
+    return [
+        (str(e[0]), str(e[1]), str(e[2]))
+        for e in value
+        if isinstance(e, list) and len(e) == 3 and all(isinstance(x, str) for x in e)
+    ]
 
 
 def configured_static(conn: sqlite3.Connection) -> list[str]:
@@ -956,6 +983,59 @@ def _assign_muxes(conn: sqlite3.Connection) -> list[clocks.Mux]:
     out: list[clocks.Mux] = []
     for pid, attrs in procs.items():
         out.extend(clocks.muxes_of(pid, attrs, refs.get(pid, [])))
+    return sorted(out)
+
+
+def _cell_pins(conn: sqlite3.Connection, cells: Sequence[clocks.ClockCell]) -> list[clocks.CellPin]:
+    """SQL twin of ``clocks.cell_pins`` (#819): only the instances of a cell some
+    ``[cdc] clock_cells`` entry matches."""
+    if not cells:
+        return []
+    insts = {
+        inst: str(cell or "")
+        for inst, cell in conn.execute(
+            "SELECT id, json_extract(attrs,'$.target') FROM nodes WHERE kind=?",
+            (NodeKind.INSTANCE.value,),
+        )
+        if any(clocks.cell_matches(str(cell or ""), c[0]) for c in cells)
+    }
+    if not insts:
+        return []
+    scope_of: dict[str, list[str]] = defaultdict(list)
+    for scope, inst in conn.execute(
+        "SELECT e.src, e.dst FROM edges e JOIN nodes n ON n.id = e.dst "
+        "WHERE e.kind = ? AND n.kind = ?",
+        (EdgeKind.DECLARES.value, NodeKind.INSTANCE.value),
+    ):
+        if inst in insts:
+            scope_of[inst].append(scope)
+    scopes = {scope for found in scope_of.values() for scope in found}
+    declared: dict[str, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
+    for scope, name, net in conn.execute(
+        "SELECT e.src, n.name, n.id FROM edges e JOIN nodes n ON n.id = e.dst "
+        "WHERE e.kind = ? AND n.kind IN (?, ?)",
+        (EdgeKind.DECLARES.value, NodeKind.SIGNAL.value, NodeKind.PORT.value),
+    ):
+        if scope in scopes:
+            declared[scope][name].append(net)
+    nets: dict[str, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
+    for inst, found in scope_of.items():
+        for scope in found:
+            for name, ids in declared[scope].items():
+                nets[inst][name].extend(ids)
+    out: list[clocks.CellPin] = [(inst, cell, "", "", 1.0) for inst, cell in insts.items()]
+    for inst, pin, unresolved, formal, text, conf in conn.execute(
+        "SELECT e.src, json_extract(e.attrs,'$.port_name'), "
+        "json_extract(p.attrs,'$.unresolved'), p.name, json_extract(e.attrs,'$.expr_text'), "
+        "e.confidence FROM edges e JOIN nodes p ON p.id = e.dst WHERE e.kind = ?",
+        (EdgeKind.CONNECTS.value,),
+    ):
+        if inst not in insts:
+            continue
+        pin = pin or ("" if unresolved else formal)
+        found = nets[inst].get(str(text or "").strip(), [])
+        if pin:
+            out.append((inst, insts[inst], str(pin), found[0] if len(found) == 1 else "", conf))
     return sorted(out)
 
 
@@ -3065,6 +3145,7 @@ def _cdc_suspects(
     taken: Compile | None = None,
     apart: Iterable[str] = (),
     reset_reads: str = clocks.DEFAULT_RESET_READS,
+    clock_cells: Sequence[clocks.ClockCell] = (),
 ) -> tuple[list[dict[str, Any]], clocks.CdcIndex]:
     """CDC suspects through the oracle's own :func:`hdl_kgraph.graph.clocks.cdc_crossings`
     (per-process domains, the combinational bridge to a fixpoint (#213), #180
@@ -3144,11 +3225,16 @@ def _cdc_suspects(
     )
     if ties.apart(scope.modules, view):
         view = views.clock_view(inactive, taken, scope.modules)
+    # A declared clock cell passes its input clock to its output (#819).
+    celled, cell_misses = clocks.cell_gates(clock_cells, _cell_pins(conn, clock_cells))
+    if celled:
+        view = views.clock_view(inactive, taken, scope.modules, celled)
     # A clock mux whose select is tied passes the clock it picks (#819).
     pins = [n for n, by in named.items() if scope.pin(n, by)]
     held = ties.Ties(first, pins, scope).held(view).roots
-    muxed = clocks.tied_muxes(view, taken.driving(views.muxes), held)
-    if muxed:
+    tied = clocks.tied_muxes(view, taken.driving(views.muxes), held)
+    muxed = (*celled, *tied)
+    if tied:
         view = views.clock_view(inactive, taken, scope.modules, muxed)
 
     reach: list[BitReach] = []
@@ -3463,6 +3549,7 @@ def _cdc_suspects(
         ),
         clocks.other_clock_objects([row[1:] for row in _sql_clock_rows(conn, skip)]),
         unheld=found.unheld,
+        cell_misses=[(clock_cells[i], n) for i, n in cell_misses],
     )
     clocks.note_array_steps(index.unmatched, lambda: _sql_instance_arrays(conn))  # #427
     clocks.note_low_objects(
