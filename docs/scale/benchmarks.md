@@ -4198,6 +4198,13 @@ Per task, median of 4 repetitions:
   The list changes only what it names; the fixture `tests/fixtures/cdc_quasi_static` covers it. The
   repository of the design above was not re-measured for this change.
 
+  **Tied clock muxes (#819).** Base 921af97 (#829), on the three public FPGA designs of #822 below, each
+  built again with the base and with the change: every clock summary is byte-identical (cdbus 27 CDC
+  entries / 22 unsynchronized / 6 domains, xfcp 32 / 21 / 9, ossc 13 / 8 / 4). Pass 1 finds 4 muxes of two
+  nets in cdbus, 1 in ossc and none in xfcp; none of these designs has a `set_case_analysis`, so no mux is
+  read as a gate. The fixture `tests/fixtures/cdc_tied_clock_mux` covers the tied case. The repository of
+  the design above was not re-measured for this change.
+
   **`[cdc] reset_reads` (#820).** Base 14165caa (#828), on the three public FPGA designs of #822 below. With
   the default (`"cdc"`) every clock summary is unchanged: cdbus 27 CDC entries / 22 unsynchronized, xfcp 32 /
   21, ossc 13 / 8. With `reset_reads = "rdc"`, xfcp lists 31 / 20: the one gone is `rst` read by the

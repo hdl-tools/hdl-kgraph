@@ -318,6 +318,18 @@ changed, and a build without the list stores the same summaries as before: the
 list joins the summary inputs only when it is not empty, so `update` keeps an
 older database's summaries. `SCHEMA_VERSION` stays put.
 
+### Tied clock-mux facts need no bump (#819)
+
+#819 adds `mux_terms` (``[[lhs, select, value, picked, other], ...]``) to SV
+continuous-assign and `wire`-initialiser PROCESS attrs, present only for a
+`?:` of two bare names, so every other node is encoded as before. The CDC
+analysis reads them only where a `set_case_analysis` ties the select; the
+stored `clock_domains` summary gains no key (the mux is one more `gated` row).
+An older IR blob has no facts: the mux output stays its own domain, the
+pre-#819 behaviour, which can only over-report a crossing, never hide one.
+`SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put; `update` re-parses what
+changed, and one full `build` picks up the muxes in the files it does not touch.
+
 ### Bus-protocol reset names need no bump (#226)
 
 #226 widens the reset name rule (`presetn`, `hresetn`, `prst_n`, ...), which

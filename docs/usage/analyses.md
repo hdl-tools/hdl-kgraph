@@ -2707,7 +2707,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   behavioural latch + AND, a `BUFGCE` model and an ICG cell model is one
   gated clock; arms that gate from different clocks cancel it.
   - **Not gated, so their own domains:** a mux of two clocks (`sel ? a : b`
-    is not a gate; an AND-OR mux has two clock terms), a divider (a
+    is not a gate unless its select is tied, below; an AND-OR mux has two clock terms), a divider (a
     register), a PLL/MMCM output, a gate with an undriven term (a top-level
     `scan_clk` that clocks nothing is not known as a clock, so it is not
     trusted as an enable either — the crossing stays reported), and a library
@@ -2716,6 +2716,25 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     behavioural model, as `tools/dft/*_cell_models.v` do on the validation
     SoC). A procedural gate (`always_comb gclk = clk & en;`) and VHDL are not
     recognised yet (a VHDL one of [bits of a vector](#clock-vector-bits) is).
+  - <a id="tied-clock-mux"></a>**A clock mux whose select is tied passes the clock it picks (#819).**
+    With `set_case_analysis 0 [get_ports scan_mode]`, `assign gclk = scan_mode ?
+    scan_clk : clk_n;` is `clk_n`, so `gclk` is gated from `clk_n` (and `clk_n = ~clk`
+    from `clk`): one `clk` domain, and no `clk -> gclk` crossing. The mux is a `?:`
+    of two bare names in a continuous assign or a `wire` initialiser, on a select
+    test as [tied selects](#sdc-tie-selects) read it (`s`, `!s`, `s == 1'b0`, ...);
+    the tie is a `set_case_analysis` of `0` or `1` on the select or on the net it
+    is bound to. The picked net must be a clock by the rules above: a mux that
+    picks a top-level `scan_clk` clocking nothing else stays its own domain, and
+    its crossings are listed. In a module analysed per instance (#180) each
+    instance is judged on its own select, so a mux whose select is tied in `u_a`
+    only joins `u_a`'s copy; in a module that is not, every instance's select must
+    be tied to one value. Not read: a nested `?:`, an operand that is an
+    expression or a literal, a procedural mux, VHDL, a select tied to both values,
+    a `[cdc] static` net (no value), a value carried through logic
+    ([tie copies](#sdc-tie-copies)), and the RDC view, which still reads the mux
+    output as a clock of its own. The mux is listed in its source domain's `gated`
+    like a gate (`via` is its assign). An IR built before #819 has no mux facts,
+    so the mux output stays its own domain until a rebuild.
   - **Reported in the domain, not as crossings.** The gated net is listed in
     its source domain's `gated` as `{clock, from, via}` — `from` is the net it
     is gated from (the domain's clock, or another gated clock), `via` the
