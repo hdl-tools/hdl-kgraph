@@ -1415,6 +1415,69 @@ class _Classifier:
             seen |= nxt
         return found
 
+    def registers(self, sig: str, root: str, reader: str) -> tuple[list[str], list[str]]:
+        """The ``(source, destination)`` register net ids of a crossing on *sig*
+        from the *root* domain into *reader* (#824), real ids, sorted.
+
+        The sources are the nets the registers of *root* drive that reach *sig*
+        back through combinational processes: through their assignments onto the
+        net walked (:attr:`_Shape.transfers`, the conditions and any read no
+        assignment names), or through every read of a process without them, so
+        a register is never left out for want of facts. No net that hands no
+        domain on (:attr:`CdcIndex.held_nets`) is passed. The destinations are
+        the nets *reader* assigns from *sig* (through its blocking temporaries),
+        or every net it drives when *sig* is a condition, a read no assignment
+        names, or the process has no facts."""
+        ix = self._ix
+        sources: set[str] = set()
+        frontier, seen = {sig}, {sig}
+        while frontier:
+            nxt: set[str] = set()
+            for net in sorted(frontier):
+                for proc in ix.drivers.get(net, []):
+                    held = ix.proc_domain.get(proc)
+                    if held is not None:
+                        if held[0] == root:
+                            sources |= {self._base(i) for r, _c, i in ix.drives[proc] if r == net}
+                        continue
+                    if proc in ix.ambiguous:
+                        continue
+                    link = ix.links.get(proc)
+                    if link is not None:
+                        nxt.add(link[0])
+                        continue
+                    shape = self.shape(proc)
+                    onto = [] if shape is None else [t for t in shape.transfers if t[0] == net]
+                    if shape is None or not onto:
+                        nxt |= {r for r, _c, _s in ix.reads.get(proc, [])}
+                        continue
+                    for _lhs, _op, data, idx in onto:
+                        nxt |= data | idx
+                    nxt |= shape.cond | self._unaccounted(proc, shape)
+            nxt -= ix.held_nets
+            frontier = nxt - seen
+            seen |= nxt
+        driven = [(r, i) for r, _c, i in ix.drives.get(reader, [])]
+        shape = self.shape(reader)
+        loads: set[str] = set()
+        if shape is None or sig in shape.cond or sig in self._unaccounted(reader, shape):
+            loads = {r for r, _i in driven}
+        else:
+            taken = {sig}
+            while True:  # through the blocking temporaries
+                more = {
+                    lhs
+                    for lhs, _op, data, idx in shape.transfers
+                    if (data | idx) & taken and lhs not in loads
+                }
+                if not more:
+                    break
+                loads |= more
+                taken = more & shape.temps
+            if loads - shape.temps:
+                loads -= shape.temps
+        return sorted(sources), sorted({self._base(i) for r, i in driven if r in loads})
+
     def _unaccounted(self, proc: str, shape: _Shape) -> set[str]:
         """Roots *proc* reads that none of its assignments or conditions name."""
         named = set(shape.cond)
@@ -2051,6 +2114,15 @@ def launch_cones(
 ) -> Callable[[str], dict[str, dict[str, int]] | None]:
     """:meth:`_Classifier.launchers` of *index* (#517)."""
     return _Classifier(index, facts, base_id).launchers
+
+
+def crossing_registers(
+    index: Any, facts: Facts, base_id: Callable[[str], str]
+) -> Callable[[str, str, str], tuple[list[str], list[str]]]:
+    """:meth:`_Classifier.registers` of *index* (#824): ``(net, launch root,
+    reader) -> (source, destination)`` register net ids. Shared by both
+    builders."""
+    return _Classifier(index, facts, base_id).registers
 
 
 def refine_crossings(

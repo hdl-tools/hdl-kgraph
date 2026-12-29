@@ -266,7 +266,11 @@ def test_the_list_is_capped(tmp_path: Path, fixtures_dir: Path) -> None:
         f"top.always@{line}" for line in range(4, 4 + MAX_WAIVED_LAUNCHERS)
     ]
     assert entry["waived_launcher_count"] == 6
-    assert list(entry)[-2:] == ["waived_launchers", "waived_launcher_count"]
+    # Last, but for the #824 registers, which came later.
+    assert [k for k in entry if "register" not in k][-2:] == [
+        "waived_launchers",
+        "waived_launcher_count",
+    ]
     out = CliRunner().invoke(main, ["query", "cdc", "--db", str(default_db_path(tmp_path))])
     assert (
         "    SDC waives only the paths launched by top.always@4, top.always@5, top.always@6, "

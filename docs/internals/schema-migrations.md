@@ -352,6 +352,17 @@ used to share copies gets fewer `elab:` nodes and discrepancies. No table,
 column or IR encoding changed; `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put,
 and a new `build --enrich` re-runs the overlay.
 
+### CDC source and destination registers need no bump (#824)
+
+#824 appends `source_registers` and `destination_registers` (with
+`source_register_count` / `destination_register_count` past 5) to `cdc_suspects`
+and `cdc_suppressed` entries, last and present only when not empty. They are
+computed from the facts the classifier already reads (the `assigns` of each
+process), so no table, column or IR encoding changed, and every other key of a
+stored summary is byte-identical. `SCHEMA_VERSION` stays put; an older
+database's stored summary has no such keys until `update` or `build` recomputes
+it.
+
 ### Bus-protocol reset names need no bump (#226)
 
 #226 widens the reset name rule (`presetn`, `hresetn`, `prst_n`, ...), which

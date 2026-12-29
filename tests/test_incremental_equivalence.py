@@ -617,6 +617,37 @@ def test_a_clock_mux_select_retie_matches_full(tmp_path: Path, fixtures_dir: Pat
 
 
 @pytest.mark.parametrize("bounded", [False, True], ids=["inmem", "bounded"])
+def test_a_destination_reading_another_source_matches_full(
+    tmp_path: Path, fixtures_dir: Path, bounded: bool
+) -> None:
+    """#824: moving `e`'s load from `a1` onto `a2` changes the registers of the
+    crossings into that process; update gives what build gives."""
+    (tmp_path / "top.sv").write_text((fixtures_dir / "cdc_registers" / "top.sv").read_text())
+    options = BuildOptions(bounded_link=bounded)
+    run_build(tmp_path, options=options)
+
+    def into_e_t() -> list[tuple[str, list[str], list[str]]]:
+        payload = json.loads(
+            SqliteStore(default_db_path(tmp_path)).load_summary("clock_domains") or ""
+        )
+        return sorted(
+            (s["signal_name"], s["source_registers"], s["destination_registers"])
+            for s in payload["cdc_suspects"]
+            if s["reader_id"].endswith("always@15")
+        )
+
+    assert into_e_t() == [("a1", ["top.a1"], ["top.e"]), ("a2", ["top.a2"], ["top.t"])]
+    _replace(tmp_path, "top.sv", "e <= a1[0];", "e <= a2[0];")
+    run_update(tmp_path, options=options)
+    updated = _summaries(tmp_path)
+    inc_nodes, inc_edges = _signature(_graph(tmp_path))
+    run_build(tmp_path, options=options)
+    assert _signature(_graph(tmp_path)) == (inc_nodes, inc_edges)
+    assert _summaries(tmp_path) == updated
+    assert into_e_t() == [("a2", ["top.a2"], ["top.e", "top.t"])]
+
+
+@pytest.mark.parametrize("bounded", [False, True], ids=["inmem", "bounded"])
 def test_a_read_moved_onto_a_quasi_static_register_matches_full(
     tmp_path: Path, fixtures_dir: Path, bounded: bool
 ) -> None:

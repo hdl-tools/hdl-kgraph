@@ -319,7 +319,8 @@ def test_cli_query_cdc_labels_each_crossing(tmp_path: Path, fixtures_dir: Path) 
     assert lines[0] == "6 of 7 suspect(s) have no recognized synchronizer"
     # Nothing here is per-instance, so every occurrence is its own entry (#193).
     assert lines[1] == "7 distinct crossing(s), 6 unsynchronized"
-    body = lines[2:]
+    # The crossings, without the `registers:` lines under them (#824).
+    body = [line for line in lines[2:] if not line.startswith("    registers: ")]
     assert all("UNSYNCHRONIZED" in line for line in body[:6])
     assert any("UNSYNCHRONIZED (multi_bit_n_flop)" in line for line in body)
     assert "sync=gray/2@1.0" in body[6]
