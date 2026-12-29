@@ -19,6 +19,12 @@ the major version, and schema changes ship with a migration.
   synchronous, and where pass 1 finds the reset by name only (a VHDL `process (clk, rst_n)`), which
   the RDC view does not report. Stored in the `cdc_reset_reads` meta key; `update` recomputes the
   summaries when it changes, and `merge` carries it. No schema or IR version change.
+- **`query cdc --all` lists every crossing (#825).** `query cdc` answers from the stored summary,
+  which keeps 50 entries, and there was no way to get the rest short of loading the graph and
+  calling `cdc_report`. `--all` (also with `--json`) computes the summary again from the database
+  with the settings it was built with, uncapped, without a full graph load. A cut list now names the
+  option: ``listing 50 crossing(s), spread over clock pairs (`query cdc --all` lists every one)``. No
+  schema or payload change.
 - **`set_input_delay -clock` launches the input port in that clock (#822).** A flop of another
   clock reading a primary input was no crossing, since nothing in the design launched the port.
   With `set_input_delay 1 -clock CB [get_ports din]` the port is now in `CB`'s domain, so a `clka`

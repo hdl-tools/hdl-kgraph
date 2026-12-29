@@ -4199,6 +4199,13 @@ Per task, median of 4 repetitions:
   `if (rst)`. cdbus and ossc are unchanged, and the RDC counts (1, 2, 0) are the same in both modes. The
   repository of the design above was not re-measured for this change.
 
+  **`query cdc --all` (#825).** Base 494ec90 (#818). On two public FPGA designs, `alexforencich/xfcp`
+  (`lib/eth/example/DE2-115`, 32 CDC entries) and `dukelec/cdbus` (`example/top_spi`, 27), both under the
+  cap, `query cdc --json --all` prints exactly what `query cdc --json` prints. It recomputes the clock
+  summary from SQLite: xfcp 6.1 s and 84 MB peak against 2.8 s and 51 MB from the stored summary, cdbus
+  1.6 s either way (one run each, wall clock, including the interpreter start). The repository of the
+  design above was not re-measured for this change.
+
   **Input ports launched by `set_input_delay -clock` (#822).** Base 494ec90 (#818), on three public FPGA
   designs with multi-clock SDC, each built from its project's source list: `dukelec/cdbus`
   (`example/top_spi`), `alexforencich/xfcp` (`lib/eth/example/DE2-115`) and `marqs85/ossc`. Every clock

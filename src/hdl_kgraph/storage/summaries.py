@@ -251,6 +251,7 @@ def clock_summary_sql(
     same_clock: Iterable[Iterable[str]] | None = None,
     async_groups: str | None = None,
     views: SharedViews | None = None,
+    capped: bool = True,
     reset_reads: str | None = None,
 ) -> dict[str, Any]:
     """The ``clock_domains`` tool payload (domains + CDC suspects) from SQLite.
@@ -269,8 +270,10 @@ def clock_summary_sql(
     same_clock`` list (#248); ``None`` reads the ``cdc_same_clock`` meta key.
     *async_groups* is the ``[cdc] async_groups`` mode (#276); ``None`` reads
     the ``cdc_async_groups`` meta key. *views* are shared with the other
-    summaries of one refresh (#454). *reset_reads* is the ``[cdc]
-    reset_reads`` mode (#820); ``None`` reads the ``cdc_reset_reads`` meta key.
+    summaries of one refresh (#454). *capped* false lists every CDC entry
+    (``query cdc --all``, #825); the stored summary is always capped.
+    *reset_reads* is the ``[cdc] reset_reads`` mode (#820); ``None`` reads
+    the ``cdc_reset_reads`` meta key.
     """
     views = views or SharedViews(conn)
     if tops is None:
@@ -438,6 +441,7 @@ def clock_summary_sql(
             **shape_undecided(analyses, names.qual),
             **shape_derived(index, names.qual, names.name, labels),
         },
+        capped,
     )
 
 

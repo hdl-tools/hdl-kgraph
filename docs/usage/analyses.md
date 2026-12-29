@@ -3502,6 +3502,14 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     list adds `cdc_suspects_truncated: true` (`cdc_suppressed_truncated`), and
     `query cdc` then says how many it lists; `unsynchronized_group_count`
     larger than the list means unsynchronized entries were cut.
+  - **Every entry: `query cdc --all` (#825).** The stored summary keeps the
+    cap, so `query cdc --all` (with `--json`, the whole list) computes the
+    summary again from the database, uncapped, with the `[build].top` and
+    `[cdc]` settings it was built with. Nothing is cut, so the payload has no
+    `cdc_suspects_truncated` or `cdc_suspects_omitted`, and the counts are
+    those of the capped one. It reads SQLite as the build's clock summary
+    does, never loading the whole graph, and takes about as long. A cut
+    `query cdc` names the option in its `listing ...` line.
   - **Which entries a cut list keeps (#217).** Cut by name, one busy clock
     pair could fill the 50 entries and push every crossing of another pair
     out. So the tiers above are filled in order, and in the tier where the

@@ -428,9 +428,14 @@ class GraphQuery:
 
     # -- genuinely-global tools (precomputed summary, else recompute) ----------
 
-    def clock_domains(self) -> dict[str, Any]:
+    def clock_domains(self, capped: bool = True) -> dict[str, Any]:
         """The ``clock_domains`` payload: the persisted summary when present,
         else a **bounded SQL-native scan** (never a full graph load).
+
+        *capped* false (``query cdc --all``, #825) lists every CDC entry, not
+        the top :data:`hdl_kgraph.graph.summary.MAX_CDC_ENTRIES`: the stored
+        summary is capped, so this always runs the scan, with the settings
+        the database was built with.
 
         The clock/CDC report cannot be answered from a bounded subgraph, but it
         *can* be computed straight from SQLite without materialising the whole
@@ -441,11 +446,13 @@ class GraphQuery:
 
         from hdl_kgraph.storage import summaries
 
-        held = self._store.load_summary("clock_domains")
+        held = self._store.load_summary("clock_domains") if capped else None
         with self._store._connect() as conn:
             self._store._check_version(conn)
             payload = (
-                dict(json.loads(held)) if held is not None else summaries.clock_summary_sql(conn)
+                dict(json.loads(held))
+                if held is not None
+                else summaries.clock_summary_sql(conn, capped=capped)
             )
             unread = summaries.unread_statements(conn)
             by_macro = summaries.macro_clocks(conn)
