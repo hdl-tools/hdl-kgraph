@@ -54,7 +54,7 @@ from pathlib import Path, PurePosixPath
 import networkx as nx
 
 from hdl_kgraph import __version__
-from hdl_kgraph.config import DEFAULT_ASYNC_GROUPS, BuildOptions
+from hdl_kgraph.config import DEFAULT_ASYNC_GROUPS, DEFAULT_RESET_READS, BuildOptions
 from hdl_kgraph.discovery import (
     DEFAULT_MAX_FILE_SIZE_KB,
     DiscoveredFile,
@@ -698,6 +698,12 @@ def async_groups_meta(options: BuildOptions) -> str:
     return json.dumps(options.async_groups)
 
 
+def reset_reads_meta(options: BuildOptions) -> str:
+    """The ``cdc_reset_reads`` meta value of *options* (#820): its ``[cdc]
+    reset_reads`` mode as a JSON string, like :func:`async_groups_meta`."""
+    return json.dumps(options.reset_reads)
+
+
 @functools.lru_cache(maxsize=1)
 def _tool_fingerprint() -> str:
     """The version and the sources of the installed tool: a checkout keeps its
@@ -738,6 +744,13 @@ def summary_inputs(options: BuildOptions) -> str:
             "static": list(options.static),
             "same_clock": [list(group) for group in options.same_clock],
             "async_groups": options.async_groups,
+            # Only when set (#820), so the summaries of a database built
+            # before it are kept.
+            **(
+                {"reset_reads": options.reset_reads}
+                if options.reset_reads != DEFAULT_RESET_READS
+                else {}
+            ),
         },
         sort_keys=True,
     )
@@ -1727,6 +1740,7 @@ def _refresh_summaries_and_counts_from_db(
                     options.same_clock,
                     options.async_groups,
                     views,
+                    reset_reads=options.reset_reads,
                 )
             ),
             "power_domains": json.dumps(power_summary_sql(conn)),
@@ -2308,7 +2322,17 @@ def _execute(
 
     def summaries_of_graph() -> dict[str, str]:
         built = build_summaries(
-            graph, options.top, options.static, options.same_clock, options.async_groups
+            graph,
+            options.top,
+            options.static,
+            options.same_clock,
+            options.async_groups,
+            # Only when set (#820), as `summary_inputs` holds it.
+            **(
+                {"reset_reads": options.reset_reads}
+                if options.reset_reads != DEFAULT_RESET_READS
+                else {}
+            ),
         )
         return {name: json.dumps(payload) for name, payload in built.items()}
 
@@ -2390,6 +2414,8 @@ def _execute(
     store.set_meta("cdc_same_clock", same_clock_meta(options))
     # The `[cdc] async_groups` mode (#276), likewise (see `async_groups_meta`).
     store.set_meta("cdc_async_groups", async_groups_meta(options))
+    # The `[cdc] reset_reads` mode (#820), likewise (see `reset_reads_meta`).
+    store.set_meta("cdc_reset_reads", reset_reads_meta(options))
     # The files moved after their includers (#443), so `update` re-parses
     # the ones whose position changes.
     store.set_meta(INCLUDE_ORDER_META, json.dumps(include_order or []))
@@ -2732,6 +2758,7 @@ def _update(
         or meta.get("cdc_same_clock", "[]") != same_clock_meta(options)
         or meta.get("cdc_async_groups", json.dumps(DEFAULT_ASYNC_GROUPS))
         != async_groups_meta(options)
+        or meta.get("cdc_reset_reads", json.dumps(DEFAULT_RESET_READS)) != reset_reads_meta(options)
     )
     outdated = _outdated_reading(store, meta.get(CDC_READING_META))
     # Units stored without the macro state they read (#483): whether they are
@@ -2810,7 +2837,8 @@ def _update(
             return report
         if progress is not None:
             progress(
-                "recomputing summaries ([cdc] static, same_clock or async_groups changed)"
+                "recomputing summaries "
+                "([cdc] static, same_clock, async_groups or reset_reads changed)"
                 if cdc_changed
                 else f"recomputing summaries (database predates {outdated})"
             )
@@ -2825,6 +2853,7 @@ def _update(
         store.set_meta("cdc_static", static_meta(options))
         store.set_meta("cdc_same_clock", same_clock_meta(options))
         store.set_meta("cdc_async_groups", async_groups_meta(options))
+        store.set_meta("cdc_reset_reads", reset_reads_meta(options))
         store.set_meta(CDC_READING_META, CDC_READING)
         _refresh_summaries_and_counts_from_db(store, report.build, options)
         report.build.warnings = [

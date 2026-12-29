@@ -11,6 +11,14 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **`[cdc] reset_reads = "rdc"` leaves a reset-only read to the RDC view (#820).** A reset launched
+  in `clka` that resets `clkb` flops (`always @(posedge clkb or negedge rst_a_n) if (!rst_a_n) ...`)
+  is listed as an unsynchronized `clka -> clkb` CDC crossing once per process it resets, as well as
+  in `query rdc`. That stays the default (`"cdc"`); with `reset_reads = "rdc"` it is only in `query
+  rdc`. It stays a CDC crossing where the process also reads the net as data, where the reset is
+  synchronous, and where pass 1 finds the reset by name only (a VHDL `process (clk, rst_n)`), which
+  the RDC view does not report. Stored in the `cdc_reset_reads` meta key; `update` recomputes the
+  summaries when it changes, and `merge` carries it. No schema or IR version change.
 - **`set_input_delay -clock` launches the input port in that clock (#822).** A flop of another
   clock reading a primary input was no crossing, since nothing in the design launched the port.
   With `set_input_delay 1 -clock CB [get_ports din]` the port is now in `CB`'s domain, so a `clka`

@@ -903,6 +903,7 @@ def clock_summary(
     same_clock: Iterable[Iterable[str]] = (),
     async_groups: str = clocks.DEFAULT_ASYNC_GROUPS,
     compiles: Compiles | None = None,
+    reset_reads: str = clocks.DEFAULT_RESET_READS,
 ) -> dict[str, Any]:
     """The ``clock_domains`` tool payload: domains plus CDC suspects.
 
@@ -923,7 +924,7 @@ def clock_summary(
     others = compiles.beside(view)
     groups = clocks.same_clock_groups(same_clock)
     suspect_objs, index = clocks.cdc_report(
-        graph, view, tops, static, groups, async_groups, compiles.default
+        graph, view, tops, static, groups, async_groups, compiles.default, reset_mode=reset_reads
     )
     view = index.view or view  # with the shared cells apart (#656)
     domain_objs = clocks.clock_domains(graph, view)
@@ -981,7 +982,15 @@ def clock_summary(
     for taken in others:
         other_view = clocks.clock_view(graph, inactive, taken)
         objs, other = clocks.cdc_report(
-            graph, other_view, tops, static, groups, async_groups, taken, index.apart
+            graph,
+            other_view,
+            tops,
+            static,
+            groups,
+            async_groups,
+            taken,
+            index.apart,
+            reset_mode=reset_reads,
         )
         other_view = other.view or other_view
         nets = other_view.sources(flow)
@@ -1281,6 +1290,7 @@ def build_summaries(
     static: Iterable[str] = (),
     same_clock: Iterable[Iterable[str]] = (),
     async_groups: str = clocks.DEFAULT_ASYNC_GROUPS,
+    reset_reads: str = clocks.DEFAULT_RESET_READS,
 ) -> dict[str, dict[str, Any]]:
     """Compute every persisted whole-design summary from *graph*.
 
@@ -1288,7 +1298,8 @@ def build_summaries(
     summary prefers when listing instance paths (#197); *static* is the
     ``[cdc] static`` list (#237), tied like SDC ``set_case_analysis``;
     *same_clock* the ``[cdc] same_clock`` groups (#248), each one clock;
-    *async_groups* the ``[cdc] async_groups`` mode (#276).
+    *async_groups* the ``[cdc] async_groups`` mode (#276), *reset_reads*
+    the ``[cdc] reset_reads`` mode (#820).
 
     The result is passed straight to ``json.dumps`` by the pipeline, so run it
     through :func:`jsonable` here — one place — rather than trusting every
@@ -1298,7 +1309,7 @@ def build_summaries(
     static = tuple(static)
     groups = clocks.same_clock_groups(same_clock)
     with unchanged(graph):
-        return _summaries(graph, tops, static, groups, async_groups)
+        return _summaries(graph, tops, static, groups, async_groups, reset_reads)
 
 
 def _summaries(
@@ -1307,10 +1318,13 @@ def _summaries(
     static: tuple[str, ...],
     groups: clocks.SameClock,
     async_groups: str,
+    reset_reads: str = clocks.DEFAULT_RESET_READS,
 ) -> dict[str, dict[str, Any]]:
     compiles = clocks.graph_compiles(graph)
     shared: dict[str, Callable[[], dict[str, Any]]] = {
-        "clock_domains": lambda: clock_summary(graph, tops, static, groups, async_groups, compiles),
+        "clock_domains": lambda: clock_summary(
+            graph, tops, static, groups, async_groups, compiles, reset_reads=reset_reads
+        ),
         "subsystems": lambda: subsystems.subsystem_summary(graph, compiles),
     }
     return {

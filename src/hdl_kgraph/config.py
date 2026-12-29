@@ -29,6 +29,9 @@ Schema::
     async_groups = "synchronized"    # SDC clock groups / clock-to-clock false
                                      # paths suppress synchronized crossings
                                      # only; "all" suppresses every one (#276)
+    reset_reads = "cdc"              # a net read only as a process's async
+                                     # reset: "cdc" lists it in CDC and RDC,
+                                     # "rdc" in the RDC view only (#820)
 
     [[lint.waivers]]                 # acknowledge a known lint finding
     check  = "unread-signal"         # required; exact check name
@@ -75,7 +78,7 @@ _BUILD_KEYS = frozenset(
 
 _LINT_KEYS = frozenset({"waivers"})
 
-_CDC_KEYS = frozenset({"static", "same_clock", "async_groups"})
+_CDC_KEYS = frozenset({"static", "same_clock", "async_groups", "reset_reads"})
 
 _SDC_KEYS = frozenset({"hierarchy_separator"})
 #: Default ``[sdc] hierarchy_separator`` (#373).
@@ -88,6 +91,12 @@ DEFAULT_HIERARCHY_SEPARATOR = "/"
 #: ``declared_async``. ``"all"``: it suppresses every one (before #276).
 ASYNC_GROUPS_MODES = ("synchronized", "all")
 DEFAULT_ASYNC_GROUPS = "synchronized"
+
+#: ``[cdc] reset_reads`` values (#820): where a net read only as a process's
+#: asynchronous reset test is reported. ``"cdc"`` (the default): as a CDC
+#: crossing too, as before. ``"rdc"``: in the reset-domain crossing view only.
+RESET_READS_MODES = ("cdc", "rdc")
+DEFAULT_RESET_READS = "cdc"
 
 _WAIVER_KEYS = frozenset({"check", "name", "module", "file", "line", "reason"})
 
@@ -144,6 +153,8 @@ class BuildConfig:
     cdc_same_clock: list[list[str]] = field(default_factory=list)
     # ``[cdc] async_groups``: what SDC clock groups suppress (#276).
     cdc_async_groups: str = DEFAULT_ASYNC_GROUPS
+    # ``[cdc] reset_reads``: where a reset-only read is reported (#820).
+    cdc_reset_reads: str = DEFAULT_RESET_READS
     # ``[sdc] hierarchy_separator``: default SDC hierarchy separator (#373).
     sdc_hierarchy_separator: str = DEFAULT_HIERARCHY_SEPARATOR
     warnings: list[str] = field(default_factory=list)
@@ -215,6 +226,13 @@ class BuildConfig:
                 + ", ".join(f'"{m}"' for m in ASYNC_GROUPS_MODES)
             )
         config.cdc_async_groups = str(async_groups)
+        reset_reads = cdc.get("reset_reads", DEFAULT_RESET_READS)
+        if reset_reads not in RESET_READS_MODES:
+            raise ConfigError(
+                f"{path}: [cdc].reset_reads must be one of "
+                + ", ".join(f'"{m}"' for m in RESET_READS_MODES)
+            )
+        config.cdc_reset_reads = str(reset_reads)
 
         sdc = data.pop("sdc", {})
         if not isinstance(sdc, dict):
@@ -339,6 +357,10 @@ class BuildOptions:
     # false paths suppress. Stored in the ``cdc_async_groups`` meta key; a
     # change re-runs ``update``'s summaries like ``static``.
     async_groups: str = DEFAULT_ASYNC_GROUPS
+    # ``[cdc] reset_reads`` (#820): where a net read only as a process's
+    # asynchronous reset is reported. Stored in the ``cdc_reset_reads`` meta
+    # key; a change re-runs ``update``'s summaries like ``async_groups``.
+    reset_reads: str = DEFAULT_RESET_READS
     # ``[sdc] hierarchy_separator`` (#373): default hierarchy separator for
     # SDC object paths when the file does not set one via ``set_hierarchy_separator``.
     hierarchy_separator: str = DEFAULT_HIERARCHY_SEPARATOR
@@ -402,6 +424,7 @@ def resolve_build_options(
         static=list(config.cdc_static),
         same_clock=same_clock_groups(config.cdc_same_clock),
         async_groups=config.cdc_async_groups,
+        reset_reads=config.cdc_reset_reads,
         hierarchy_separator=config.sdc_hierarchy_separator,
         warnings=list(config.warnings),
         enrich=config.enrich,
