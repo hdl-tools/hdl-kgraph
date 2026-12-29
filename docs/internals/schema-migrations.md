@@ -330,6 +330,17 @@ IR encoding changed, and `SCHEMA_VERSION` stays put. A database built before
 lists none until its summaries are recomputed (`update` of any file, or
 `build`).
 
+### Generate scopes in the hierarchy tree need no bump (#826)
+
+#826 appends `scope` and `conditional` to `get_hierarchy` / `tree --json` nodes,
+present only when not `null` / `false`, so a tree without generate blocks is
+byte-identical. With `--enrich`, the slang overlay may now stamp
+`elaborated_count: 0` on an instance in a generate branch not taken, and it
+matches instances by generate scope, so a design whose same-named instances
+used to share copies gets fewer `elab:` nodes and discrepancies. No table,
+column or IR encoding changed; `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put,
+and a new `build --enrich` re-runs the overlay.
+
 ### Bus-protocol reset names need no bump (#226)
 
 #226 widens the reset name rule (`presetn`, `hresetn`, `prst_n`, ...), which
