@@ -28,7 +28,9 @@ value upgrades are a documented follow-on within M7.
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
+from dataclasses import dataclass
 from time import perf_counter
 from typing import Any
 
@@ -44,6 +46,7 @@ from hdl_kgraph.enrich.base import (
     EnrichmentResult,
 )
 from hdl_kgraph.ids import elab_node_id
+from hdl_kgraph.names import generate_scope
 from hdl_kgraph.schema import CONFIDENCE_RESOLVED, Edge, EdgeKind, Language, Node, NodeKind
 
 _SUFFIXES = frozenset({".v", ".vh", ".sv", ".svh"})
@@ -91,8 +94,36 @@ class SlangBackend:
 # its enclosing module; >1 means a generate loop or instance array.
 _ChildMap = dict[tuple[str, str], dict[str, list[str]]]
 
+_INDEX_RE = re.compile(r"\[[^\]]*\]")
 
-def _elaborate(inp: EnrichmentInput, result: EnrichmentResult) -> _ChildMap | None:
+
+@dataclass
+class _Elaborated:
+    """The elaborated children of each module (#826): *scoped* keyed by the
+    instance's generate-scoped name with loop indices dropped (``B.u``,
+    ``g[].m``), *loose* by its bare name as before, and *untaken*, the
+    ``(module def, scoped block)`` generate blocks elaboration did not
+    instantiate in any instance of the module (an ``if`` branch not taken)."""
+
+    scoped: _ChildMap
+    loose: _ChildMap
+    untaken: set[tuple[str, str]]
+
+
+def _scoped_base(suffix: str, name: str) -> str:
+    """The generate-scoped name of an elaborated instance at the module-relative
+    path *suffix* (``g[0].m`` -> ``g[].m``; an array element ``u[0]`` -> ``u``)."""
+    head, dot, _tail = suffix.rpartition(".")
+    return f"{_INDEX_RE.sub('[]', head)}.{name}" if dot else name
+
+
+def heuristic_scoped_base(attrs: dict[str, Any], name: str) -> str:
+    """:func:`_scoped_base` of a tree-sitter instance (#826), from its generate
+    blocks (:func:`~hdl_kgraph.names.generate_scope`)."""
+    return ".".join([*generate_scope(attrs), name])
+
+
+def _elaborate(inp: EnrichmentInput, result: EnrichmentResult) -> _Elaborated | None:
     """Compile *inp* and summarize each module's direct child instances."""
     import pyslang
     from pyslang.ast import Compilation, CompilationOptions, SymbolKind
@@ -145,6 +176,9 @@ def _elaborate(inp: EnrichmentInput, result: EnrichmentResult) -> _ChildMap | No
     # still reporting the largest expansion when parameterized specializations
     # of the same module elaborate to different generate/array counts.
     per_instance: defaultdict[str, dict[tuple[str, str], list[str]]] = defaultdict(dict)
+    per_scoped: defaultdict[str, dict[tuple[str, str], list[str]]] = defaultdict(dict)
+    # Generate blocks by (module def, scoped path): taken in some instance, or not.
+    blocks: dict[tuple[str, str], bool] = {}
     container_def_of: dict[str, str] = {}
 
     def members(scope: Any) -> list[Any]:
@@ -181,8 +215,17 @@ def _elaborate(inp: EnrichmentInput, result: EnrichmentResult) -> _ChildMap | No
                 walk_path_s += perf_counter() - _t
                 suffix = path[len(container_path) + 1 :] if container_path else path
                 per_instance[container_path].setdefault((m.name, child_def), []).append(suffix)
+                scoped = (_scoped_base(suffix, m.name), child_def)
+                per_scoped[container_path].setdefault(scoped, []).append(suffix)
                 walk(getattr(m, "body", m), path, child_def)
             elif kind in (SymbolKind.GenerateBlock, SymbolKind.GenerateBlockArray):
+                if kind == SymbolKind.GenerateBlock:
+                    path = m.hierarchicalPath
+                    suffix = path[len(container_path) + 1 :] if container_path else path
+                    key = (container_def, _INDEX_RE.sub("[]", suffix))
+                    # Two unnamed branches of one `if` share a name: taken wins.
+                    taken = not getattr(m, "isUninstantiated", False)
+                    blocks[key] = blocks.get(key, False) or taken
                 walk(m, container_path, container_def)
 
     with phase("slang/walk_tree"):
@@ -196,14 +239,22 @@ def _elaborate(inp: EnrichmentInput, result: EnrichmentResult) -> _ChildMap | No
     count("walk_instances", inst)
 
     with phase("slang/summarize"):
-        children: _ChildMap = {}
-        for container_path, groups in per_instance.items():
-            container_def = container_def_of[container_path]
-            for (base, child_def), suffixes in groups.items():
-                target_map = children.setdefault((container_def, base), {})
-                rel_paths = [f"{container_def}.{suffix}" for suffix in suffixes]
-                if len(rel_paths) > len(target_map.get(child_def, [])):
-                    target_map[child_def] = rel_paths
+        loose = _summarize(per_instance, container_def_of)
+        scoped = _summarize(per_scoped, container_def_of)
+    return _Elaborated(scoped, loose, {key for key, taken in blocks.items() if not taken})
+
+
+def _summarize(
+    per_instance: dict[str, dict[tuple[str, str], list[str]]], container_def_of: dict[str, str]
+) -> _ChildMap:
+    children: _ChildMap = {}
+    for container_path, groups in per_instance.items():
+        container_def = container_def_of[container_path]
+        for (base, child_def), suffixes in groups.items():
+            target_map = children.setdefault((container_def, base), {})
+            rel_paths = [f"{container_def}.{suffix}" for suffix in suffixes]
+            if len(rel_paths) > len(target_map.get(child_def, [])):
+                target_map[child_def] = rel_paths
     return children
 
 
@@ -214,8 +265,17 @@ def _is_error(diag: Any) -> bool:
         return True
 
 
-def _reconcile(graph: nx.MultiDiGraph, children: _ChildMap, result: EnrichmentResult) -> None:
-    """Match elaborated multiplicities against the heuristic INSTANCE nodes."""
+def _reconcile(graph: nx.MultiDiGraph, children: _Elaborated, result: EnrichmentResult) -> None:
+    """Match elaborated multiplicities against the heuristic INSTANCE nodes.
+
+    An instance is matched by its generate-scoped name (#826), so a ``u`` in a
+    generate branch and a ``u`` beside it are told apart; one in a generate
+    block whose scoped name elaboration does not know falls back to its bare
+    name, except one in a generate block elaboration did not instantiate (an
+    ``if``/``case`` branch not taken, by its own name or an enclosing block's):
+    it is stamped ``elaborated_count: 0``. A block whose name a taken one shares
+    (unnamed branches of one ``if``) proves nothing, nor does a missing
+    instance of a module elaboration does not know."""
     for inst_id, data in list(graph.nodes(data=True)):
         if data["kind"] is not NodeKind.INSTANCE:
             continue
@@ -225,7 +285,20 @@ def _reconcile(graph: nx.MultiDiGraph, children: _ChildMap, result: EnrichmentRe
             continue
         module_id, module_name = module
         target_id, target_name = target
-        child_map = children.get((module_name, data["name"]))
+        attrs = data["attrs"]
+        scoped = heuristic_scoped_base(attrs, data["name"])
+        # Named by its scoped path (#826): two `u`s of one module stay apart.
+        where = f"{module_name}.{scoped.replace('[]', '[*]')}"
+        child_map = children.scoped.get((module_name, scoped))
+        if child_map is None and attrs.get("generate"):
+            labels = generate_scope(attrs)
+            if any(
+                (module_name, ".".join(labels[: i + 1])) in children.untaken
+                for i in range(len(labels))
+            ):
+                result.node_annotations[inst_id] = {"elaborated_count": 0}  # untaken
+                continue
+            child_map = children.loose.get((module_name, data["name"]))
         if child_map is None:
             continue  # elaboration never reached this instance (e.g. dead top)
 
@@ -235,7 +308,7 @@ def _reconcile(graph: nx.MultiDiGraph, children: _ChildMap, result: EnrichmentRe
                 Discrepancy(
                     kind="wrong_target",
                     backend=SlangBackend.name,
-                    detail=f"{module_name}.{data['name']} binds to {elaborated}, not {target_name}",
+                    detail=f"{where} binds to {elaborated}, not {target_name}",
                     node_id=inst_id,
                     src=inst_id,
                     dst=target_id,
@@ -267,7 +340,7 @@ def _reconcile(graph: nx.MultiDiGraph, children: _ChildMap, result: EnrichmentRe
                     kind="instance_count",
                     backend=SlangBackend.name,
                     detail=(
-                        f"{module_name}.{data['name']} (target {target_name}) elaborates to "
+                        f"{where} (target {target_name}) elaborates to "
                         f"{count} instances; tree-sitter saw 1"
                     ),
                     node_id=inst_id,
