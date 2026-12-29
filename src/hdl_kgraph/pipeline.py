@@ -50,6 +50,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence, Set
 from concurrent.futures import Future, ProcessPoolExecutor
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 import networkx as nx
 
@@ -681,6 +682,18 @@ def static_meta(options: BuildOptions) -> str:
     return json.dumps(sorted(set(options.static)))
 
 
+def quasi_static_meta(options: BuildOptions) -> str:
+    """The ``cdc_quasi_static`` meta value of *options* (#827), like
+    :func:`static_meta`."""
+    return json.dumps(sorted(set(options.quasi_static)))
+
+
+def quasi_static_kwargs(options: BuildOptions) -> dict[str, Any]:
+    """``{"quasi_static": ...}`` for the summary builders, empty without a
+    ``[cdc] quasi_static`` list (#827), so their calls read as before."""
+    return {"quasi_static": list(options.quasi_static)} if options.quasi_static else {}
+
+
 def same_clock_meta(options: BuildOptions) -> str:
     """The ``cdc_same_clock`` meta value of *options* (#248): its ``[cdc]
     same_clock`` groups in canonical form (``clocks.same_clock_groups``).
@@ -737,23 +750,20 @@ def summary_inputs(options: BuildOptions) -> str:
     the tool, ``[build].top`` and the ``[cdc]`` settings, each as given (a new
     order counts as a change). An ``update`` that changes no row keeps them
     only if this is unchanged too."""
-    return json.dumps(
-        {
-            "tool": _tool_fingerprint(),
-            "top": list(options.top),
-            "static": list(options.static),
-            "same_clock": [list(group) for group in options.same_clock],
-            "async_groups": options.async_groups,
-            # Only when set (#820), so the summaries of a database built
-            # before it are kept.
-            **(
-                {"reset_reads": options.reset_reads}
-                if options.reset_reads != DEFAULT_RESET_READS
-                else {}
-            ),
-        },
-        sort_keys=True,
-    )
+    inputs = {
+        "tool": _tool_fingerprint(),
+        "top": list(options.top),
+        "static": list(options.static),
+        "same_clock": [list(group) for group in options.same_clock],
+        "async_groups": options.async_groups,
+    }
+    # Only when set (#820, #827), so the summaries of a database built before
+    # them are kept.
+    if options.reset_reads != DEFAULT_RESET_READS:
+        inputs["reset_reads"] = options.reset_reads
+    if options.quasi_static:
+        inputs["quasi_static"] = list(options.quasi_static)
+    return json.dumps(inputs, sort_keys=True)
 
 
 def unmatched_warnings(store: SqliteStore) -> list[str]:
@@ -1741,6 +1751,7 @@ def _refresh_summaries_and_counts_from_db(
                     options.async_groups,
                     views,
                     reset_reads=options.reset_reads,
+                    quasi_static=list(options.quasi_static),
                 )
             ),
             "power_domains": json.dumps(power_summary_sql(conn)),
@@ -2333,6 +2344,7 @@ def _execute(
                 if options.reset_reads != DEFAULT_RESET_READS
                 else {}
             ),
+            **quasi_static_kwargs(options),
         )
         return {name: json.dumps(payload) for name, payload in built.items()}
 
@@ -2416,6 +2428,8 @@ def _execute(
     store.set_meta("cdc_async_groups", async_groups_meta(options))
     # The `[cdc] reset_reads` mode (#820), likewise (see `reset_reads_meta`).
     store.set_meta("cdc_reset_reads", reset_reads_meta(options))
+    # The `[cdc] quasi_static` list (#827), likewise (see `quasi_static_meta`).
+    store.set_meta("cdc_quasi_static", quasi_static_meta(options))
     # The files moved after their includers (#443), so `update` re-parses
     # the ones whose position changes.
     store.set_meta(INCLUDE_ORDER_META, json.dumps(include_order or []))
@@ -2759,6 +2773,7 @@ def _update(
         or meta.get("cdc_async_groups", json.dumps(DEFAULT_ASYNC_GROUPS))
         != async_groups_meta(options)
         or meta.get("cdc_reset_reads", json.dumps(DEFAULT_RESET_READS)) != reset_reads_meta(options)
+        or meta.get("cdc_quasi_static", "[]") != quasi_static_meta(options)
     )
     outdated = _outdated_reading(store, meta.get(CDC_READING_META))
     # Units stored without the macro state they read (#483): whether they are
@@ -2854,6 +2869,7 @@ def _update(
         store.set_meta("cdc_same_clock", same_clock_meta(options))
         store.set_meta("cdc_async_groups", async_groups_meta(options))
         store.set_meta("cdc_reset_reads", reset_reads_meta(options))
+        store.set_meta("cdc_quasi_static", quasi_static_meta(options))
         store.set_meta(CDC_READING_META, CDC_READING)
         _refresh_summaries_and_counts_from_db(store, report.build, options)
         report.build.warnings = [

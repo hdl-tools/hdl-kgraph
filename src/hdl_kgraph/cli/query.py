@@ -566,6 +566,7 @@ def _cdc_unmatched_note(payload: dict) -> str:
         return port_note
     label = {
         "static": "[cdc] static",
+        "quasi_static": "[cdc] quasi_static",
         "same_clock": "[cdc] same_clock",
         "set_case_analysis": "set_case_analysis",
         "sdc_same_clock": "SDC generated clock",
@@ -835,6 +836,11 @@ def cdc_cmd(db_path: Path | None, as_json: bool, list_all: bool) -> None:
             f"{payload['unsynchronized_count']} of {payload['cdc_suspect_count']} "
             "suspect(s) have no recognized synchronizer"
         )
+    if payload.get("quasi_static_count"):  # #827
+        click.echo(
+            f"note: {payload['quasi_static_count']} unsynchronized crossing(s) on [cdc] "
+            "quasi_static nets are listed [quasi-static] and not counted above."
+        )
     if "cdc_group_count" in payload:
         # Counts above are per instance path; the list below is one entry per
         # site (#193), with the paths it occurs at.
@@ -883,6 +889,7 @@ def cdc_cmd(db_path: Path | None, as_json: bool, list_all: bool) -> None:
             + ("  [SDC: declared async]" if s.get("declared_async") else "")
             # SDC declares the clocks asynchronous, yet no synchronizer (#276).
             + (f"  [ifdef: with {s['only_with']}]" if s.get("only_with") else "")  # #639
+            + ("  [quasi-static]" if s.get("quasi_static") else "")  # #827
         )
         if s.get("waived_launchers"):
             # A false path covers some of the launching registers only (#517).

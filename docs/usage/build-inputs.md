@@ -831,7 +831,7 @@ top       = ["soc_top"]  # intended tops; lint's dead-module exempts them
 [vhdl.libraries]
 work = "src/vhdl"        # or: hdl-kgraph build --lib work=./src/vhdl
 
-[cdc]                    # quasi-static nets, tied like SDC set_case_analysis
+[cdc]                    # mode nets, tied like SDC set_case_analysis 0
 static = ["u_dft_ctrl/scan_mode_o"]   # get_nets patterns (see analyses.md);
 # a net in a generate block is named with it: "u/gg.a_en", "lp[*].en" (#476)
 # clock nets that are one domain in this build (a PLL stub, a tied clock mux);
@@ -847,6 +847,11 @@ same_clock = [["clk_i", "u_pll_sub/ref_clk_o", "u_pll_sub/core_clk"]]
 # the unsynchronized ones stay listed with declared_async: true; "all" every
 # one, as before #276. A set_false_path on a net or pin suppresses either way
 async_groups = "synchronized"
+# registers that are stable while another clock reads them (a configuration
+# register written rarely): the same patterns as static, but nothing is tied;
+# their own unsynchronized crossings are listed with quasi_static: true and not
+# counted as unsynchronized (#827)
+quasi_static = ["u_regs/cfg_mode_q"]
 
 [sdc]                    # default SDC hierarchy separator (default "/", #373)
 hierarchy_separator = "/"

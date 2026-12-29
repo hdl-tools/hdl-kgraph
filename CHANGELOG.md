@@ -11,6 +11,15 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **`[cdc] quasi_static` for registers that are stable but not constant (#827).** `[cdc] static`
+  ties a net to 0, so for a configuration register that is written rarely the logic it selects
+  was read as if it were 0 and a real crossing behind it was not listed. `quasi_static = [...]`
+  takes the same patterns but ties nothing: an unsynchronized crossing on the register itself is
+  listed with `quasi_static: true`, counted in `quasi_static_count` and not in
+  `unsynchronized_count`, and `query cdc` marks it `[quasi-static]`; every other crossing reads
+  as without it. A pattern that names no net is a build warning. Stored in the `cdc_quasi_static`
+  meta key; `update` recomputes the summaries when it changes and `merge` unions it. No schema or
+  IR version change.
 - **`[cdc] reset_reads = "rdc"` leaves a reset-only read to the RDC view (#820).** A reset launched
   in `clka` that resets `clkb` flops (`always @(posedge clkb or negedge rst_a_n) if (!rst_a_n) ...`)
   is listed as an unsynchronized `clka -> clkb` CDC crossing once per process it resets, as well as

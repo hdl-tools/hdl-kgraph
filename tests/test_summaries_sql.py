@@ -1505,6 +1505,7 @@ _FIXTURE_SETS = [
     ["cdc_generate_stages/top.sv"],
     # #822: primary inputs launched in their set_input_delay -clock.
     ["sdc_input_delay/top.sv", "sdc_input_delay/top.sdc"],
+    ["cdc_quasi_static/top.sv"],
     ["cdc_tied_clock_mux/top.sv", "cdc_tied_clock_mux/top.sdc"],
     ["cdc_gate_qualifier/top.sv"],
     # #820: a net read only as an asynchronous reset is no CDC data read.

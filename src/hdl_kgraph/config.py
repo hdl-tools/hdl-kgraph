@@ -32,6 +32,9 @@ Schema::
     reset_reads = "cdc"              # a net read only as a process's async
                                      # reset: "cdc" lists it in CDC and RDC,
                                      # "rdc" in the RDC view only (#820)
+    quasi_static = ["u_cfg/mode_q"]  # registers stable while another clock reads
+                                     # them: not tied; their own unsynchronized
+                                     # crossings are listed apart (#827)
 
     [[lint.waivers]]                 # acknowledge a known lint finding
     check  = "unread-signal"         # required; exact check name
@@ -78,7 +81,7 @@ _BUILD_KEYS = frozenset(
 
 _LINT_KEYS = frozenset({"waivers"})
 
-_CDC_KEYS = frozenset({"static", "same_clock", "async_groups", "reset_reads"})
+_CDC_KEYS = frozenset({"static", "same_clock", "async_groups", "reset_reads", "quasi_static"})
 
 _SDC_KEYS = frozenset({"hierarchy_separator"})
 #: Default ``[sdc] hierarchy_separator`` (#373).
@@ -158,6 +161,8 @@ class BuildConfig:
     # ``[sdc] hierarchy_separator``: default SDC hierarchy separator (#373).
     sdc_hierarchy_separator: str = DEFAULT_HIERARCHY_SEPARATOR
     warnings: list[str] = field(default_factory=list)
+    # ``[cdc] quasi_static``: registers stable while another clock reads them (#827).
+    cdc_quasi_static: list[str] = field(default_factory=list)
 
     @classmethod
     def load(cls, path: Path) -> BuildConfig:
@@ -218,6 +223,7 @@ class BuildConfig:
         for key in sorted(set(cdc) - _CDC_KEYS):
             config.warnings.append(f"unknown key [cdc].{key} ignored")
         config.cdc_static = _str_list(path, cdc, "static", "cdc")
+        config.cdc_quasi_static = _str_list(path, cdc, "quasi_static", "cdc")
         config.cdc_same_clock = _str_groups(path, cdc, "same_clock", "cdc")
         async_groups = cdc.get("async_groups", DEFAULT_ASYNC_GROUPS)
         if async_groups not in ASYNC_GROUPS_MODES:
@@ -365,6 +371,10 @@ class BuildOptions:
     # SDC object paths when the file does not set one via ``set_hierarchy_separator``.
     hierarchy_separator: str = DEFAULT_HIERARCHY_SEPARATOR
     warnings: list[str] = field(default_factory=list)
+    # ``[cdc] quasi_static`` (#827): registers whose unsynchronized crossings are
+    # listed apart, not counted. Stored in the ``cdc_quasi_static`` meta key; a
+    # change re-runs ``update``'s summaries like ``static``.
+    quasi_static: list[str] = field(default_factory=list)
     jobs: int | None = None  # pass-1 parse workers; None = auto, 1 = serial
     # Let filelists reference sources/+incdir+ dirs outside the build root,
     # relaxing the #68 containment (opt-in; default keeps tokens root-confined).
@@ -428,4 +438,5 @@ def resolve_build_options(
         hierarchy_separator=config.sdc_hierarchy_separator,
         warnings=list(config.warnings),
         enrich=config.enrich,
+        quasi_static=list(config.cdc_quasi_static),
     )
