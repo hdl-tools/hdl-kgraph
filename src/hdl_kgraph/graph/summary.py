@@ -552,6 +552,16 @@ def _grouped(suspects: Iterable[dict[str, Any]]) -> list[tuple[dict[str, Any], b
         # On a `[cdc] quasi_static` net (#827): listed, not counted as unsynchronized.
         if first.get("quasi_static"):
             entry["quasi_static"] = True
+        # The registers on both ends (#824), over its occurrences.
+        for key, count_key, cap in (
+            ("source_registers", "source_register_count", MAX_REGISTERS),
+            ("destination_registers", "destination_register_count", MAX_REGISTERS),
+        ):
+            regs = sorted({r for m in members for r in m.get(key) or ()})
+            if regs:
+                entry[key] = regs[:cap]
+                if len(regs) > cap:
+                    entry[count_key] = len(regs)
         configured = any((m.get("placement") or {}).get("configured") for m in members)
         out.append((entry, configured))
     return sorted(
@@ -593,6 +603,9 @@ def counts_unsynchronized(entry: Mapping[str, Any]) -> bool:
 
 #: Cap on the testbenches listed per CDC entry that read its synchronizer (#571).
 MAX_LOOKERS = 5
+
+#: Cap on the source and on the destination registers listed per CDC entry (#824).
+MAX_REGISTERS = 5
 
 #: Cap on the resolved clock pairs listed per scoped CDC entry (#196).
 MAX_CLOCK_PAIRS = 4

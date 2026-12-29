@@ -19,6 +19,14 @@ the major version, and schema changes ship with a migration.
   clock gate does, and is listed in that domain's `gated`. An entry that passes no clock is a build
   warning and an `unmatched_names` entry. Stored in the `cdc_clock_cells` meta key; `update`
   recomputes the summaries when it changes and `merge` unions it. No schema or IR version change.
+- **CDC entries name their source and destination registers (#824).** A CDC row named the net
+  read at the destination and the launching process, so with logic between them the registers
+  were not in it, and triage per register pair was hard. Each entry now lists
+  `source_registers` (the launch clock's registers whose values reach the crossing, through
+  combinational logic) and `destination_registers` (those the reader loads from it, per
+  assignment), appended last and present only when known; `query cdc` prints them on a
+  `registers:` line, and `query cdc --by-destination` lists one finding per destination register
+  with every source register that reaches it. No schema or IR version change.
 - **RDC: data paths between flops of one clock under different asynchronous resets (#823).**
   `query rdc` said `no reset-domain crossings found` for a register under `rst_a_n` read by one of
   the same clock under `rst_b_n`, the usual reset-domain-crossing check. It now lists each such pair

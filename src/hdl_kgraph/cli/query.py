@@ -768,7 +768,13 @@ def reset_tree_cmd(db_path: Path | None, as_json: bool) -> None:
     is_flag=True,
     help="List every crossing, not the top 50 of the stored summary (#825).",
 )
-def cdc_cmd(db_path: Path | None, as_json: bool, list_all: bool) -> None:
+@click.option(
+    "--by-destination",
+    is_flag=True,
+    help="One finding per destination register, listing the crossings into it and "
+    "their source registers (#824).",
+)
+def cdc_cmd(db_path: Path | None, as_json: bool, list_all: bool, by_destination: bool) -> None:
     """Report clock-domain-crossing suspects.
 
     A suspect is a signal driven in one domain and read by a process in
@@ -791,6 +797,12 @@ def cdc_cmd(db_path: Path | None, as_json: bool, list_all: bool) -> None:
     full graph load. ``--all`` lists every entry: it recomputes the summary
     from the database (still no full graph load), so it takes as long as the
     clock part of a build.
+
+    Each crossing names its source registers (those of the launch clock whose
+    values reach it) and destination registers (those the reader loads from it)
+    on a ``registers:`` line (#824). ``--by-destination`` groups the crossings
+    by destination register instead: one finding per register, with every
+    source register that reaches it.
     """
     query = _query(db_path)
     try:
@@ -801,7 +813,7 @@ def cdc_cmd(db_path: Path | None, as_json: bool, list_all: bool) -> None:
     if as_json:
         # Bare suspect list: the caller asked for the crossings, and the
         # degraded verdict lives in `query clock-domains --json`.
-        _emit_json(suspects)
+        _emit_json(_by_destination(suspects) if by_destination else suspects)
         return
     unmatched = _cdc_unmatched_note(payload)
     if unmatched:
@@ -867,6 +879,9 @@ def cdc_cmd(db_path: Path | None, as_json: bool, list_all: bool) -> None:
         for group, n in omitted.items():
             click.echo(f"    {n:4} x {group}")
     readers = query.qualified_names([s["reader_id"] for s in suspects])
+    if by_destination:
+        _print_by_destination(suspects, readers)
+        return
     launchers = query.qualified_names(
         [s["driver_id"] for s in suspects if s.get("waived_launchers")]
     )
@@ -898,6 +913,8 @@ def cdc_cmd(db_path: Path | None, as_json: bool, list_all: bool) -> None:
             named = _instance_list(regs, s.get("waived_launcher_count", len(regs)))
             timed = launchers.get(s["driver_id"], s["driver_id"])
             click.echo(f"    SDC waives only the paths launched by {named}, not by {timed}")
+        if s.get("source_registers") or s.get("destination_registers"):
+            click.echo(f"    registers: {_registers_label(s)}")  # #824
         if s.get("sources"):
             # The equal uses of one synchronizer cell (#656).
             named = _instance_list(s["sources"], s.get("source_count", len(s["sources"])))
@@ -907,6 +924,76 @@ def cdc_cmd(db_path: Path | None, as_json: bool, list_all: bool) -> None:
             pairs = ", ".join(f"{pair} ({n})" for pair, n in s["clock_pairs"].items())
             more = " (+ more)" if s.get("clock_pairs_truncated") else ""
             click.echo(f"    clocks: {pairs}{more}")
+
+
+def _register_list(s: dict[str, Any], key: str, count_key: str) -> str:
+    """The registers of *key* in a CDC entry (#824), ``?`` when none is known."""
+    regs = s.get(key) or []
+    return _instance_list(regs, s.get(count_key, len(regs))) if regs else "?"
+
+
+def _registers_label(s: dict[str, Any]) -> str:
+    """``src -> dst`` of a CDC entry's registers (#824)."""
+    return (
+        _register_list(s, "source_registers", "source_register_count")
+        + " -> "
+        + _register_list(s, "destination_registers", "destination_register_count")
+    )
+
+
+def _by_destination(suspects: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The CDC entries grouped by destination register (#824): one group per
+    register (those with the most unsynchronized crossings first, then the most
+    crossings, then by name), with the union of the source registers of its
+    crossings and the crossings, in listing order; an entry with no known destination register is
+    in a last group whose ``destination_register`` is ``None``, so none is lost.
+    An entry into several registers is in each of their groups."""
+    groups: dict[str | None, list[dict[str, Any]]] = {}
+    for s in suspects:
+        for reg in s.get("destination_registers") or [None]:
+            groups.setdefault(reg, []).append(s)
+    from hdl_kgraph.graph.summary import counts_unsynchronized
+
+    def rank(reg: str) -> tuple[int, int, str]:
+        members = groups[reg]
+        return (-sum(1 for s in members if counts_unsynchronized(s)), -len(members), reg)
+
+    named: list[str] = sorted((k for k in groups if k is not None), key=rank)
+    order: list[str | None] = [*named, *([None] if None in groups else [])]
+    return [
+        {
+            "destination_register": reg,
+            "source_registers": sorted(
+                {r for s in groups[reg] for r in s.get("source_registers") or ()}
+            ),
+            "crossings": groups[reg],
+        }
+        for reg in order
+    ]
+
+
+def _print_by_destination(suspects: list[dict[str, Any]], readers: dict[str, str]) -> None:
+    """``query cdc --by-destination`` (#824): a finding per destination register,
+    then its crossings, one line each, unsynchronized ones marked as in the
+    default listing."""
+    from hdl_kgraph.graph.summary import counts_unsynchronized
+
+    for group in _by_destination(suspects):
+        crossings = group["crossings"]
+        unsync = sum(1 for s in crossings if counts_unsynchronized(s))
+        reg = group["destination_register"] or "(destination register not known)"
+        sources = ", ".join(group["source_registers"]) or "?"
+        click.echo(
+            f"{reg}  <- {sources}  {len(crossings)} crossing(s)"
+            + (f", {unsync} unsynchronized" if unsync else "")
+        )
+        for s in crossings:
+            click.echo(
+                f"    {s['signal_name']:20} {s['driver_domain']} -> {s['reader_domain']}"
+                f"  read by {readers.get(s['reader_id'], s['reader_id'])}"
+                f"  from {_register_list(s, 'source_registers', 'source_register_count')}"
+                f"  {_sync_label(s)}"
+            )
 
 
 @query.command("rdc")

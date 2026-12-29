@@ -342,6 +342,11 @@ class CdcSuspect:
     #: True for an unsynchronized crossing on a ``[cdc] quasi_static`` net (#827):
     #: listed, not counted in ``unsynchronized_count``.
     quasi_static: bool = False
+    #: The registers of the launch clock whose values reach the crossing and
+    #: those the reader loads from it (#824), qualified names, sorted
+    #: (:func:`~hdl_kgraph.graph.synchronizers.crossing_registers`).
+    source_registers: tuple[str, ...] = ()
+    destination_registers: tuple[str, ...] = ()
 
 
 class _UnionFind:
@@ -13801,6 +13806,28 @@ def bridged_launchers(index: CdcIndex, net: str) -> dict[str, dict[str, tuple[fl
     return found
 
 
+def crossing_register_names(
+    index: CdcIndex, facts: Any, qual_of: Callable[[str], str]
+) -> Callable[[str, str, str], dict[str, tuple[str, ...]]]:
+    """``(net, launch root, reader) ->`` the ``source_registers`` and
+    ``destination_registers`` of a crossing (#824), by qualified name, each
+    present only when not empty. Shared by both builders."""
+    from hdl_kgraph.graph import synchronizers
+
+    walk = synchronizers.crossing_registers(index, facts, base_id)
+
+    def names(sig: str, root: str, reader: str) -> dict[str, tuple[str, ...]]:
+        sources, dests = walk(sig, root, reader)
+        out: dict[str, tuple[str, ...]] = {}
+        for key, ids in (("source_registers", sources), ("destination_registers", dests)):
+            named = tuple(sorted({qual_of(i) for i in ids}))
+            if named:
+                out[key] = named
+        return out
+
+    return names
+
+
 def launcher_label(
     proc: str, qual_of: Callable[[str], str], instance: Callable[[str], str | None]
 ) -> str:
@@ -15616,6 +15643,7 @@ def cdc_report(
     suspects: list[CdcSuspect] = []
     listed: list[FeedKey] = []  # #518
     cells = shared_cells.launch_names(crossings, index, view, GraphHierarchy(g), qual_of, instance)
+    registers = crossing_register_names(index, facts, qual_of)  # #824
     for crossing, sync, unsync, branch, cell in zip(
         crossings, syncs, unsyncs, branches, cells, strict=True
     ):
@@ -15679,6 +15707,7 @@ def cdc_report(
                 roots=(root, reader_root, sig),
                 paths=(ctx_path(driver), ctx_path(proc)),
                 quasi_static=quasi_marked(quasi, view, sig, unsynchronized, declared_safe),
+                **registers(sig, root, proc),
             )
         )
     path_misses += idle_through_misses(index, constraints, safe.paths.idle_through())

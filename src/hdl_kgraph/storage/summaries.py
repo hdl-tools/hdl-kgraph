@@ -3606,6 +3606,7 @@ def _cdc_suspects(
     cells = shared_cells.launch_names(
         [row[0] for row in rows], index, view, _SqlHierarchy(conn), names.qual, instance
     )
+    registers = clocks.crossing_register_names(index, facts, names.qual)  # #824
     suspects: list[dict[str, Any]] = [
         {
             "signal_id": base(sig),
@@ -3639,6 +3640,9 @@ def _cdc_suspects(
             "roots": (root, reader_root, sig),
             "paths": (clocks.ctx_path(driver), clocks.ctx_path(proc)),
             "quasi_static": marked,
+            "source_registers": (),
+            "destination_registers": (),
+            **registers(sig, root, proc),
         }
         for (
             (sig, driver, root, proc, reader_root, conf),
