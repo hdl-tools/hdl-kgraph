@@ -577,6 +577,9 @@ class _Shape:
     #: Roots of :attr:`ProcFacts.local_reads`, which may go anywhere (a subset of
     #: ``logic``, #767).
     local: frozenset[str] = frozenset()
+    #: ``(select root, value, roots)`` of :attr:`ProcFacts.select_drops`: what the
+    #: process no longer reads with the select at that value (#821).
+    drops: tuple[tuple[str, str, frozenset[str]], ...] = ()
 
 
 #: One process's reads of a cone: its assignments (``_Shape.transfers``) and
@@ -820,6 +823,11 @@ class _Classifier:
             source, register = root_of(name), drive_root.get(lhs)
             if source is not None and register is not None:
                 holds.add((source, register))
+        drops = tuple(
+            (sel_root, value, frozenset(r for r in map(root_of, names) if r is not None))
+            for sel, value, names in facts.select_drops
+            if (sel_root := root_of(sel)) is not None
+        )
         return _Shape(
             edges,
             logic,
@@ -834,6 +842,7 @@ class _Classifier:
             frozenset(r for r in map(drive_root.get, facts.blocking) if r is not None),
             frozenset(holds),
             local,
+            drops,
         )
 
     def _is_bit(self, proc: str, data: tuple[str, ...], read: Mapping[str, str]) -> bool:
@@ -1126,6 +1135,11 @@ class _Classifier:
                 cond, proc, held[0], qualifiers, bits, by, False, found, 1, 1, frozenset()
             )
         if not found:
+            for gate, select in self._gate_selects(sig, proc, held[0]):
+                self._enable_sources(
+                    select, gate, held[0], qualifiers, bits, by, False, found, 1, 1, frozenset()
+                )
+        if not found:
             return None
         names = self.sync_via.get((launch, capture), {})
         best = max(found.values())
@@ -1134,6 +1148,40 @@ class _Classifier:
         # By declaration, like :attr:`Unsynchronized.via`: the copies of one
         # crossing under several instances and tops stay one reported entry.
         return Synchronizer("handshake", None, conf, "structure", self._base(via) if via else None)
+
+    def _gate_selects(self, sig: str, reader: str, domain: str) -> list[tuple[str, str]]:
+        """``(process, select)`` when *sig* is the output of one combinational process
+        that a select gates (#821): a hold mux (``s2 ? data_a : dout``) or an AND
+        (``s2 & pulse_a``), where one value of the select (``0`` / ``1``) leaves out
+        every read of the process that registers of *domain* alone do not drive
+        (:attr:`_Shape.drops`). The data then passes only with the select at the
+        other value, as under a capture enable; :meth:`handshake` checks that the
+        select is a synchronized control."""
+        drivers = self._drivers_of(sig, reader)
+        if len(drivers) != 1:
+            return []
+        gate = drivers[0]
+        if gate in self._ix.ambiguous or gate in self._ix.proc_domain:
+            return []
+        shape = self.shape(gate)
+        if shape is None or not shape.drops:
+            return []
+        reads = {root for root, _conf, _sig in self._ix.reads.get(gate, [])}
+
+        def local(root: str) -> bool:
+            found = self._drivers(root)
+            return bool(found) and all(
+                (self._ix.proc_domain.get(d) or ("",))[0] == domain for d in found
+            )
+
+        out: list[tuple[str, str]] = []
+        for select, value, dropped in shape.drops:
+            if value not in ("0", "1") or select not in reads:
+                continue
+            foreign = {r for r in reads - {select} if not local(r)}
+            if foreign and foreign <= dropped:
+                out.append((gate, select))
+        return sorted(set(out))
 
     def _enable_sources(
         self,
