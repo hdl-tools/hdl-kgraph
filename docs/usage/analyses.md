@@ -58,7 +58,8 @@ constraint has one of four effects on a crossing:
 | `set_false_path` on some bits of a vector (`get_nets {w[3:0]}`, `get_cells {w_reg[0]}`, `get_cells w_reg_0_`), with a glob too (`{w_reg[1?]}`, #705) | suppress only the crossings whose bits are all named, by one command or by several; one that also takes another bit, or whose bits are not known, stays listed, and the command is a `sdc_partial_false_path` or `sdc_undecided_false_path` entry (#692) | [bits](#false-path-bits) |
 | `set_false_path` with only one of `-setup` / `-hold` or `-rise` / `-fall`, or an object named only by `-rise_*` or only by `-fall_*` options | Nothing alone; halves on the same net or clock pair combine, across SDC files | [false paths](#sdc-async-groups) |
 | `set_case_analysis 0` / `1` (`zero`, `one`, `1'b0`, `1'b1`) on a net, port, pin or a register's output pin (`get_pins sel_reg/Q`, `/q`, #403, #437); `rise` / `fall` tie nothing | tie; a flop reading the tied net itself stays listed; a tied mux select passes only the operand it picks | [case analysis](#sdc-case-analysis) |
-| `set_multicycle_path`, `set_max_delay`, `set_min_delay`, `set_input_delay`, `set_output_delay` | Stored, not read by CDC / RDC | — |
+| `set_input_delay -clock C` on an input port (`-clock C`, `{C}`, `[get_clocks C]`) | The port is launched in `C`'s domain: a flop of another clock reading it is a crossing | [input delay](#sdc-input-delay) |
+| `set_multicycle_path`, `set_max_delay`, `set_min_delay`, `set_output_delay`; `set_input_delay` without one known clock or on a port that is not an input | Stored, not read by CDC / RDC | — |
 | Tcl `set`, `lappend`, `foreach` / `if` over known values, `{*}` and `[list ...]` | Evaluated; a command with an argument that cannot be evaluated is not read, with a warning | [control flow](#sdc-control-flow), [lists](#sdc-tcl-lists) |
 | `if {[llength [get_ports -quiet p]] > 0}`, absence tests, `else`, `\|\|`, `get_nets` / `get_pins` / `get_cells`, `foreach v [get_ports -quiet p]` | The guarded commands are read under a guard that the analysis decides from the design | [guards](#sdc-guards), [wider](#sdc-wider-guards), [foreach](#sdc-foreach-guards) |
 | Query flags `-quiet`, `-verbose`, `-hierarchical` / `-hier`, `-nocase`; `-include_generated_clocks` | Not object names: `-hierarchical` makes a name without a path one of every level ([top level](#sdc-top-level-names)), `-quiet`, `-verbose` and `-nocase` are dropped, and `-include_generated_clocks` adds the generated clocks. Any other flag (`-filter`, `-regexp`, `-of_objects`, ...): the command is not read, with a warning. A unique prefix of an option (`-include`, `-q`) is that option; an ambiguous one is not known | [query flags](#sdc-query-flags), [prefixes](#sdc-query-option-prefixes) |
@@ -1883,6 +1884,18 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   else is listed). On the validation SoC it is 32 in both modes, all
   `pll_clk_w` read by the RNM PLL model: the false crossings the cap exists
   for.
+- <a id="sdc-input-delay"></a>**An input port with `set_input_delay -clock` is launched in that clock
+  (#822).** A primary input has no flop in the design to give it a domain, so
+  a flop of `clka` reading `din` was no crossing at all, even with
+  `set_input_delay 1 -clock CB [get_ports din]`. Since #822 the constraint
+  launches the port in `CB`'s domain, as if a `CB` flop drove it: a `clka`
+  flop reading it is an unsynchronized crossing (`din`, `CB` to `clka`,
+  launched by the constraint), and a two-flop synchronizer on it is found
+  as one. The clock is `-clock CB`, `{CB}`, `"CB"` or `[get_clocks CB]`
+  (`-quiet` allowed), and must name one clock the SDC creates with a net;
+  a glob, several clocks or an unknown name launch nothing, and neither
+  does the constraint on an output or inout port. A flop of `CB` itself
+  reading the port is no crossing.
 - <a id="sdc-case-analysis"></a>**Quasi-static controls tied by SDC case analysis hand no domain on
   (#222).** A DFT scan-mode bit launched by a TCK register and fanned out
   into functional logic makes every net that logic feeds a crossing, though

@@ -17,6 +17,12 @@ the major version, and schema changes ship with a migration.
   with the settings it was built with, uncapped, without a full graph load. A cut list now names the
   option: ``listing 50 crossing(s), spread over clock pairs (`query cdc --all` lists every one)``. No
   schema or payload change.
+- **`set_input_delay -clock` launches the input port in that clock (#822).** A flop of another
+  clock reading a primary input was no crossing, since nothing in the design launched the port.
+  With `set_input_delay 1 -clock CB [get_ports din]` the port is now in `CB`'s domain, so a `clka`
+  flop reading it is an unsynchronized crossing and a synchronizer on it is found. The clock must be
+  one known clock (`CB`, `{CB}`, `[get_clocks CB]`) and the port an input. No schema or IR version
+  change; needs a rebuild, which `update` does.
 - **A warning where a macro picks a clock and another build has another text of it.** With
   `` `define CAP clk_b `` and `` `define CAP clk_a `` under `` `ifdef FPGA ``, ``@(posedge `CAP)`` is
   read as `clk_b` (#511), and a crossing that only the FPGA build has was missing without a word.

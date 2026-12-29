@@ -9966,6 +9966,73 @@ def chained_clock_objects(
     return out
 
 
+#: One port object of an SDC ``set_input_delay -clock`` (#822): ``(constraint
+#: id, the -clock word as written, port id)``.
+InputDelay = tuple[str, str, str]
+
+
+def clock_word_name(word: str) -> str:
+    """The one clock a ``-clock`` word names (#822): ``CB``, ``{CB}``,
+    ``"CB"`` or ``[get_clocks CB]`` (also ``-quiet``, braced); ``""`` for a
+    glob, several clocks or anything else, which is not read."""
+    text = word.strip()
+    if text.startswith("[") and text.endswith("]"):
+        parts = text[1:-1].split()
+        if not parts or parts[0] != "get_clocks":
+            return ""
+        args = [p for p in parts[1:] if not p.startswith("-")]
+        if len(args) != 1:
+            return ""
+        text = args[0]
+    text = text.strip('{}"')
+    if not text or len(text.split()) != 1 or any(ch in text for ch in "*?["):
+        return ""
+    return text
+
+
+def input_delay_launchers(
+    delays: Iterable[InputDelay],
+    clock_refs: Iterable[ClockObjectRef],
+    directions: Mapping[str, str],
+) -> tuple[list[tuple[str, str, float]], list[tuple[str, str, float]]]:
+    """The CLOCKED_BY and DRIVES rows that launch each input port an SDC
+    ``set_input_delay -clock`` constrains in that clock (#822).
+
+    An input port has no driving process, so without them nothing it carries
+    has a domain and a crossing from it is not found. Each constraint is one
+    launcher: its TIMING_CONSTRAINT node, clocked by the nets the clock is
+    defined on (its own objects with no instance chain) and driving its input
+    ports. A ``-clock`` that names no single clock, a clock with no such net
+    and a port that is not an input add nothing. Shared by both builders."""
+    nets: dict[str, set[str]] = defaultdict(set)
+    for clock, net, _query, _pattern, via in clock_refs:
+        if not via:
+            nets[clock].add(net)
+    clocked: set[tuple[str, str, float]] = set()
+    drives: set[tuple[str, str, float]] = set()
+    for tc_id, word, port in delays:
+        on = nets.get(clock_word_name(word))
+        if not on or directions.get(port) != "input":
+            continue
+        clocked.update((tc_id, net, CONFIDENCE_RESOLVED) for net in on)
+        drives.add((tc_id, port, CONFIDENCE_RESOLVED))
+    return sorted(clocked), sorted(drives)
+
+
+def graph_input_delays(g: nx.MultiDiGraph) -> list[InputDelay]:
+    """The :data:`InputDelay` of every ``set_input_delay -clock`` PORT object of
+    *g* (the design less what is inactive, :func:`sdc_active`)."""
+    return sorted(
+        (tc_id, str(data["attrs"]["clock"]), target)
+        for tc_id, data in g.nodes(data=True)
+        if data["kind"] is NodeKind.TIMING_CONSTRAINT
+        and data["attrs"].get("set_type") == "input_delay"
+        and data["attrs"].get("clock")
+        for _tc, target, _attrs in _sdc_edges(g, tc_id)
+        if g.nodes[target]["kind"] is NodeKind.PORT
+    )
+
+
 def graph_clock_object_refs(g: nx.MultiDiGraph) -> list[ClockObjectRef]:
     """The :data:`ClockObjectRef` of every SDC clock's PORT/SIGNAL object."""
     return sorted(
@@ -14948,9 +15015,13 @@ def cdc_report(
         lambda n: node_facts(n, "language"), lambda n: node_facts(n, "name")
     )
     in_blocks = functools.cache(lambda: graph_block_nets(g, name_of, tops))
-    clocked = rows(EdgeKind.CLOCKED_BY)
+    # Input ports an SDC set_input_delay -clock launches in its clock (#822).
+    delay_clocked, delay_drives = input_delay_launchers(
+        graph_input_delays(sdc), graph_clock_object_refs(sdc), graph_port_directions(g)
+    )
+    clocked = rows(EdgeKind.CLOCKED_BY) + delay_clocked
     reads = rows(EdgeKind.READS)
-    drives = rows(EdgeKind.DRIVES)
+    drives = rows(EdgeKind.DRIVES) + delay_drives
     resets_whole = rows(EdgeKind.RESETS, whole=True)
     case_refs = graph_case_analysis_refs(sdc, black_box) + (
         config_case_refs(static, graph_nets_named(g), black_box=black_box, blocks=in_blocks)
