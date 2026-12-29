@@ -4192,6 +4192,12 @@ Per task, median of 4 repetitions:
   register that a crossing of one of their compiles ends at. Of 80 designs that were tried before the
   change, each fell back, and 67 such registers were missing.
 
+  **RDC data-path qualifier (#823).** Base b2c01a61 (#838), on the three public FPGA designs of #822
+  below, each built again with the base and with the change: every clock summary is byte-identical
+  (cdbus 5 reset-domain data paths, xfcp 1, ossc 0), and none of them has a `qualifier`. The
+  fixture `tests/fixtures/rdc_reset_data_qualifier` covers the qualified forms. The repository of
+  the design above was not re-measured for this change.
+
   **`[cdc] clock_cells` (#819).** Base 1042e9b6 (#832), on the three public FPGA designs of #822 below,
   each built again with the base and with the change and no `clock_cells` list: every clock summary is
   byte-identical (cdbus 27 CDC entries / 22 unsynchronized / 6 domains, xfcp 32 / 21 / 9, ossc 13 / 8 / 4).

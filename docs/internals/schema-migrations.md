@@ -374,6 +374,13 @@ stored summary is byte-identical. `SCHEMA_VERSION` stays put; an older
 database's stored summary has no such keys until `update` or `build` recomputes
 it.
 
+### The RDC data-path qualifier needs no bump (#823)
+
+A follow-up of #823 appends `qualifier` to `rdc_data_crossings` entries, last
+and present only when one is found, so an entry without one is byte-identical.
+It reads the condition facts the classifier already has; no table, column,
+meta key or IR encoding changed. `SCHEMA_VERSION` stays put.
+
 ### Bus-protocol reset names need no bump (#226)
 
 #226 widens the reset name rule (`presetn`, `hresetn`, `prst_n`, ...), which

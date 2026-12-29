@@ -11,6 +11,11 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **RDC data paths name a qualifier (#823).** A reset-domain data path whose reader loads under an
+  enable that a register of the same clock, reset by the source reset, drives (`if (en_a) q <= a;`)
+  is held off while that reset asserts. Its `rdc_data_crossings` entry now ends with `qualifier`
+  (the enable register's net) and `query rdc` marks it `[qualified by ...]`. It stays listed and
+  counted for review: which assignment the condition guards, and the reset value, are not checked.
 - **`[cdc] clock_cells` for library clock cells with no body (#819).** An ICG or clock buffer
   instantiated as an unresolved library cell made its output a clock domain of its own, and every
   path between it and its input clock was listed as a crossing, because a cell name is not

@@ -22,10 +22,19 @@ can go metastable.
   the nets read, the clock, both reset domains and the first combinational
   process on the way (``via``).
 
+* **Qualifiers.** A reader that loads under a condition driven, directly or
+  through combinational logic, by a register of the same clock that every
+  source reset the reader's resets do not imply also resets (asynchronously, or
+  through a reset it drives) is held off while the source reset asserts, if
+  that register's reset value disables the load: the usual qualified
+  crossing. The entry stays listed and counted, with that register's net as
+  ``qualifier``: the facts record a process's conditions, not which
+  assignment each one guards, and the reset value is not compared with the
+  condition, so it is for review.
+
 Shared by the NetworkX and SQL builders through :func:`hdl_kgraph.graph.rdc.finish_rdc`.
 
-Not yet modelled: a qualifier that holds the capture off while the source
-reset is active, and ``[rdc]`` declarations of reset order.
+Not yet modelled: ``[rdc]`` declarations of reset order.
 """
 
 from __future__ import annotations
@@ -56,6 +65,9 @@ class ResetDataCrossing:
     source_resets: tuple[str, ...]
     reader_resets: tuple[str, ...]
     via: str | None
+    #: The net of a register that holds the capture off while the source resets
+    #: assert (#823), as analysed, or ``None``.
+    qualifier: str | None = None
 
 
 def reset_domains(
@@ -100,13 +112,35 @@ def upstream_resets(
     return of
 
 
+def condition_registers(index: clocks.CdcIndex, net: str) -> dict[str, set[str]]:
+    """Register -> the nets it drives that *net* is driven from, back through
+    combinational processes (every read of one), starting at *net* itself."""
+    found: dict[str, set[str]] = defaultdict(set)
+    seen, stack = {net}, [net]
+    while stack:
+        at = stack.pop()
+        for proc in index.drivers.get(at, ()):
+            if proc in index.ambiguous:
+                continue
+            if proc in index.proc_domain:
+                found[proc].add(at)
+                continue
+            for root, _c, _s in index.reads.get(proc, ()):
+                if root not in seen:
+                    seen.add(root)
+                    stack.append(root)
+    return found
+
+
 def reset_data_crossings(
     index: clocks.CdcIndex,
     view: clocks.AliasView,
     async_resets: Iterable[tuple[str, str, float]],
+    conditions: Callable[[str], frozenset[str] | None] = lambda _proc: None,
 ) -> list[ResetDataCrossing]:
     """The register pairs of one clock whose resets do not imply each other's
-    (#823; see the module docstring)."""
+    (#823; see the module docstring). *conditions* gives the roots a process
+    reads in a condition, ``None`` when its facts are not known."""
     domains = reset_domains(view, async_resets)
     reset_nets = {r for roots in domains.values() for r in roots}
     registers = {p for p in index.proc_domain if domains.get(p)}
@@ -136,6 +170,26 @@ def reset_data_crossings(
                         held[launcher] = via
                         work = True
     upstream = upstream_resets(index, domains)
+
+    def asserts(reg: str) -> frozenset[str]:
+        """The nets whose assertion resets *reg*."""
+        return frozenset().union(*(upstream(r) for r in domains.get(reg, ())))
+
+    def qualifier(reader: str, clock: str, unimplied: frozenset[str]) -> str | None:
+        """The first net (by id) of a register of *clock* that a condition of
+        *reader* is driven from and that every reset of *unimplied* resets."""
+        held = conditions(reader)
+        if not held or not unimplied:
+            return None
+        nets = sorted(
+            net
+            for cond in held
+            for reg, driven in condition_registers(index, cond).items()
+            if index.proc_domain[reg][0] == clock and unimplied <= asserts(reg)
+            for net in driven
+        )
+        return nets[0] if nets else None
+
     pairs: dict[tuple[str, str], tuple[set[str], str]] = {}
     for reader in sorted(registers):
         mine = domains[reader]
@@ -154,18 +208,27 @@ def reset_data_crossings(
                 signals.add(root)
                 if via and (not first or via < first):
                     pairs[launcher, reader] = (signals, via)
-    return [
-        ResetDataCrossing(
-            launcher,
-            reader,
-            tuple(sorted(signals)),
-            index.proc_domain[reader][0],
-            tuple(sorted(domains[launcher])),
-            tuple(sorted(domains[reader])),
-            via or None,
+    out: list[ResetDataCrossing] = []
+    for (launcher, reader), (signals, via) in sorted(pairs.items()):
+        clock = index.proc_domain[reader][0]
+        implied = frozenset().union(*(upstream(r) for r in domains[reader]))
+        unimplied = frozenset(domains[launcher] - implied)
+        out.append(
+            ResetDataCrossing(
+                launcher,
+                reader,
+                tuple(sorted(signals)),
+                clock,
+                tuple(sorted(domains[launcher])),
+                tuple(sorted(domains[reader])),
+                via or None,
+                # A crossing net read as a condition is no qualifier of itself.
+                qualifier(reader, clock, unimplied)
+                if not signals & (conditions(reader) or set())
+                else None,
+            )
         )
-        for (launcher, reader), (signals, via) in sorted(pairs.items())
-    ]
+    return out
 
 
 def shape_reset_data(
@@ -184,7 +247,9 @@ def shape_reset_data(
     first :data:`MAX_RESET_DATA_NAMES`, ``signal_count`` past that), ``clock``,
     ``source_resets`` and ``reader_resets`` (the reset nets, by declaration),
     ``via`` (the first combinational process from the launcher; absent for a
-    direct read), and, for processes analysed per instance path (#180),
+    direct read), ``qualifier`` (last, present only when one is found: the
+    register net that holds the capture off while the source resets assert),
+    and, for processes analysed per instance path (#180),
     ``instances`` (``launcher path -> reader path``, the first
     :data:`MAX_RESET_DATA_NAMES`) and ``instance_count``. So the copies of one
     pair with the same resets in several instances are one entry, and two
@@ -198,13 +263,14 @@ def shape_reset_data(
         path = clocks.ctx_path(node_id)
         return "" if path is None else clocks.context_label(path, qual_of, name_of, labels)
 
-    rows: dict[tuple[str, str, tuple[str, ...], tuple[str, ...]], dict[str, Any]] = {}
+    rows: dict[tuple[str, str, tuple[str, ...], tuple[str, ...], str], dict[str, Any]] = {}
     for c in crossings:
         key = (
             qual_of(base(c.launcher)),
             qual_of(base(c.reader)),
             resets(c.source_resets),
             resets(c.reader_resets),
+            "" if c.qualifier is None else qual_of(base(c.qualifier)),
         )
         row = rows.setdefault(
             key,
@@ -225,7 +291,7 @@ def shape_reset_data(
     if not rows:
         return {}
     listed: list[dict[str, Any]] = []
-    for (launcher, reader, source, mine), row in sorted(rows.items()):
+    for (launcher, reader, source, mine, qualified), row in sorted(rows.items()):
         signals = sorted(row["signals"])
         paths = sorted(row["instances"])
         listed.append(
@@ -243,6 +309,8 @@ def shape_reset_data(
                     if paths
                     else {}
                 ),
+                # Held off by a register the source resets reset (#823).
+                **({"qualifier": qualified} if qualified else {}),
             }
         )
     out: dict[str, Any] = {
