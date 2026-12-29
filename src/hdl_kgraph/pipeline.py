@@ -688,10 +688,32 @@ def quasi_static_meta(options: BuildOptions) -> str:
     return json.dumps(sorted(set(options.quasi_static)))
 
 
-def quasi_static_kwargs(options: BuildOptions) -> dict[str, Any]:
-    """``{"quasi_static": ...}`` for the summary builders, empty without a
-    ``[cdc] quasi_static`` list (#827), so their calls read as before."""
-    return {"quasi_static": list(options.quasi_static)} if options.quasi_static else {}
+def clock_cells_of(options: BuildOptions) -> list[tuple[str, str, str]]:
+    """The ``[cdc] clock_cells`` entries of *options* (#819), sorted and
+    deduplicated, so the build and the meta key read one list."""
+    return sorted(
+        {(cell, clock_in, clock_out) for cell, clock_in, clock_out in options.clock_cells}
+    )
+
+
+def clock_cells_meta(options: BuildOptions) -> str:
+    """The ``cdc_clock_cells`` meta value of *options* (#819), like
+    :func:`static_meta`: JSON ``[[cell, clock_in, clock_out], ...]``."""
+    return json.dumps([list(entry) for entry in clock_cells_of(options)])
+
+
+def summary_settings(options: BuildOptions) -> dict[str, Any]:
+    """The ``[cdc] reset_reads`` (#820), ``quasi_static`` (#827) and
+    ``clock_cells`` (#819) keyword arguments of the summary builders, each only
+    when set, as :func:`summary_inputs` holds them, so the calls read as before."""
+    settings: dict[str, Any] = {}
+    if options.reset_reads != DEFAULT_RESET_READS:
+        settings["reset_reads"] = options.reset_reads
+    if options.quasi_static:
+        settings["quasi_static"] = list(options.quasi_static)
+    if options.clock_cells:
+        settings["clock_cells"] = clock_cells_of(options)
+    return settings
 
 
 def same_clock_meta(options: BuildOptions) -> str:
@@ -763,6 +785,8 @@ def summary_inputs(options: BuildOptions) -> str:
         inputs["reset_reads"] = options.reset_reads
     if options.quasi_static:
         inputs["quasi_static"] = list(options.quasi_static)
+    if options.clock_cells:  # #819, likewise
+        inputs["clock_cells"] = [list(entry) for entry in clock_cells_of(options)]
     return json.dumps(inputs, sort_keys=True)
 
 
@@ -1752,6 +1776,7 @@ def _refresh_summaries_and_counts_from_db(
                     views,
                     reset_reads=options.reset_reads,
                     quasi_static=list(options.quasi_static),
+                    clock_cells=clock_cells_of(options),
                 )
             ),
             "power_domains": json.dumps(power_summary_sql(conn)),
@@ -2338,13 +2363,7 @@ def _execute(
             options.static,
             options.same_clock,
             options.async_groups,
-            # Only when set (#820), as `summary_inputs` holds it.
-            **(
-                {"reset_reads": options.reset_reads}
-                if options.reset_reads != DEFAULT_RESET_READS
-                else {}
-            ),
-            **quasi_static_kwargs(options),
+            **summary_settings(options),
         )
         return {name: json.dumps(payload) for name, payload in built.items()}
 
@@ -2430,6 +2449,8 @@ def _execute(
     store.set_meta("cdc_reset_reads", reset_reads_meta(options))
     # The `[cdc] quasi_static` list (#827), likewise (see `quasi_static_meta`).
     store.set_meta("cdc_quasi_static", quasi_static_meta(options))
+    # The `[cdc] clock_cells` list (#819), likewise (see `clock_cells_meta`).
+    store.set_meta("cdc_clock_cells", clock_cells_meta(options))
     # The files moved after their includers (#443), so `update` re-parses
     # the ones whose position changes.
     store.set_meta(INCLUDE_ORDER_META, json.dumps(include_order or []))
@@ -2774,6 +2795,7 @@ def _update(
         != async_groups_meta(options)
         or meta.get("cdc_reset_reads", json.dumps(DEFAULT_RESET_READS)) != reset_reads_meta(options)
         or meta.get("cdc_quasi_static", "[]") != quasi_static_meta(options)
+        or meta.get("cdc_clock_cells", "[]") != clock_cells_meta(options)
     )
     outdated = _outdated_reading(store, meta.get(CDC_READING_META))
     # Units stored without the macro state they read (#483): whether they are
@@ -2870,6 +2892,7 @@ def _update(
         store.set_meta("cdc_async_groups", async_groups_meta(options))
         store.set_meta("cdc_reset_reads", reset_reads_meta(options))
         store.set_meta("cdc_quasi_static", quasi_static_meta(options))
+        store.set_meta("cdc_clock_cells", clock_cells_meta(options))
         store.set_meta(CDC_READING_META, CDC_READING)
         _refresh_summaries_and_counts_from_db(store, report.build, options)
         report.build.warnings = [

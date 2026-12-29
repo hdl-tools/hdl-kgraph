@@ -4198,6 +4198,13 @@ Per task, median of 4 repetitions:
   fixture `tests/fixtures/rdc_reset_data_qualifier` covers the qualified forms. The repository of
   the design above was not re-measured for this change.
 
+  **`[cdc] clock_cells` (#819).** Base 1042e9b6 (#832), on the three public FPGA designs of #822 below,
+  each built again with the base and with the change and no `clock_cells` list: every clock summary is
+  byte-identical (cdbus 27 CDC entries / 22 unsynchronized / 6 domains, xfcp 32 / 21 / 9, ossc 13 / 8 / 4).
+  None of them instantiates a clock cell without a body, so the list has nothing to declare there; the
+  fixture `tests/fixtures/cdc_clock_cells` covers it. The repository of the design above was not
+  re-measured for this change.
+
   **CDC source and destination registers (#824).** Base 1042e9b6 (#832), on the three public FPGA
   designs of #822 below, each built again with the base and with the change: with the four new keys
   removed, every clock summary is byte-identical (cdbus 27 CDC entries / 22 unsynchronized / 6 domains,
@@ -4215,6 +4222,7 @@ Per task, median of 4 repetitions:
   and not listed. xfcp's is `eth_mac_1g_rgmii_fifo`'s `tx_sync_reg_1` under the MAC's `rst` read by the
   `logic_clk` side under the board's, one clock in this example. The repository of the design above was not
   re-measured for this change.
+
   **`[cdc] quasi_static` (#827).** Base 921af97 (#829), on the three public FPGA designs of #822 below, each
   built again with the base and with the change and no `quasi_static` list: every clock summary is
   byte-identical (cdbus 27 CDC entries / 22 unsynchronized / 6 domains, xfcp 32 / 21 / 9, ossc 13 / 8 / 4).
