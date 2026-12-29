@@ -341,6 +341,17 @@ without the list stores the same summaries as before: the list joins the summary
 inputs only when it is not empty, so `update` keeps an older database's
 summaries. `SCHEMA_VERSION` stays put.
 
+### Reset-domain data paths need no bump (#823)
+
+#823 appends `rdc_data_count`, `rdc_data_crossings` and, on a cut list,
+`rdc_data_crossings_truncated` after the other `rdc_*` keys of the
+`clock_domains` summary, present only when some pair of registers is found,
+so a design with none stores the same summary as before. They are computed
+from the RDC index both builders already have; no table, column, meta key or
+IR encoding changed, and `SCHEMA_VERSION` stays put. A database built before
+lists none until its summaries are recomputed (`update` of any file, or
+`build`).
+
 ### Generate scopes in the hierarchy tree need no bump (#826)
 
 #826 appends `scope` and `conditional` to `get_hierarchy` / `tree --json` nodes,

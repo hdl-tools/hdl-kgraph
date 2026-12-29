@@ -16466,3 +16466,31 @@ def test_incremental_matches_full_gate_qualifier(
     entries = json.loads(incremental or "{}")["cdc_suspects"]
     sync = {e["signal_name"]: e["synchronizer"] for e in entries}["next"]
     assert (sync is not None and sync["kind"] == "handshake") is back
+
+
+# -- #823: a flop moved onto or off another reset domain -----------------------
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["onto_source_reset", "off_it"])
+def test_incremental_matches_full_reset_data(
+    tmp_path: Path, fixtures_dir: Path, back: bool
+) -> None:
+    """#823: ``q`` reads ``a`` under ``rst_b_n`` (listed) or ``rst_a_n`` (not);
+    ``update`` must flip it like ``build``."""
+    text = (fixtures_dir / "rdc_reset_data" / "top.sv").read_text()
+    old = "always @(posedge clk or negedge rst_b_n) if (!rst_b_n) q <= 1'b0; else q <= a;"
+    assert old in text
+    new = old.replace("rst_b_n", "rst_a_n")
+    texts = [text, text.replace(old, new, 1)]
+    if back:
+        texts.reverse()
+    (tmp_path / "top.sv").write_text(texts[0])
+    run_build(tmp_path)
+    (tmp_path / "top.sv").write_text(texts[1])
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    entries = json.loads(incremental or "{}")["rdc_data_crossings"]
+    listed = ("top.always@7", "top.always@8") in {(e["launcher"], e["reader"]) for e in entries}
+    assert listed is back
