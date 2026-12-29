@@ -41,7 +41,12 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
 
-from hdl_kgraph.config import ASYNC_GROUPS_MODES, DEFAULT_ASYNC_GROUPS
+from hdl_kgraph.config import (
+    ASYNC_GROUPS_MODES,
+    DEFAULT_ASYNC_GROUPS,
+    DEFAULT_RESET_READS,
+    RESET_READS_MODES,
+)
 from hdl_kgraph.graph import primitives
 from hdl_kgraph.graph.builder import link_graph
 from hdl_kgraph.graph.clocks import same_clock_groups
@@ -98,6 +103,8 @@ class CdcSettings:
     same_clock: list[list[str]] = field(default_factory=list)
     #: The ``[cdc] async_groups`` mode (#276).
     async_groups: str = DEFAULT_ASYNC_GROUPS
+    #: The ``[cdc] reset_reads`` mode (#820).
+    reset_reads: str = DEFAULT_RESET_READS
 
 
 def _meta_json(meta: dict[str, str], key: str, src: Path, warnings: list[str]) -> list:
@@ -139,8 +146,23 @@ def source_cdc_settings(meta: dict[str, str], src: Path, warnings: list[str]) ->
             async_groups = str(value)
         else:
             warnings.append(f"{src}: unreadable 'cdc_async_groups' meta {raw!r}; ignored")
+    reset_reads = DEFAULT_RESET_READS
+    raw = meta.get("cdc_reset_reads")
+    if raw is not None:
+        try:
+            value = json.loads(raw)
+        except ValueError:
+            value = None
+        if value in RESET_READS_MODES:
+            reset_reads = str(value)
+        else:
+            warnings.append(f"{src}: unreadable 'cdc_reset_reads' meta {raw!r}; ignored")
     return CdcSettings(
-        top=top, static=static, same_clock=same_clock_groups(groups), async_groups=async_groups
+        top=top,
+        static=static,
+        same_clock=same_clock_groups(groups),
+        async_groups=async_groups,
+        reset_reads=reset_reads,
     )
 
 
@@ -156,16 +178,25 @@ def combine_cdc_settings(
     name different tops, the union may list a block's top as a design top,
     so a warning appended to *warnings* says so (``merge --config`` sets it).
     ``async_groups`` (#276) is the sources' mode when they agree, else the
-    default (``"synchronized"``, which hides less), with a warning.
+    default (``"synchronized"``, which hides less), with a warning, and so
+    is ``reset_reads`` (#820; the default ``"cdc"`` hides less).
     """
     tops = {tuple(sorted(set(s.top))) for _, s in per_source}
     modes = sorted({s.async_groups for _, s in per_source})
+    reset_modes = sorted({s.reset_reads for _, s in per_source})
     combined = CdcSettings(
         top=sorted({t for _, s in per_source for t in s.top}),
         static=sorted({p for _, s in per_source for p in s.static}),
         same_clock=same_clock_groups(g for _, s in per_source for g in s.same_clock),
         async_groups=modes[0] if len(modes) == 1 else DEFAULT_ASYNC_GROUPS,
+        reset_reads=reset_modes[0] if len(reset_modes) == 1 else DEFAULT_RESET_READS,
     )
+    if len(reset_modes) > 1:
+        named = "; ".join(f"{src}: {s.reset_reads!r}" for src, s in per_source)
+        warnings.append(
+            f"sources were built with different [cdc] reset_reads ({named}); the "
+            f"merged summaries use {combined.reset_reads!r}. Pass `merge --config` to set it."
+        )
     if len(modes) > 1:
         named = "; ".join(f"{src}: {s.async_groups!r}" for src, s in per_source)
         warnings.append(
@@ -514,6 +545,7 @@ def run_merge(
             static=sorted(set(cdc.static)),
             same_clock=same_clock_groups(cdc.same_clock),
             async_groups=cdc.async_groups,
+            reset_reads=cdc.reset_reads,
         )
     # A cocotb testbench's DUT was fixed at parse time from its source's tops;
     # re-target it to the merged ones (#341), or to its filename DUT when there
@@ -548,7 +580,12 @@ def run_merge(
     summaries = {
         name: json.dumps(payload)
         for name, payload in build_summaries(
-            graph, settings.top, settings.static, settings.same_clock, settings.async_groups
+            graph,
+            settings.top,
+            settings.static,
+            settings.same_clock,
+            settings.async_groups,
+            reset_reads=settings.reset_reads,
         ).items()
     }
 
@@ -582,6 +619,7 @@ def run_merge(
     store.set_meta("cdc_static", json.dumps(settings.static))
     store.set_meta("cdc_same_clock", json.dumps(settings.same_clock))
     store.set_meta("cdc_async_groups", json.dumps(settings.async_groups))
+    store.set_meta("cdc_reset_reads", json.dumps(settings.reset_reads))
     # A tie or same-clock name that matches no net does nothing (#254).
     warnings.extend(unmatched_warnings(store))
     warnings.extend(header_copy_warnings(store))

@@ -172,6 +172,15 @@ A summary from an older build reads as before (no key, the crossings in
 `[cdc]` change, so rebuild once for the new split. `SCHEMA_VERSION` stays
 put.
 
+### The `[cdc] reset_reads` mode needs no bump (#820)
+
+#820 records the `[cdc] reset_reads` mode in a new `cdc_reset_reads` meta
+key (absent or unknown: the default, `"cdc"`, which lists as before). No
+table, column, payload key or IR encoding changed, and a build with the
+default stores the same summaries as before: the mode joins the summary
+inputs only when it is not the default, so `update` keeps an older
+database's summaries. `SCHEMA_VERSION` stays put.
+
 ### Half false paths need no bump (#280)
 
 #280 stores a `set_false_path` with only one of `-setup` / `-hold` (or
