@@ -4192,6 +4192,13 @@ Per task, median of 4 repetitions:
   register that a crossing of one of their compiles ends at. Of 80 designs that were tried before the
   change, each fell back, and 67 such registers were missing.
 
+  **Tied clock muxes (#819).** Base 921af97 (#829), on the three public FPGA designs of #822 below, each
+  built again with the base and with the change: every clock summary is byte-identical (cdbus 27 CDC
+  entries / 22 unsynchronized / 6 domains, xfcp 32 / 21 / 9, ossc 13 / 8 / 4). Pass 1 finds 4 muxes of two
+  nets in cdbus, 1 in ossc and none in xfcp; none of these designs has a `set_case_analysis`, so no mux is
+  read as a gate. The fixture `tests/fixtures/cdc_tied_clock_mux` covers the tied case. The repository of
+  the design above was not re-measured for this change.
+
   **`query cdc --all` (#825).** Base 494ec90 (#818). On two public FPGA designs, `alexforencich/xfcp`
   (`lib/eth/example/DE2-115`, 32 CDC entries) and `dukelec/cdbus` (`example/top_spi`, 27), both under the
   cap, `query cdc --json --all` prints exactly what `query cdc --json` prints. It recomputes the clock

@@ -605,6 +605,17 @@ def test_an_input_delay_clock_retarget_matches_full(tmp_path: Path, fixtures_dir
     _assert_incremental_matches_full(tmp_path, "set_input_delay -clock retarget")
 
 
+def test_a_clock_mux_select_retie_matches_full(tmp_path: Path, fixtures_dir: Path) -> None:
+    """#819: tying the select of a clock mux to the other value moves its output out
+    of the clk domain, and update gives what build gives."""
+    src = fixtures_dir / "cdc_tied_clock_mux"
+    for name in ("top.sv", "top.sdc"):
+        (tmp_path / name).write_text((src / name).read_text())
+    run_build(tmp_path)
+    _replace(tmp_path, "top.sdc", "set_case_analysis 0", "set_case_analysis 1")
+    _assert_incremental_matches_full(tmp_path, "clock mux select retie")
+
+
 def test_the_strategies_of_a_power_domain_read_the_same(flow_project: Path) -> None:
     """#592: the text of the report is the same after a build, an update and a reload."""
     options = "-applies_to outputs -isolation_signal en -clamp_value 0 -location parent"

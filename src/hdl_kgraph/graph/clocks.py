@@ -903,6 +903,81 @@ def assign_gates(g: nx.MultiDiGraph) -> list[Gate]:
     return sorted(out)
 
 
+#: ``(process_id, lhs_id, select_id, value, picked_id, other_id, confidence)`` — a
+#: ``?:`` of two bare identifiers (``assign gclk = scan_mode ? scan_clk : clk;``,
+#: #819) resolved to its nets: a select tied to *value* passes *picked*, else *other*.
+Mux = tuple[str, str, str, str, str, str, float]
+
+
+def muxes_of(
+    proc_id: str,
+    attrs: Mapping[str, Any],
+    refs: Iterable[tuple[EdgeKind, str, str, float]],
+) -> list[Mux]:
+    """The muxes one PROCESS records (``attrs["mux_terms"]``, #819), resolved
+    through its DRIVES / READS edges like :func:`gates_of`: the LHS, the select
+    and both operands must each resolve to exactly one net. Shared by the NetworkX
+    and SQL paths."""
+    raw = attrs.get("mux_terms")
+    if not raw:
+        return []
+    drives: dict[str, list[tuple[str, float]]] = defaultdict(list)
+    reads: dict[str, list[tuple[str, float]]] = defaultdict(list)
+    for kind, dst, name, conf in refs:
+        if kind is EdgeKind.DRIVES:
+            drives[name].append((dst, conf))
+        elif kind is EdgeKind.READS:
+            reads[name].append((dst, conf))
+    out: list[Mux] = []
+    for lhs, sel, value, picked, other in raw:
+        found = [drives.get(str(lhs), []), *(reads.get(str(n), []) for n in (sel, picked, other))]
+        if any(len(nets) != 1 for nets in found):
+            continue
+        (lhs_id, c0), (sel_id, c1), (picked_id, c2), (other_id, c3) = (n[0] for n in found)
+        if len({lhs_id, sel_id, picked_id, other_id}) == 4:
+            out.append(
+                (proc_id, lhs_id, sel_id, str(value), picked_id, other_id, min(c0, c1, c2, c3))
+            )
+    return out
+
+
+@read_once
+def assign_muxes(g: nx.MultiDiGraph) -> list[Mux]:
+    """Every mux in *g* (#819); SQL twin ``storage.summaries._assign_muxes``."""
+    out: list[Mux] = []
+    for proc, data in g.nodes(data=True):
+        if data["kind"] is not NodeKind.PROCESS or not data["attrs"].get("mux_terms"):
+            continue
+        refs = [
+            (d["kind"], v, g.nodes[v]["name"], d["confidence"])
+            for _, v, d in g.out_edges(proc, data=True)
+            if d["kind"] in (EdgeKind.DRIVES, EdgeKind.READS)
+        ]
+        out.extend(muxes_of(proc, data["attrs"], refs))
+    return sorted(out)
+
+
+def tied_muxes(view: AliasView, muxes: Iterable[Mux], tied: Mapping[str, str]) -> tuple[Gate, ...]:
+    """The muxes of *muxes* whose select is tied, as the one-term gates they are
+    (#819): ``scan_mode ? scan_clk : clk_n`` with ``scan_mode`` tied to 0 is
+    ``clk_n``, so :func:`gate_sources` joins a clock it drives to ``clk_n``'s
+    domain. *tied* maps the alias roots of *view* to their tie values
+    (:attr:`~hdl_kgraph.graph.ties.TiedNets.roots`); a select counts as tied only
+    when every copy of it is tied to one value, ``0`` or ``1``. A mux of a module
+    analysed per instance (#180) is judged per instance path; one whose module
+    is not stays a mux unless its select is tied in every instance. Shared by the
+    NetworkX and SQL paths."""
+    if view.contexts is not None:
+        muxes = view.contexts.mux_instances(muxes)
+    out: list[Gate] = []
+    for proc, lhs, sel, value, picked, other, conf in muxes:
+        values = {tied.get(root) for root in view.roots_of(sel)}
+        if len(values) != 1 or (held := next(iter(values))) not in ("0", "1"):
+            continue
+        out.append((proc, lhs, (picked if held == value else other,), conf))
+    return tuple(sorted(out))
+
+
 def clock_copies(
     uf: _UnionFind, copies: Iterable[tuple[str, str]], clock_nets: Iterable[str]
 ) -> list[tuple[str, str]]:
@@ -1694,6 +1769,22 @@ class InstanceContexts:
                     )
                     for p in self.paths.get(module, ())
                 )
+        return out
+
+    def mux_instances(self, muxes: Iterable[Mux]) -> list[Mux]:
+        """Muxes (#819) localised per instance path, like :meth:`gate_instances`, so
+        a select tied in one instance picks that instance's clock only."""
+        out: list[Mux] = []
+        for proc, lhs, sel, value, picked, other, conf in muxes:
+            module = self.owner.get(proc)
+            if module is None or module in self.real:
+                out.append((proc, lhs, sel, value, picked, other, conf))
+            if module is not None:
+                for p in self.paths.get(module, ()):
+                    lhs_p, sel_p, picked_p, other_p = (
+                        self._local(n, module, p) for n in (lhs, sel, picked, other)
+                    )
+                    out.append((ctx_id(proc, p), lhs_p, sel_p, value, picked_p, other_p, conf))
         return out
 
     def instance_ids(self) -> set[str]:
@@ -3233,29 +3324,35 @@ def clock_view(
     inactive: SdcInactive | None = None,
     taken: Compile | None = None,
     apart: Iterable[str] = (),
+    muxed: tuple[Gate, ...] = (),
 ) -> AliasView:
     """:func:`alias_view` over a materialised graph; *inactive* are the SDC
     facts whose guard fails (#283, :func:`graph_sdc_paths`), *taken* the compile
-    to analyse (#639), the one without defines if None. The summaries of one build
+    to analyse (#639), the one without defines if None, *muxed* the muxes whose
+    select is tied, as gates (:func:`tied_muxes`, #819). The summaries of one build
     share it (#793), as ``storage.summaries.SharedViews.clock_view`` does."""
     taken = taken or graph_compiles(g).default
     if (lookups := kept(g)) is None:
-        return _clock_view(g, inactive, taken, apart)
+        return _clock_view(g, inactive, taken, apart, muxed)
     inactive = graph_sdc_inactive(g) if inactive is None else inactive
     modules = tuple(sorted(apart))
-    question = (clock_view, inactive.key, taken, modules)
-    return lookups.once(question, lambda: _clock_view(g, inactive, taken, modules))
+    question = (clock_view, inactive.key, taken, modules, muxed)
+    return lookups.once(question, lambda: _clock_view(g, inactive, taken, modules, muxed))
 
 
 def _clock_view(
-    g: nx.MultiDiGraph, inactive: SdcInactive | None, taken: Compile, apart: Iterable[str]
+    g: nx.MultiDiGraph,
+    inactive: SdcInactive | None,
+    taken: Compile,
+    apart: Iterable[str],
+    muxed: tuple[Gate, ...] = (),
 ) -> AliasView:
     view = alias_view(
         taken.bindings(alias_bindings(g)),
         [(u, v) for u, v, _d in _edges(g, EdgeKind.CLOCKED_BY)],
         lambda: GraphHierarchy(g, taken.present),
         taken.copies(assign_copies(g), assign_copies(g, skipped=True)),
-        taken.driving(assign_gates(g)),
+        [*taken.driving(assign_gates(g)), *muxed],
         lambda: taken.driving(
             (u, v, d["confidence"])
             for u, v, d in _edges(g, EdgeKind.DRIVES)
@@ -15057,6 +15154,12 @@ def cdc_report(
     )
     if ties.apart(scope.modules, view):
         view = clock_view(g, inactive, taken, scope.modules)
+    # A clock mux whose select is tied passes the clock it picks (#819).
+    pins = [n for n, by in named.items() if scope.pin(n, by)]
+    held = ties.Ties(first, pins, scope).held(view).roots
+    muxed = tied_muxes(view, taken.driving(assign_muxes(g)), held)
+    if muxed:
+        view = clock_view(g, inactive, taken, scope.modules, muxed)
 
     reach: list[BitReach] = []
 
@@ -15113,7 +15216,7 @@ def cdc_report(
     # The modules whose instances the verdicts have to tell apart (#656).
     settled = shared_cells.settle(
         view,
-        lambda cells: clock_view(g, inactive, taken, [*scope.modules, *cells]),
+        lambda cells: clock_view(g, inactive, taken, [*scope.modules, *cells], muxed),
         analyse,
         bindings,
         linked,
