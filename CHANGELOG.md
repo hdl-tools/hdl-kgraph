@@ -11,6 +11,14 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **`[cdc] reset_reads = "rdc"` leaves a reset-only read to the RDC view (#820).** A reset launched
+  in `clka` that resets `clkb` flops (`always @(posedge clkb or negedge rst_a_n) if (!rst_a_n) ...`)
+  is listed as an unsynchronized `clka -> clkb` CDC crossing once per process it resets, as well as
+  in `query rdc`. That stays the default (`"cdc"`); with `reset_reads = "rdc"` it is only in `query
+  rdc`. It stays a CDC crossing where the process also reads the net as data, where the reset is
+  synchronous, and where pass 1 finds the reset by name only (a VHDL `process (clk, rst_n)`), which
+  the RDC view does not report. Stored in the `cdc_reset_reads` meta key; `update` recomputes the
+  summaries when it changes, and `merge` carries it. No schema or IR version change.
 - **`query cdc --all` lists every crossing (#825).** `query cdc` answers from the stored summary,
   which keeps 50 entries, and there was no way to get the rest short of loading the graph and
   calling `cdc_report`. `--all` (also with `--json`) computes the summary again from the database

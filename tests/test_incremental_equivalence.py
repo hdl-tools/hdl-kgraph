@@ -616,6 +616,33 @@ def test_a_clock_mux_select_retie_matches_full(tmp_path: Path, fixtures_dir: Pat
     _assert_incremental_matches_full(tmp_path, "clock mux select retie")
 
 
+@pytest.mark.parametrize("bounded", [False, True], ids=["inmem", "bounded"])
+def test_a_reset_turned_data_read_matches_full(
+    tmp_path: Path, fixtures_dir: Path, bounded: bool
+) -> None:
+    """#820: with ``[cdc] reset_reads = "rdc"``, reading the reset as data too
+    brings its CDC crossing back, and update gives what build gives."""
+    src = fixtures_dir / "cdc_async_reset"
+    for name in ("top.sv", "top_vhdl.vhd"):
+        (tmp_path / name).write_text((src / name).read_text())
+    options = BuildOptions(reset_reads="rdc")
+    run_build(tmp_path, options=options)
+    assert json.loads(dict(_summaries(tmp_path))["clock_domains"])["cdc_suspect_count"] == 3
+    _replace(
+        tmp_path,
+        "top.sv",
+        "if (!rst_a_n) q <= 1'b0; else q <= d;",
+        "if (!rst_a_n) q <= 1'b0; else q <= rst_a_n;",
+    )
+    run_update(tmp_path, options=BuildOptions(reset_reads="rdc", bounded_link=bounded))
+    updated = _summaries(tmp_path)
+    nodes, edges = _signature(_graph(tmp_path))
+    run_build(tmp_path, options=options)
+    assert _signature(_graph(tmp_path)) == (nodes, edges)
+    assert _summaries(tmp_path) == updated
+    assert json.loads(dict(updated)["clock_domains"])["cdc_suspect_count"] == 4
+
+
 def test_the_strategies_of_a_power_domain_read_the_same(flow_project: Path) -> None:
     """#592: the text of the report is the same after a build, an update and a reload."""
     options = "-applies_to outputs -isolation_signal en -clamp_value 0 -location parent"

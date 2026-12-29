@@ -2056,6 +2056,31 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   connect to different nets does not hand such a value on, unless the module is
   analysed per instance: the crossings behind it stay listed. Tie that port
   itself (`[get_pins u_mux/sel]`) to hide them.
+- <a id="cdc-reset-reads"></a>**`[cdc] reset_reads = "rdc"`: a net read only as an asynchronous reset
+  is no CDC data crossing (#820).** `always @(posedge clkb or negedge rst_a_n)
+  if (!rst_a_n) ...` reads `rst_a_n` in its reset test. So a reset launched by
+  a `clka` register is a CDC suspect, `rst_a_n clka -> clkb UNSYNCHRONIZED`,
+  once per process it resets, as well as a
+  [reset-domain crossing](#reset-domain-crossings). That stays the default.
+  With
+
+  ```toml
+  [cdc]
+  reset_reads = "rdc"   # default "cdc"
+  ```
+
+  such a read is left out of the CDC list, and only the RDC view reports the
+  reset. The read stays a data read when the process also uses the net in an
+  assignment (`q <= rst_a_n`), an index or a task call, and when the reset is
+  synchronous (`always @(posedge clkb) if (!rst_a_n)`). A condition on the
+  process's own reset (`else if (rst_a_n)`) counts as reset logic, as it
+  already does for the process's data (#622). A reset that pass 1 finds by
+  name only, as in a VHDL `process (clkb, rst_a_n)`, keeps its CDC entry,
+  because the RDC view does not report it. The mode is stored with the build
+  (the `cdc_reset_reads` meta key), so `update` recomputes the summaries when
+  only it changes, the SQL fallback and `review` read it, and `merge` carries
+  it (the sources' mode when they agree, else `"cdc"` with a warning; `merge
+  --config` sets it).
 - <a id="reset-domain-crossings"></a>**Reset-domain crossings are a separate view (#225), not CDC suspects.**
   `query rdc` (and the `rdc_*` keys of the `clock_domains` payload) walks
   each **asynchronous** reset back through combinational logic of any depth

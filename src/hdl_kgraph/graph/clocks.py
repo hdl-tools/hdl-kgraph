@@ -155,6 +155,8 @@ import networkx as nx
 
 from hdl_kgraph.config import ASYNC_GROUPS_MODES as ASYNC_GROUPS_MODES  # #276
 from hdl_kgraph.config import DEFAULT_ASYNC_GROUPS as DEFAULT_ASYNC_GROUPS
+from hdl_kgraph.config import DEFAULT_RESET_READS as DEFAULT_RESET_READS
+from hdl_kgraph.config import RESET_READS_MODES as RESET_READS_MODES  # #820
 from hdl_kgraph.graph.bits import (
     COPY_ATTRS,
     ClockBits,
@@ -10065,6 +10067,48 @@ def chained_clock_objects(
 
 #: One port object of an SDC ``set_input_delay -clock`` (#822): ``(constraint
 #: id, the -clock word as written, port id)``.
+_READ_WORD_RE = re.compile(r"[A-Za-z_$][\w$]*")
+
+
+ResetUse = tuple[str, str, str, "Mapping[str, Any] | None", bool]
+
+
+def reset_test_reads(uses: Iterable[ResetUse]) -> set[tuple[str, str]]:
+    """``(process, net)`` of the reads that are only a process's asynchronous
+    reset test (#820): a net read only as ``if (!rst_n)`` under ``negedge
+    rst_n`` is a reset use, which the RDC view reports, and no CDC data read.
+
+    *uses* are ``(process, net, net name, process attrs, is_async)`` of the
+    process's RESETS edges to the whole net. Only an asynchronous one counts,
+    as the RDC view reads only those: a reset pass 1 finds by name alone (a
+    VHDL ``process (clk, rst_n)``) keeps its read, so the crossing is still
+    reported somewhere. The read is a reset test only when the name is in
+    none of the process's ``assigns`` (data and index), ``cond_reads`` and
+    ``local_reads``. A process without ``assigns`` (pass 1 did not record
+    them) or with task calls keeps its reads, so a use the analysis cannot see
+    stays listed. Shared by both builders."""
+    out: set[tuple[str, str]] = set()
+    for proc, net, name, attrs, is_async in uses:
+        if not is_async or not attrs or "assigns" not in attrs or attrs.get("task_calls"):
+            continue
+        texts = [
+            str(text) for _lhs, _op, data, index in attrs["assigns"] for text in (*data, *index)
+        ]
+        texts += [str(t) for t in (*attrs.get("cond_reads", ()), *attrs.get("local_reads", ()))]
+        if name not in {w for text in texts for w in _READ_WORD_RE.findall(text)}:
+            out.add((proc, net))
+    return out
+
+
+def graph_reset_uses(g: nx.MultiDiGraph) -> list[ResetUse]:
+    """The *uses* of :func:`reset_test_reads` in *g*."""
+    return [
+        (u, v, str(g.nodes[v].get("name") or ""), g.nodes[u].get("attrs"), bool(a.get("is_async")))
+        for u, v, d in process_edges(g, EdgeKind.RESETS)
+        if not (a := d["attrs"]).get("part")
+    ]
+
+
 InputDelay = tuple[str, str, str]
 
 
@@ -15035,6 +15079,7 @@ def cdc_report(
     async_groups: str = DEFAULT_ASYNC_GROUPS,
     taken: Compile | None = None,
     apart: Iterable[str] = (),
+    reset_mode: str = DEFAULT_RESET_READS,
 ) -> tuple[list[CdcSuspect], CdcIndex]:
     """Signals driven in one domain and read by a process in another, plus the
     :class:`CdcIndex` they came from (its ``ambiguous`` processes were skipped).
@@ -15057,6 +15102,9 @@ def cdc_report(
     listed, flagged ``declared_async``, not declared safe. *taken* is the
     compile of *view* (#639, :func:`clock_view`), *apart* the shared cells
     to analyse per instance from the start (#656, :attr:`CdcIndex.apart`).
+    *reset_mode* is the ``[cdc] reset_reads`` mode (#820): ``"rdc"`` leaves
+    a net read only as a process's asynchronous reset test out of the CDC
+    list (:func:`reset_test_reads`).
     """
     tops = list(tops)
     static = list(static)
@@ -15117,7 +15165,10 @@ def cdc_report(
         graph_input_delays(sdc), graph_clock_object_refs(sdc), graph_port_directions(g)
     )
     clocked = rows(EdgeKind.CLOCKED_BY) + delay_clocked
-    reads = rows(EdgeKind.READS)
+    # With `[cdc] reset_reads = "rdc"`, a net read only as the process's own
+    # asynchronous reset test is left to the RDC view (#820).
+    reset_tests = reset_test_reads(graph_reset_uses(g)) if reset_mode == "rdc" else set()
+    reads = [r for r in rows(EdgeKind.READS) if (r[0], r[1]) not in reset_tests]
     drives = rows(EdgeKind.DRIVES) + delay_drives
     resets_whole = rows(EdgeKind.RESETS, whole=True)
     case_refs = graph_case_analysis_refs(sdc, black_box) + (

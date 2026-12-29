@@ -416,7 +416,7 @@ def test_the_refresh_reads_nothing_but_the_rows(project: Path) -> None:
         summaries.test_covers_sql(conn)
         summaries.sdc_clock_evidence_sql(conn, ["cdc_dut"])
         summaries.clock_summary_sql(
-            conn, ["cdc_dut"], ["clk_b"], [["clk_a", "clk_b"]], "all", views
+            conn, ["cdc_dut"], ["clk_b"], [["clk_a", "clk_b"]], "all", views, reset_reads="rdc"
         )
         summaries.power_summary_sql(conn)
         summaries.protocol_summary_sql(conn)

@@ -252,6 +252,7 @@ def clock_summary_sql(
     async_groups: str | None = None,
     views: SharedViews | None = None,
     capped: bool = True,
+    reset_reads: str | None = None,
 ) -> dict[str, Any]:
     """The ``clock_domains`` tool payload (domains + CDC suspects) from SQLite.
 
@@ -271,6 +272,8 @@ def clock_summary_sql(
     the ``cdc_async_groups`` meta key. *views* are shared with the other
     summaries of one refresh (#454). *capped* false lists every CDC entry
     (``query cdc --all``, #825); the stored summary is always capped.
+    *reset_reads* is the ``[cdc] reset_reads`` mode (#820); ``None`` reads
+    the ``cdc_reset_reads`` meta key.
     """
     views = views or SharedViews(conn)
     if tops is None:
@@ -282,6 +285,8 @@ def clock_summary_sql(
     )
     if async_groups is None:
         async_groups = configured_async_groups(conn)
+    if reset_reads is None:
+        reset_reads = configured_reset_reads(conn)
     clocked = conn.execute(
         "SELECT e.src, e.dst, e.confidence, n.name FROM edges e "
         "JOIN nodes n ON n.id = e.dst WHERE e.kind = ?",
@@ -297,7 +302,16 @@ def clock_summary_sql(
     names = _Names(conn)
     names.seed({dst: name for _s, dst, _c, name in clocked})
     suspects, index = _cdc_suspects(
-        conn, view, views, names, tops, list(static), groups, async_groups, inactive
+        conn,
+        view,
+        views,
+        names,
+        tops,
+        list(static),
+        groups,
+        async_groups,
+        inactive,
+        reset_reads=reset_reads,
     )
     view = index.view or view  # with the shared cells apart (#656)
     domain_objs = _clock_domain_objs(conn, view, clocked, names)
@@ -346,6 +360,7 @@ def clock_summary_sql(
             inactive,
             taken,
             index.apart,
+            reset_reads=reset_reads,
         )
         other_view = other.view or other_view
         nets = other_view.sources(flow)
@@ -494,6 +509,24 @@ def configured_async_groups(conn: sqlite3.Connection) -> str:
     return _parse_async_groups(_meta_value(conn, "cdc_async_groups"))
 
 
+def _parse_reset_reads(raw: str | None) -> str:
+    """A JSON string meta value (``cdc_reset_reads``, #820); a missing or
+    unknown one is the default, ``"cdc"``."""
+    if raw is None:
+        return clocks.DEFAULT_RESET_READS
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        return clocks.DEFAULT_RESET_READS
+    return value if value in clocks.RESET_READS_MODES else clocks.DEFAULT_RESET_READS
+
+
+def configured_reset_reads(conn: sqlite3.Connection) -> str:
+    """The ``[cdc] reset_reads`` mode (#820) a database was built with, from
+    the ``cdc_reset_reads`` meta key; a database without it uses ``"cdc"``."""
+    return _parse_reset_reads(_meta_value(conn, "cdc_reset_reads"))
+
+
 def configured_static(conn: sqlite3.Connection) -> list[str]:
     """The ``[cdc] static`` list (#237) a database was built with.
 
@@ -516,6 +549,14 @@ def clock_settings_from_meta(
         _parse_same_clock(meta.get("cdc_same_clock")),
         _parse_async_groups(meta.get("cdc_async_groups")),
     )
+
+
+def reset_reads_from_meta(meta: Mapping[str, str]) -> str:
+    """The ``[cdc] reset_reads`` mode (#820) from an already-loaded meta
+    mapping, as :func:`configured_reset_reads` reads it: pass it to
+    :func:`hdl_kgraph.graph.summary.clock_summary` with
+    :func:`clock_settings_from_meta`."""
+    return _parse_reset_reads(meta.get("cdc_reset_reads"))
 
 
 def uvm_summary_sql(conn: sqlite3.Connection) -> dict[str, Any]:
@@ -3023,6 +3064,7 @@ def _cdc_suspects(
     inactive: clocks.SdcInactive | None = None,
     taken: Compile | None = None,
     apart: Iterable[str] = (),
+    reset_reads: str = clocks.DEFAULT_RESET_READS,
 ) -> tuple[list[dict[str, Any]], clocks.CdcIndex]:
     """CDC suspects through the oracle's own :func:`hdl_kgraph.graph.clocks.cdc_crossings`
     (per-process domains, the combinational bridge to a fixpoint (#213), #180
@@ -3063,7 +3105,10 @@ def _cdc_suspects(
         _input_delays(conn, inactive), _clock_object_refs(conn, inactive), views.directions
     )
     clocked = list(_process_edges(conn, EdgeKind.CLOCKED_BY)) + delay_clocked
-    reads = list(_process_edges(conn, EdgeKind.READS))
+    # With `[cdc] reset_reads = "rdc"`, a net read only as the process's own
+    # asynchronous reset test is left to the RDC view (#820).
+    reset_tests = clocks.reset_test_reads(_reset_uses(conn)) if reset_reads == "rdc" else set()
+    reads = [r for r in _process_edges(conn, EdgeKind.READS) if (r[0], r[1]) not in reset_tests]
     drives = list(_process_edges(conn, EdgeKind.DRIVES)) + delay_drives
     resets_whole = list(_process_edges(conn, EdgeKind.RESETS, whole=True))
     case_refs = _case_analysis_refs(conn, black_box, inactive) + (
@@ -3729,6 +3774,19 @@ def _process_edges(
         + (" AND json_extract(e.attrs, '$.role') IS NOT 'loop'" if kind is EdgeKind.READS else ""),
         (kind.value, NodeKind.PROCESS.value),
     )
+
+
+def _reset_uses(conn: sqlite3.Connection) -> list[clocks.ResetUse]:
+    """SQL twin of :func:`hdl_kgraph.graph.clocks.graph_reset_uses` (#820)."""
+    return [
+        (src, dst, name or "", json.loads(attrs) if attrs else None, bool(is_async))
+        for src, dst, name, attrs, is_async in conn.execute(
+            "SELECT e.src, e.dst, d.name, p.attrs, json_extract(e.attrs, '$.is_async') "
+            "FROM edges e JOIN nodes p ON p.id = e.src JOIN nodes d ON d.id = e.dst "
+            "WHERE e.kind = ? AND p.kind = ? AND json_extract(e.attrs, '$.part') IS NULL",
+            (EdgeKind.RESETS.value, NodeKind.PROCESS.value),
+        )
+    ]
 
 
 def _net_reads(conn: sqlite3.Connection) -> list[tuple[str, str, float]]:
