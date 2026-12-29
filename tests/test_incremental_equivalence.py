@@ -617,6 +617,28 @@ def test_a_clock_mux_select_retie_matches_full(tmp_path: Path, fixtures_dir: Pat
 
 
 @pytest.mark.parametrize("bounded", [False, True], ids=["inmem", "bounded"])
+def test_a_read_moved_onto_a_quasi_static_register_matches_full(
+    tmp_path: Path, fixtures_dir: Path, bounded: bool
+) -> None:
+    """#827: with `[cdc] quasi_static = ["mode_a"]`, moving a clkb read from sel_d
+    onto mode_a turns its crossing quasi-static; update gives what build gives."""
+    (tmp_path / "top.sv").write_text((fixtures_dir / "cdc_quasi_static" / "top.sv").read_text())
+    options = BuildOptions(quasi_static=["mode_a"], bounded_link=bounded)
+    run_build(tmp_path, options=options)
+    before = json.loads(SqliteStore(default_db_path(tmp_path)).load_summary("clock_domains") or "")
+    assert before["quasi_static_count"] == 1
+    _replace(tmp_path, "top.sv", "qb <= sel_d;", "qb <= mode_a;")
+    run_update(tmp_path, options=options)
+    updated = _summaries(tmp_path)
+    inc_nodes, inc_edges = _signature(_graph(tmp_path))
+    run_build(tmp_path, options=options)
+    assert _signature(_graph(tmp_path)) == (inc_nodes, inc_edges)
+    assert _summaries(tmp_path) == updated
+    after = json.loads(SqliteStore(default_db_path(tmp_path)).load_summary("clock_domains") or "")
+    assert after["quasi_static_count"] == 2
+
+
+@pytest.mark.parametrize("bounded", [False, True], ids=["inmem", "bounded"])
 def test_a_reset_turned_data_read_matches_full(
     tmp_path: Path, fixtures_dir: Path, bounded: bool
 ) -> None:

@@ -253,6 +253,7 @@ def clock_summary_sql(
     views: SharedViews | None = None,
     capped: bool = True,
     reset_reads: str | None = None,
+    quasi_static: Iterable[str] | None = None,
 ) -> dict[str, Any]:
     """The ``clock_domains`` tool payload (domains + CDC suspects) from SQLite.
 
@@ -274,8 +275,11 @@ def clock_summary_sql(
     (``query cdc --all``, #825); the stored summary is always capped.
     *reset_reads* is the ``[cdc] reset_reads`` mode (#820); ``None`` reads
     the ``cdc_reset_reads`` meta key.
+    *quasi_static* is the ``[cdc] quasi_static`` list (#827); ``None`` reads the
+    ``cdc_quasi_static`` meta key.
     """
     views = views or SharedViews(conn)
+    quasi = list(configured_quasi_static(conn) if quasi_static is None else quasi_static)
     if tops is None:
         tops = configured_tops(conn)
     if static is None:
@@ -312,6 +316,7 @@ def clock_summary_sql(
         async_groups,
         inactive,
         reset_reads=reset_reads,
+        quasi_static=quasi,
     )
     view = index.view or view  # with the shared cells apart (#656)
     domain_objs = _clock_domain_objs(conn, view, clocked, names)
@@ -361,6 +366,7 @@ def clock_summary_sql(
             taken,
             index.apart,
             reset_reads=reset_reads,
+            quasi_static=quasi,
         )
         other_view = other.view or other_view
         nets = other_view.sources(flow)
@@ -533,6 +539,20 @@ def configured_static(conn: sqlite3.Connection) -> list[str]:
     Stored in the ``cdc_static`` meta key; a database without it (older, or
     merged) has none."""
     return _parse_str_list(_meta_value(conn, "cdc_static"))
+
+
+def configured_quasi_static(conn: sqlite3.Connection) -> list[str]:
+    """The ``[cdc] quasi_static`` list (#827) a database was built with, from the
+    ``cdc_quasi_static`` meta key; a database without it has none."""
+    return _parse_str_list(_meta_value(conn, "cdc_quasi_static"))
+
+
+def quasi_static_from_meta(meta: Mapping[str, str]) -> list[str]:
+    """The ``[cdc] quasi_static`` list (#827) from an already-loaded meta mapping,
+    as :func:`configured_quasi_static` reads it: pass it to
+    :func:`hdl_kgraph.graph.summary.clock_summary` beside
+    :func:`clock_settings_from_meta`."""
+    return _parse_str_list(meta.get("cdc_quasi_static"))
 
 
 def clock_settings_from_meta(
@@ -3065,6 +3085,7 @@ def _cdc_suspects(
     taken: Compile | None = None,
     apart: Iterable[str] = (),
     reset_reads: str = clocks.DEFAULT_RESET_READS,
+    quasi_static: Iterable[str] = (),
 ) -> tuple[list[dict[str, Any]], clocks.CdcIndex]:
     """CDC suspects through the oracle's own :func:`hdl_kgraph.graph.clocks.cdc_crossings`
     (per-process domains, the combinational bridge to a fixpoint (#213), #180
@@ -3226,6 +3247,17 @@ def _cdc_suspects(
     )
     view, found = settled.view, settled.analysis
     raw, index, safe, objects = found.crossings, found.index, found.safe, found.objects
+    quasi = clocks.quasi_static_nets(  # #827
+        quasi_static,
+        _sql_nets_named(conn),
+        lambda: _SqlHierarchy(conn),
+        names.name,
+        tops,
+        view,
+        objects,
+        black_box,
+        in_blocks,
+    )
     index.view, index.cells, index.apart = view, settled.cells, settled.apart
     index.count_hidden()
     facts.seed(index, index.static)
@@ -3406,7 +3438,8 @@ def _cdc_suspects(
         if not verdict[0] and clocks.one_clock(classes, root, reader_root):
             index.same_clock.append(row[0])
             continue
-        rows.append((*row, verdict))
+        marked = clocks.quasi_marked(quasi, view, sig, unsynchronized, verdict[0])
+        rows.append((*row, verdict, marked))
         if not verdict[0]:
             listed.append(clocks.feed_key(sig, root, (proc,), reader_root))
         else:
@@ -3463,6 +3496,7 @@ def _cdc_suspects(
         ),
         clocks.other_clock_objects([row[1:] for row in _sql_clock_rows(conn, skip)]),
         unheld=found.unheld,
+        quasi=quasi,
     )
     clocks.note_array_steps(index.unmatched, lambda: _sql_instance_arrays(conn))  # #427
     clocks.note_low_objects(
@@ -3517,6 +3551,7 @@ def _cdc_suspects(
             "cell": cell,
             "roots": (root, reader_root, sig),
             "paths": (clocks.ctx_path(driver), clocks.ctx_path(proc)),
+            "quasi_static": marked,
         }
         for (
             (sig, driver, root, proc, reader_root, conf),
@@ -3524,6 +3559,7 @@ def _cdc_suspects(
             unsync,
             branch,
             verdict,
+            marked,
         ), cell in zip(rows, cells, strict=True)
     ]
     suspects.sort(

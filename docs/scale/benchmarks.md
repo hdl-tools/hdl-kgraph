@@ -4200,6 +4200,11 @@ Per task, median of 4 repetitions:
   and not listed. xfcp's is `eth_mac_1g_rgmii_fifo`'s `tx_sync_reg_1` under the MAC's `rst` read by the
   `logic_clk` side under the board's, one clock in this example. The repository of the design above was not
   re-measured for this change.
+  **`[cdc] quasi_static` (#827).** Base 921af97 (#829), on the three public FPGA designs of #822 below, each
+  built again with the base and with the change and no `quasi_static` list: every clock summary is
+  byte-identical (cdbus 27 CDC entries / 22 unsynchronized / 6 domains, xfcp 32 / 21 / 9, ossc 13 / 8 / 4).
+  The list changes only what it names; the fixture `tests/fixtures/cdc_quasi_static` covers it. The
+  repository of the design above was not re-measured for this change.
 
   **Generate scopes in `tree` and `--enrich` (#826).** Base a6d3b2ad (#830), the three public FPGA designs of
   #822 below, each built with `--enrich` (slang) on the base and with the change. cdbus and ossc are unchanged

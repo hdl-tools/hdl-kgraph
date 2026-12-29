@@ -26,7 +26,11 @@ import networkx as nx
 from hdl_kgraph.graph import analysis, metrics, summary
 from hdl_kgraph.schema import Language
 from hdl_kgraph.storage.sqlite_store import FileMeta
-from hdl_kgraph.storage.summaries import clock_settings_from_meta, reset_reads_from_meta
+from hdl_kgraph.storage.summaries import (
+    clock_settings_from_meta,
+    quasi_static_from_meta,
+    reset_reads_from_meta,
+)
 
 #: digest schema identifier (bump on breaking field changes).
 REVIEW_SCHEMA = "hdl-kgraph.review/1"
@@ -130,6 +134,7 @@ def _analyses(
             graph,
             *clock_settings_from_meta(meta or {}),
             reset_reads=reset_reads_from_meta(meta or {}),
+            quasi_static=quasi_static_from_meta(meta or {}),
         )
     uvm = json.loads(uvm_payload) if uvm_payload else summary.uvm_summary(graph)
     power = json.loads(power_payload) if power_payload else summary.power_summary(graph)

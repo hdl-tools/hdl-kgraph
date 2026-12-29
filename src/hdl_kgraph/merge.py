@@ -105,6 +105,8 @@ class CdcSettings:
     async_groups: str = DEFAULT_ASYNC_GROUPS
     #: The ``[cdc] reset_reads`` mode (#820).
     reset_reads: str = DEFAULT_RESET_READS
+    #: The ``[cdc] quasi_static`` patterns (#827).
+    quasi_static: list[str] = field(default_factory=list)
 
 
 def _meta_json(meta: dict[str, str], key: str, src: Path, warnings: list[str]) -> list:
@@ -157,12 +159,14 @@ def source_cdc_settings(meta: dict[str, str], src: Path, warnings: list[str]) ->
             reset_reads = str(value)
         else:
             warnings.append(f"{src}: unreadable 'cdc_reset_reads' meta {raw!r}; ignored")
+    quasi = [s for s in _meta_json(meta, "cdc_quasi_static", src, warnings) if isinstance(s, str)]
     return CdcSettings(
         top=top,
         static=static,
         same_clock=same_clock_groups(groups),
         async_groups=async_groups,
         reset_reads=reset_reads,
+        quasi_static=quasi,
     )
 
 
@@ -190,6 +194,7 @@ def combine_cdc_settings(
         same_clock=same_clock_groups(g for _, s in per_source for g in s.same_clock),
         async_groups=modes[0] if len(modes) == 1 else DEFAULT_ASYNC_GROUPS,
         reset_reads=reset_modes[0] if len(reset_modes) == 1 else DEFAULT_RESET_READS,
+        quasi_static=sorted({p for _, s in per_source for p in s.quasi_static}),
     )
     if len(reset_modes) > 1:
         named = "; ".join(f"{src}: {s.reset_reads!r}" for src, s in per_source)
@@ -546,6 +551,7 @@ def run_merge(
             same_clock=same_clock_groups(cdc.same_clock),
             async_groups=cdc.async_groups,
             reset_reads=cdc.reset_reads,
+            quasi_static=sorted(set(cdc.quasi_static)),
         )
     # A cocotb testbench's DUT was fixed at parse time from its source's tops;
     # re-target it to the merged ones (#341), or to its filename DUT when there
@@ -586,6 +592,7 @@ def run_merge(
             settings.same_clock,
             settings.async_groups,
             reset_reads=settings.reset_reads,
+            **({"quasi_static": settings.quasi_static} if settings.quasi_static else {}),
         ).items()
     }
 
@@ -620,6 +627,7 @@ def run_merge(
     store.set_meta("cdc_same_clock", json.dumps(settings.same_clock))
     store.set_meta("cdc_async_groups", json.dumps(settings.async_groups))
     store.set_meta("cdc_reset_reads", json.dumps(settings.reset_reads))
+    store.set_meta("cdc_quasi_static", json.dumps(settings.quasi_static))
     # A tie or same-clock name that matches no net does nothing (#254).
     warnings.extend(unmatched_warnings(store))
     warnings.extend(header_copy_warnings(store))

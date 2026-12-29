@@ -2014,6 +2014,36 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   re-parsed, the whole-design summaries are recomputed. `merge` unions the
   lists of its sources (#263, see [merge-design.md](merge-design.md)).
 
+  <a id="cdc-quasi-static"></a>**`static` or `quasi_static` (#827).** A `static` net is tied to 0, so
+  use it for a mode pin that holds one value in the mode you analyse (scan mode
+  off). A configuration register that is written rarely and stable while another
+  clock reads it has *some* value, not 0: tied, the logic it selects is read as if
+  it were 0, and a real crossing behind it disappears (`mode_a ? da_q : 1'b0`
+  hides `da_q`). List such a register as quasi-static instead:
+
+  ```toml
+  [cdc]
+  quasi_static = ["u_regs/cfg_mode_q"]
+  ```
+
+  The patterns name nets by the `static` rules, but nothing is tied: no mux or
+  gate is resolved, and every crossing through the logic the register controls
+  reads as without the setting. Only an unsynchronized crossing *on the register
+  itself* (a flop of the other clock reads it, directly or through port
+  connections, by either name) is set apart; a net that an `assign` copies it to
+  is a net of its own, so list that one too. It stays listed, ends with
+  `quasi_static: true`, is not counted in
+  `unsynchronized_count` / `unsynchronized_group_count`, and is counted in
+  `quasi_static_count` (appended last, present only when above 0); `query cdc`
+  marks it `[quasi-static]` and prints a note with the count. A synchronized read
+  of the register reads as before, and one that an SDC constraint declares safe
+  stays in `cdc_suppressed`. A pattern that names no net is a build warning
+  (`[cdc] quasi_static pattern 'mode_x' matches no net; it marks nothing`) and an
+  `unmatched_names` entry with `source: "quasi_static"`. The RDC view does not
+  read the list. It is stored with the build (the `cdc_quasi_static` meta key),
+  so the SQL fallback, `update` (a change recomputes the summaries without a
+  re-parse) and `merge` (the union of its sources' lists) agree.
+
   <a id="sdc-tie-selects"></a>A mux whose select is tied passes only the operand the tied value picks
   (#236). The parser records, per process, what a select tied to 0 or to 1
   does not pick (the `select_drops` fact): the other operand of a `?:`; in
