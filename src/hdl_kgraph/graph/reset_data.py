@@ -34,7 +34,12 @@ can go metastable.
 
 Shared by the NetworkX and SQL builders through :func:`hdl_kgraph.graph.rdc.finish_rdc`.
 
-Not yet modelled: ``[rdc]`` declarations of reset order.
+* **Declared order.** ``[rdc] implies = [["rst_a_n", "rst_b_n"]]`` declares
+  that asserting ``rst_a_n`` always asserts ``rst_b_n``: one more edge of
+  :func:`upstream_resets`, so the data paths from flops under ``rst_a_n`` to
+  flops under ``rst_b_n`` are not listed (counted in
+  ``rdc_data_implied_count``), and a register under ``rst_b_n`` can qualify
+  them.
 """
 
 from __future__ import annotations
@@ -42,6 +47,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any
 
 from hdl_kgraph.graph import clocks
@@ -82,11 +88,14 @@ def reset_domains(
 
 
 def upstream_resets(
-    index: clocks.CdcIndex, domains: Mapping[str, frozenset[str]]
+    index: clocks.CdcIndex,
+    domains: Mapping[str, frozenset[str]],
+    implied: Mapping[str, Iterable[str]] = MappingProxyType({}),
 ) -> Callable[[str], frozenset[str]]:
     """The nets whose assertion asserts reset root *r*: *r*, and through every
     process driving it, the nets a combinational one reads and the
-    asynchronous resets of a register, transitively."""
+    asynchronous resets of a register, and the roots *implied* declares assert
+    it (``[rdc] implies``, #823), transitively."""
     seen: dict[str, frozenset[str]] = {}
 
     def of(root: str) -> frozenset[str]:
@@ -99,6 +108,7 @@ def upstream_resets(
             if net in found:
                 continue
             found.add(net)
+            stack.extend(implied.get(net, ()))
             for proc in index.drivers.get(net, ()):
                 if proc in index.ambiguous:
                     continue
@@ -137,10 +147,13 @@ def reset_data_crossings(
     view: clocks.AliasView,
     async_resets: Iterable[tuple[str, str, float]],
     conditions: Callable[[str], frozenset[str] | None] = lambda _proc: None,
+    declared: Mapping[str, Iterable[str]] = MappingProxyType({}),
 ) -> list[ResetDataCrossing]:
     """The register pairs of one clock whose resets do not imply each other's
     (#823; see the module docstring). *conditions* gives the roots a process
-    reads in a condition, ``None`` when its facts are not known."""
+    reads in a condition, ``None`` when its facts are not known; *declared* the
+    roots the ``[rdc] implies`` pairs declare assert each reset root
+    (:func:`hdl_kgraph.graph.clocks.implied_roots`)."""
     domains = reset_domains(view, async_resets)
     reset_nets = {r for roots in domains.values() for r in roots}
     registers = {p for p in index.proc_domain if domains.get(p)}
@@ -169,7 +182,7 @@ def reset_data_crossings(
                     if launcher not in held:
                         held[launcher] = via
                         work = True
-    upstream = upstream_resets(index, domains)
+    upstream = upstream_resets(index, domains, declared)
 
     def asserts(reg: str) -> frozenset[str]:
         """The nets whose assertion resets *reg*."""

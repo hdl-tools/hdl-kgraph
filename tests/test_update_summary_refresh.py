@@ -425,6 +425,7 @@ def test_the_refresh_reads_nothing_but_the_rows(project: Path) -> None:
             reset_reads="rdc",
             quasi_static=[],
             clock_cells=[],  # #819: given, so the meta key is not read
+            implies=[],  # #823, likewise
         )
         summaries.power_summary_sql(conn)
         summaries.protocol_summary_sql(conn)

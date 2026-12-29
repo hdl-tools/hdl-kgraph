@@ -568,6 +568,7 @@ def _cdc_unmatched_note(payload: dict) -> str:
         "static": "[cdc] static",
         "quasi_static": "[cdc] quasi_static",
         "clock_cells": "[cdc] clock_cells",
+        "rdc_implies": "[rdc] implies",
         "same_clock": "[cdc] same_clock",
         "set_case_analysis": "set_case_analysis",
         "sdc_same_clock": "SDC generated clock",
@@ -1080,8 +1081,13 @@ def rdc_cmd(db_path: Path | None, as_json: bool) -> None:
 
 def _rdc_data(keys: dict[str, Any]) -> None:
     """The data paths between flops of one clock under different asynchronous
-    resets (#823), two lines each."""
+    resets (#823), two lines each, and those ``[rdc] implies`` hides."""
     entries = keys.get("rdc_data_crossings", [])
+    if keys.get("rdc_data_implied_count"):
+        click.echo(
+            f"{keys['rdc_data_implied_count']} data path(s) not listed: [rdc] implies "
+            "declares their source resets assert the reader's"
+        )
     if not entries:
         return
     click.echo(

@@ -729,6 +729,34 @@ def test_a_clock_cell_swap_matches_full(tmp_path: Path, fixtures_dir: Path, boun
 
 
 @pytest.mark.parametrize("bounded", [False, True], ids=["inmem", "bounded"])
+def test_a_renamed_implied_reset_matches_full(
+    tmp_path: Path, fixtures_dir: Path, bounded: bool
+) -> None:
+    """#823: with `[rdc] implies = [["rst_a_n", "rst_b_n"]]`, renaming the port
+    rst_b_n leaves the pattern matching no net, so a -> q is listed again;
+    update gives what build gives."""
+    (tmp_path / "top.sv").write_text((fixtures_dir / "rdc_reset_implies" / "top.sv").read_text())
+    options = BuildOptions(implies=[("rst_a_n", "rst_b_n")], bounded_link=bounded)
+    run_build(tmp_path, options=options)
+
+    def listed() -> tuple[int, int]:
+        payload = json.loads(
+            SqliteStore(default_db_path(tmp_path)).load_summary("clock_domains") or ""
+        )
+        return payload["rdc_data_count"], payload.get("rdc_data_implied_count", 0)
+
+    assert listed() == (3, 1)
+    _replace(tmp_path, "top.sv", "rst_b_n", "rst_d_n")
+    run_update(tmp_path, options=options)
+    updated = _summaries(tmp_path)
+    inc_nodes, inc_edges = _signature(_graph(tmp_path))
+    run_build(tmp_path, options=options)
+    assert _signature(_graph(tmp_path)) == (inc_nodes, inc_edges)
+    assert _summaries(tmp_path) == updated
+    assert listed() == (4, 0)
+
+
+@pytest.mark.parametrize("bounded", [False, True], ids=["inmem", "bounded"])
 def test_a_reset_turned_data_read_matches_full(
     tmp_path: Path, fixtures_dir: Path, bounded: bool
 ) -> None:

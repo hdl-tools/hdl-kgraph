@@ -11,6 +11,14 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **`[rdc] implies` declares reset order (#823).** A reset-domain data path from a flop under
+  `rst_a_n` to one of the same clock under `rst_b_n` was listed whenever the design did not show
+  `rst_a_n` asserting `rst_b_n`, as when both are ports. `[rdc] implies = [["rst_a_n", "rst_b_n"]]`
+  declares that it does: that direction is not listed (counted in `rdc_data_implied_count`, which
+  `query rdc` prints), the other still is, pairs chain, and a register under `rst_b_n` can qualify a
+  path out of `rst_a_n`. A pattern that matches no net is a build warning and an `unmatched_names`
+  entry. Stored in the `rdc_implies` meta key; `update` recomputes the summaries when it changes
+  and `merge` unions it. No schema or IR version change.
 - **RDC data paths name a qualifier (#823).** A reset-domain data path whose reader loads under an
   enable that a register of the same clock, reset by the source reset, drives (`if (en_a) q <= a;`)
   is held off while that reset asserts. Its `rdc_data_crossings` entry now ends with `qualifier`
@@ -37,7 +45,7 @@ the major version, and schema changes ship with a migration.
   the same clock under `rst_b_n`, the usual reset-domain-crossing check. It now lists each such pair
   (`rdc_data_crossings` in the `clock_domains` payload, present only when one is found), unless the
   source reset also asserts the reader's: through combinational logic or a reset synchronizer it
-  drives. A qualifier and declared reset orders are not modelled yet.
+  drives.
 - **`[cdc] quasi_static` for registers that are stable but not constant (#827).** `[cdc] static`
   ties a net to 0, so for a configuration register that is written rarely the logic it selects
   was read as if it were 0 and a real crossing behind it was not listed. `quasi_static = [...]`

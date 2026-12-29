@@ -29,6 +29,7 @@ from hdl_kgraph.storage.sqlite_store import FileMeta
 from hdl_kgraph.storage.summaries import (
     clock_cells_from_meta,
     clock_settings_from_meta,
+    implies_from_meta,
     quasi_static_from_meta,
     reset_reads_from_meta,
 )
@@ -137,6 +138,7 @@ def _analyses(
             reset_reads=reset_reads_from_meta(meta or {}),
             quasi_static=quasi_static_from_meta(meta or {}),
             clock_cells=clock_cells_from_meta((meta or {}).get("cdc_clock_cells")),
+            implies=implies_from_meta((meta or {}).get("rdc_implies")),
         )
     uvm = json.loads(uvm_payload) if uvm_payload else summary.uvm_summary(graph)
     power = json.loads(power_payload) if power_payload else summary.power_summary(graph)
