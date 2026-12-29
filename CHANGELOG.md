@@ -19,6 +19,12 @@ the major version, and schema changes ship with a migration.
   assignment), appended last and present only when known; `query cdc` prints them on a
   `registers:` line, and `query cdc --by-destination` lists one finding per destination register
   with every source register that reaches it. No schema or IR version change.
+- **RDC: data paths between flops of one clock under different asynchronous resets (#823).**
+  `query rdc` said `no reset-domain crossings found` for a register under `rst_a_n` read by one of
+  the same clock under `rst_b_n`, the usual reset-domain-crossing check. It now lists each such pair
+  (`rdc_data_crossings` in the `clock_domains` payload, present only when one is found), unless the
+  source reset also asserts the reader's: through combinational logic or a reset synchronizer it
+  drives. A qualifier and declared reset orders are not modelled yet.
 - **`[cdc] quasi_static` for registers that are stable but not constant (#827).** `[cdc] static`
   ties a net to 0, so for a configuration register that is written rarely the logic it selects
   was read as if it were 0 and a real crossing behind it was not listed. `quasi_static = [...]`
