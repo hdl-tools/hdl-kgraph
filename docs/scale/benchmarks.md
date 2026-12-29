@@ -4192,6 +4192,12 @@ Per task, median of 4 repetitions:
   register that a crossing of one of their compiles ends at. Of 80 designs that were tried before the
   change, each fell back, and 67 such registers were missing.
 
+  **`[cdc] quasi_static` (#827).** Base 921af97 (#829), on the three public FPGA designs of #822 below, each
+  built again with the base and with the change and no `quasi_static` list: every clock summary is
+  byte-identical (cdbus 27 CDC entries / 22 unsynchronized / 6 domains, xfcp 32 / 21 / 9, ossc 13 / 8 / 4).
+  The list changes only what it names; the fixture `tests/fixtures/cdc_quasi_static` covers it. The
+  repository of the design above was not re-measured for this change.
+
   **`[cdc] reset_reads` (#820).** Base 14165caa (#828), on the three public FPGA designs of #822 below. With
   the default (`"cdc"`) every clock summary is unchanged: cdbus 27 CDC entries / 22 unsynchronized, xfcp 32 /
   21, ossc 13 / 8. With `reset_reads = "rdc"`, xfcp lists 31 / 20: the one gone is `rst` read by the
