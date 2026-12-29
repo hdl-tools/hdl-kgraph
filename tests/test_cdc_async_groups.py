@@ -33,6 +33,28 @@ from hdl_kgraph.storage.summaries import clock_summary_sql, configured_async_gro
 _DIR = "async_groups"
 
 
+#: The CDC entry keys #824 appends after every earlier one.
+_REGISTER_KEYS = frozenset(
+    {
+        "source_registers",
+        "source_register_count",
+        "destination_registers",
+        "destination_register_count",
+    }
+)
+
+
+def _without_registers(stored: str) -> str:
+    """*stored* without the #824 keys, which ``expected_all.json`` (the payload of
+    before #276) predates; every other byte is compared."""
+    payload = json.loads(stored)
+    for key in ("cdc_suspects", "cdc_suppressed"):
+        payload[key] = [
+            {k: v for k, v in e.items() if k not in _REGISTER_KEYS} for e in payload[key]
+        ]
+    return json.dumps(payload)
+
+
 def _root(tmp_path: Path, fixtures_dir: Path, sdc: str | None = None) -> Path:
     root = tmp_path / "design"
     root.mkdir(parents=True, exist_ok=True)
@@ -74,14 +96,15 @@ def test_unsynchronized_crossings_stay_listed(tmp_path: Path, fixtures_dir: Path
     assert payload["cdc_suppressed_count"] == 2
     for entry in payload["cdc_suspects"]:
         assert "declared_safe" not in entry  # false: absent (#207)
-        assert list(entry)[-1] == "declared_async"  # appended last
+        # Appended last, before the #824 registers, which came later.
+        assert [k for k in entry if k not in _REGISTER_KEYS][-1] == "declared_async"
     bus = next(e for e in payload["cdc_suspects"] if e["signal_name"] == "bus_q")
     assert bus["synchronizer"]["kind"] == "multi_bit_n_flop"
 
 
 def test_all_restores_the_payload_byte_for_byte(tmp_path: Path, fixtures_dir: Path) -> None:
     """``expected_all.json`` is the payload the build stored before #276."""
-    stored = _build(_root(tmp_path, fixtures_dir), async_groups="all")
+    stored = _without_registers(_build(_root(tmp_path, fixtures_dir), async_groups="all"))
     expected = (fixtures_dir / _DIR / "expected_all.json").read_text().rstrip("\n")
     assert stored == expected
     assert "declared_async" not in stored
@@ -283,6 +306,6 @@ def test_merge_config_sets_the_mode(tmp_path: Path, fixtures_dir: Path) -> None:
     )
     assert result.exit_code == 0, result.output
     assert SqliteStore(out).load_meta()["cdc_async_groups"] == '"all"'
-    stored = SqliteStore(out).load_summary("clock_domains") or ""
+    stored = _without_registers(SqliteStore(out).load_summary("clock_domains") or "")
     expected = (fixtures_dir / _DIR / "expected_all.json").read_text().rstrip("\n")
     assert stored == expected

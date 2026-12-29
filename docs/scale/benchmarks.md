@@ -4192,6 +4192,15 @@ Per task, median of 4 repetitions:
   register that a crossing of one of their compiles ends at. Of 80 designs that were tried before the
   change, each fell back, and 67 such registers were missing.
 
+  **CDC source and destination registers (#824).** Base 1042e9b6 (#832), on the three public FPGA
+  designs of #822 below, each built again with the base and with the change: with the four new keys
+  removed, every clock summary is byte-identical (cdbus 27 CDC entries / 22 unsynchronized / 6 domains,
+  xfcp 32 / 21 / 9, ossc 13 / 8 / 4), and every listed entry names both its source and its destination
+  registers (cdbus 27 of 27, xfcp 32 of 32, ossc 13 of 13). At most 5 are listed per side; 11 cdbus
+  entries, 4 xfcp and 2 ossc have more on one side, mostly destinations: a crossing that is an enable or a
+  condition in its reader (cdbus's `cen` into `cd_sdpram`) names every register that process loads. The
+  repository of the design above was not re-measured for this change.
+
   **`[cdc] quasi_static` (#827).** Base 921af97 (#829), on the three public FPGA designs of #822 below, each
   built again with the base and with the change and no `quasi_static` list: every clock summary is
   byte-identical (cdbus 27 CDC entries / 22 unsynchronized / 6 domains, xfcp 32 / 21 / 9, ossc 13 / 8 / 4).

@@ -11,6 +11,14 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **CDC entries name their source and destination registers (#824).** A CDC row named the net
+  read at the destination and the launching process, so with logic between them the registers
+  were not in it, and triage per register pair was hard. Each entry now lists
+  `source_registers` (the launch clock's registers whose values reach the crossing, through
+  combinational logic) and `destination_registers` (those the reader loads from it, per
+  assignment), appended last and present only when known; `query cdc` prints them on a
+  `registers:` line, and `query cdc --by-destination` lists one finding per destination register
+  with every source register that reaches it. No schema or IR version change.
 - **`[cdc] quasi_static` for registers that are stable but not constant (#827).** `[cdc] static`
   ties a net to 0, so for a configuration register that is written rarely the logic it selects
   was read as if it were 0 and a real crossing behind it was not listed. `quasi_static = [...]`

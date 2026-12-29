@@ -1526,6 +1526,30 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     promotes it; when the elements are not split (bounds unknown), an
     object naming one element backs no copy, so naming each element one
     by one promotes nothing either, while `{u[*]/div}` does.
+- <a id="cdc-registers"></a>**Each suspect names its source and destination registers (#824).**
+  A suspect names the net read at the destination and the process that
+  launches it; with logic between them, the registers are not in the row.
+  `source_registers` lists the registers of the launch clock whose values reach
+  the crossing net, walked back through combinational processes: through the
+  assignments onto each net on the way (their data and index reads, the
+  process's conditions and any read no assignment names), or through every read
+  of a process with no such facts, so a register is not left out for want of
+  them; a net that hands no domain on (a tied net) is not passed.
+  `destination_registers` lists those the reader loads from the crossing:
+  per assignment (`e <= a1[0]; t <= a2[1];` gives `a1 -> e`, `a2 -> t`),
+  through a blocking temporary to the register it feeds, and every register the
+  reader drives when the net is a condition there, a read no assignment names,
+  or the process has no facts. Both are qualified by declaration
+  (`top.a1`, `src_reg.q` for a register in a module below), sorted, the union
+  over the entry's occurrences, at most 5 each (`source_register_count` /
+  `destination_register_count` past that), appended last to the entry and
+  present only when not empty. `query cdc` prints them on a `registers:` line
+  (`top.a1, top.a2 -> top.q`); `query cdc --by-destination` lists one finding
+  per destination register instead, with every source register that reaches it
+  and its crossings under it (most unsynchronized first; an entry with no
+  known destination is listed last, under `(destination register not known)`).
+  With `--json` it prints those groups (`destination_register`,
+  `source_registers`, `crossings`).
 - **Each suspect is classified by its synchronizer (#190), never dropped.**
   `synchronizer` is `null` or `{kind, stages, confidence, evidence}`, and
   `unsynchronized_count` (next to `cdc_suspect_count`) counts the `null` ones
