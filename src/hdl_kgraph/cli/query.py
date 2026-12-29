@@ -567,6 +567,7 @@ def _cdc_unmatched_note(payload: dict) -> str:
     label = {
         "static": "[cdc] static",
         "quasi_static": "[cdc] quasi_static",
+        "clock_cells": "[cdc] clock_cells",
         "same_clock": "[cdc] same_clock",
         "set_case_analysis": "set_case_analysis",
         "sdc_same_clock": "SDC generated clock",

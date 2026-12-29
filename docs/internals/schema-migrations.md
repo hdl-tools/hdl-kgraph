@@ -330,6 +330,17 @@ pre-#819 behaviour, which can only over-report a crossing, never hide one.
 `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put; `update` re-parses what
 changed, and one full `build` picks up the muxes in the files it does not touch.
 
+### The `[cdc] clock_cells` list needs no bump (#819)
+
+The second part of #819 records the `[cdc] clock_cells` entries in a new
+`cdc_clock_cells` meta key (JSON `[[cell, clock_in, clock_out], ...]`; absent:
+none). A declared cell's output is one more `gated` row, and an entry that
+passes no clock adds an `unmatched_names` entry of a new `source:
+"clock_cells"`. No table, column, payload key or IR encoding changed, and a build
+without the list stores the same summaries as before: the list joins the summary
+inputs only when it is not empty, so `update` keeps an older database's
+summaries. `SCHEMA_VERSION` stays put.
+
 ### Generate scopes in the hierarchy tree need no bump (#826)
 
 #826 appends `scope` and `conditional` to `get_hierarchy` / `tree --json` nodes,

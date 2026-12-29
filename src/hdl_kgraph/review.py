@@ -27,6 +27,7 @@ from hdl_kgraph.graph import analysis, metrics, summary
 from hdl_kgraph.schema import Language
 from hdl_kgraph.storage.sqlite_store import FileMeta
 from hdl_kgraph.storage.summaries import (
+    clock_cells_from_meta,
     clock_settings_from_meta,
     quasi_static_from_meta,
     reset_reads_from_meta,
@@ -135,6 +136,7 @@ def _analyses(
             *clock_settings_from_meta(meta or {}),
             reset_reads=reset_reads_from_meta(meta or {}),
             quasi_static=quasi_static_from_meta(meta or {}),
+            clock_cells=clock_cells_from_meta((meta or {}).get("cdc_clock_cells")),
         )
     uvm = json.loads(uvm_payload) if uvm_payload else summary.uvm_summary(graph)
     power = json.loads(power_payload) if power_payload else summary.power_summary(graph)

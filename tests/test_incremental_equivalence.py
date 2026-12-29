@@ -639,6 +639,32 @@ def test_a_read_moved_onto_a_quasi_static_register_matches_full(
 
 
 @pytest.mark.parametrize("bounded", [False, True], ids=["inmem", "bounded"])
+def test_a_clock_cell_swap_matches_full(tmp_path: Path, fixtures_dir: Path, bounded: bool) -> None:
+    """#819: with `[cdc] clock_cells` declaring ICG_* CK -> Q, changing u_icg to
+    a cell the entry does not match makes gclk its own domain again; update
+    gives what build gives. (A pin rename on it is #836.)"""
+    (tmp_path / "top.sv").write_text((fixtures_dir / "cdc_clock_cells" / "top.sv").read_text())
+    options = BuildOptions(clock_cells=[("ICG_*", "CK", "Q")], bounded_link=bounded)
+    run_build(tmp_path, options=options)
+
+    def readers() -> list[str]:
+        payload = json.loads(
+            SqliteStore(default_db_path(tmp_path)).load_summary("clock_domains") or ""
+        )
+        return sorted(s["reader_domain"] for s in payload["cdc_suspects"])
+
+    assert readers() == ["k", "oclk"]
+    _replace(tmp_path, "top.sv", "ICG_CELL u_icg", "GATE_CELL u_icg")
+    run_update(tmp_path, options=options)
+    updated = _summaries(tmp_path)
+    inc_nodes, inc_edges = _signature(_graph(tmp_path))
+    run_build(tmp_path, options=options)
+    assert _signature(_graph(tmp_path)) == (inc_nodes, inc_edges)
+    assert _summaries(tmp_path) == updated
+    assert readers() == ["gclk", "k", "oclk"]
+
+
+@pytest.mark.parametrize("bounded", [False, True], ids=["inmem", "bounded"])
 def test_a_reset_turned_data_read_matches_full(
     tmp_path: Path, fixtures_dir: Path, bounded: bool
 ) -> None:

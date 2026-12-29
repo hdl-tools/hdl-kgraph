@@ -1343,6 +1343,7 @@ def build_summaries(
     async_groups: str = clocks.DEFAULT_ASYNC_GROUPS,
     reset_reads: str = clocks.DEFAULT_RESET_READS,
     quasi_static: Iterable[str] = (),
+    clock_cells: Iterable[clocks.ClockCell] = (),
 ) -> dict[str, dict[str, Any]]:
     """Compute every persisted whole-design summary from *graph*.
 
@@ -1351,9 +1352,9 @@ def build_summaries(
     ``[cdc] static`` list (#237), tied like SDC ``set_case_analysis``;
     *same_clock* the ``[cdc] same_clock`` groups (#248), each one clock;
     *async_groups* the ``[cdc] async_groups`` mode (#276), *reset_reads*
-    the ``[cdc] reset_reads`` mode (#820).
-    *async_groups* the ``[cdc] async_groups`` mode (#276), *quasi_static* the
-    ``[cdc] quasi_static`` list (#827).
+    the ``[cdc] reset_reads`` mode (#820), *quasi_static* the ``[cdc]
+    quasi_static`` list (#827), *clock_cells* the ``[cdc] clock_cells`` list
+    (#819).
 
     The result is passed straight to ``json.dumps`` by the pipeline, so run it
     through :func:`jsonable` here — one place — rather than trusting every
@@ -1364,7 +1365,14 @@ def build_summaries(
     groups = clocks.same_clock_groups(same_clock)
     with unchanged(graph):
         return _summaries(
-            graph, tops, static, groups, async_groups, reset_reads, tuple(quasi_static)
+            graph,
+            tops,
+            static,
+            groups,
+            async_groups,
+            reset_reads,
+            tuple(quasi_static),
+            tuple(clock_cells),
         )
 
 
@@ -1376,6 +1384,7 @@ def _summaries(
     async_groups: str,
     reset_reads: str = clocks.DEFAULT_RESET_READS,
     quasi_static: tuple[str, ...] = (),
+    clock_cells: tuple[clocks.ClockCell, ...] = (),
 ) -> dict[str, dict[str, Any]]:
     compiles = clocks.graph_compiles(graph)
     shared: dict[str, Callable[[], dict[str, Any]]] = {
@@ -1388,6 +1397,7 @@ def _summaries(
             compiles,
             reset_reads=reset_reads,
             quasi_static=quasi_static,
+            clock_cells=clock_cells,
         ),
         "subsystems": lambda: subsystems.subsystem_summary(graph, compiles),
     }

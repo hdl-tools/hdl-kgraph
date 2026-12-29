@@ -2714,7 +2714,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     ICG cell **without a body** (a port-only stub or an unresolved cell: no
     structure to read, and a cell name is not evidence; give the analysis a
     behavioural model, as `tools/dft/*_cell_models.v` do on the validation
-    SoC). A procedural gate (`always_comb gclk = clk & en;`) and VHDL are not
+    SoC, or declare the cell, [below](#cdc-clock-cells)). A procedural gate (`always_comb gclk = clk & en;`) and VHDL are not
     recognised yet (a VHDL one of [bits of a vector](#clock-vector-bits) is).
   - <a id="tied-clock-mux"></a>**A clock mux whose select is tied passes the clock it picks (#819).**
     With `set_case_analysis 0 [get_ports scan_mode]`, `assign gclk = scan_mode ?
@@ -2735,6 +2735,34 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
     output as a clock of its own. The mux is listed in its source domain's `gated`
     like a gate (`via` is its assign). An IR built before #819 has no mux facts,
     so the mux output stays its own domain until a rebuild.
+  - <a id="cdc-clock-cells"></a>**A declared library clock cell passes its clock (#819).** A cell name is
+    not evidence, but the config can say which cells pass a clock from one pin to
+    another, so a library-cell netlist needs no behavioural models:
+
+    ```toml
+    [cdc]
+    clock_cells = [{ cell = "ICG_*", clock_in = "CK", clock_out = "Q" }]
+    ```
+
+    `cell` is a glob on the instantiated module name (or its last dotted part,
+    `lib.ICG_X1`); `clock_in` and `clock_out` are pin names. An instance of a
+    matching cell **with no body** (unresolved, or a port-only stub) whose two pins
+    are each connected **by name** to one net is a gate of one clock term: its
+    `clock_out` net is gated from its `clock_in` net, by the rules above (the
+    input must be a clock, the output must clock something), so it joins the input
+    clock's domain and is listed in its `gated` with `via` the instance's
+    qualified name. The enable pins are not read: the declaration says the cell
+    passes the clock. A cell with a body is read by its structure and ignores the
+    entry; pins bound by position, an expression on a pin and the RDC view are not
+    read. An entry that passes no clock is a build warning and an
+    `unmatched_names` entry with `source: "clock_cells"` (`name` the pattern, plus
+    `clock_in`, `clock_out` and `instances`, the number of matching instances):
+    `[cdc] clock_cells cell 'X' matches no instance; it passes no clock`, or
+    `... matches N instance(s), none with CK and Q each connected by name to one
+    net; it passes no clock`. The list is stored with the build (the
+    `cdc_clock_cells` meta key), so the SQL fallback, `update` (a change
+    recomputes the summaries without a re-parse) and `merge` (the union of its
+    sources' lists) agree.
   - **Reported in the domain, not as crossings.** The gated net is listed in
     its source domain's `gated` as `{clock, from, via}` — `from` is the net it
     is gated from (the domain's clock, or another gated clock), `via` the

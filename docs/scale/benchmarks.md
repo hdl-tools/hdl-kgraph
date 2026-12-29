@@ -4192,6 +4192,13 @@ Per task, median of 4 repetitions:
   register that a crossing of one of their compiles ends at. Of 80 designs that were tried before the
   change, each fell back, and 67 such registers were missing.
 
+  **`[cdc] clock_cells` (#819).** Base 1042e9b6 (#832), on the three public FPGA designs of #822 below,
+  each built again with the base and with the change and no `clock_cells` list: every clock summary is
+  byte-identical (cdbus 27 CDC entries / 22 unsynchronized / 6 domains, xfcp 32 / 21 / 9, ossc 13 / 8 / 4).
+  None of them instantiates a clock cell without a body, so the list has nothing to declare there; the
+  fixture `tests/fixtures/cdc_clock_cells` covers it. The repository of the design above was not
+  re-measured for this change.
+
   **`[cdc] quasi_static` (#827).** Base 921af97 (#829), on the three public FPGA designs of #822 below, each
   built again with the base and with the change and no `quasi_static` list: every clock summary is
   byte-identical (cdbus 27 CDC entries / 22 unsynchronized / 6 domains, xfcp 32 / 21 / 9, ossc 13 / 8 / 4).

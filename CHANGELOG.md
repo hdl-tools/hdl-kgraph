@@ -11,6 +11,14 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **`[cdc] clock_cells` for library clock cells with no body (#819).** An ICG or clock buffer
+  instantiated as an unresolved library cell made its output a clock domain of its own, and every
+  path between it and its input clock was listed as a crossing, because a cell name is not
+  evidence. `clock_cells = [{ cell = "ICG_*", clock_in = "CK", clock_out = "Q" }]` declares such
+  cells: an instance with no body whose two pins are connected by name passes its input clock, as a
+  clock gate does, and is listed in that domain's `gated`. An entry that passes no clock is a build
+  warning and an `unmatched_names` entry. Stored in the `cdc_clock_cells` meta key; `update`
+  recomputes the summaries when it changes and `merge` unions it. No schema or IR version change.
 - **`[cdc] quasi_static` for registers that are stable but not constant (#827).** `[cdc] static`
   ties a net to 0, so for a configuration register that is written rarely the logic it selects
   was read as if it were 0 and a real crossing behind it was not listed. `quasi_static = [...]`
