@@ -1079,7 +1079,9 @@ def _print_tree(node: analysis.HierarchyNode, prefix: str, is_last: bool) -> Non
         label = unit
     else:
         connector = "`-- " if is_last else "|-- "
-        label = f"{prefix}{connector}{node.instance_name}: {unit}"
+        label = f"{prefix}{connector}{node.scoped_name}: {unit}"
+    if node.conditional:  # #826: an if/case generate branch, maybe not taken
+        label += " [conditional]"
     if node.unresolved:
         label += " [?]"
     elif node.confidence < 0.8:

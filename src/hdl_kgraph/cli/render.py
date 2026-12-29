@@ -32,6 +32,8 @@ def json_default(value: Any) -> Any:
     if isinstance(value, enum.Enum):
         return value.value
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        if any(f.metadata.get("omit_default") for f in dataclasses.fields(value)):
+            return jsonable(value)  # leaves out what holds its default (#826)
         return dataclasses.asdict(value)
     return str(value)
 

@@ -339,6 +339,9 @@ class CdcSuspect:
     roots: tuple[str, str, str] = ("", "", "")
     #: The instance paths of the two processes, by id (#687).
     paths: tuple[InstancePath | None, InstancePath | None] = (None, None)
+    #: True for an unsynchronized crossing on a ``[cdc] quasi_static`` net (#827):
+    #: listed, not counted in ``unsynchronized_count``.
+    quasi_static: bool = False
 
 
 class _UnionFind:
@@ -11033,6 +11036,7 @@ def graph_constraint_objects(
 #: #264; ``sdc_port`` #271; ``set_false_path`` #281; ``sdc_guard`` #283).
 UNMATCHED_SOURCES = (
     "static",
+    "quasi_static",  # #827: the config lists first
     "same_clock",
     "clock_cells",  # #819: the config lists first
     "set_case_analysis",
@@ -11305,6 +11309,7 @@ def unmatched_names(
     source_misses: Iterable[SourceMiss] = (),
     other_objects: Iterable[OtherObject] = (),
     unheld: Mapping[tuple[str, str], str] = MappingProxyType({}),
+    quasi: QuasiStatic | None = None,
     cell_misses: Iterable[tuple[ClockCell, int]] = (),
 ) -> list[dict[str, Any]]:
     """The names that match no net (#254), sorted by source
@@ -11410,6 +11415,11 @@ def unmatched_names(
             row = add("static", text.strip(), case_ambiguous.get(key))
             if key in unheld:
                 row[unheld[key]] = True
+    if quasi is not None:  # #827
+        for i, text in enumerate(quasi.patterns):
+            key = (CONFIG_QUASI_ID.format(i), static_pattern(text))
+            if key not in quasi.matched:
+                add("quasi_static", text.strip(), quasi.ambiguous.get(key))
     for (cell, clock_in, clock_out), found in cell_misses:  # #819
         add("clock_cells", cell, clock_in=clock_in, clock_out=clock_out, instances=found)
     for tc_id, pattern, file, line in decls:
@@ -12492,6 +12502,8 @@ def unmatched_lines(payload: Mapping[str, Any]) -> list[str]:
                 hint = f"; {low}"  # #521, #582
         if source == "static":
             lines.append(f"[cdc] static pattern {name!r} {miss}; it ties nothing{hint}")
+        elif source == "quasi_static":  # #827
+            lines.append(f"[cdc] quasi_static pattern {name!r} {miss}; it marks nothing{hint}")
         elif source == "same_clock":
             group = ", ".join(row.get("group", []))
             lines.append(f"[cdc] same_clock member {name!r} {miss} (group: {group}){hint}")
@@ -14139,6 +14151,58 @@ def suspect_sort_key(
 #: keys :func:`case_analysis_targets`' grouping, which also keys on the
 #: pattern, so the result does not depend on it.
 CONFIG_STATIC_ID = "config:cdc.static:{}"
+#: The constraint id of a ``[cdc] quasi_static`` pattern (#827), by its index.
+CONFIG_QUASI_ID = "config:cdc.quasi_static:{}"
+
+
+@dataclass(frozen=True)
+class QuasiStatic:
+    """The ``[cdc] quasi_static`` nets (#827): the *patterns* of the config list,
+    the alias *roots* of the nets they name in a view, and, for the patterns that
+    name no net, what :func:`unmatched_names` needs (*matched*, *ambiguous*)."""
+
+    patterns: tuple[str, ...] = ()
+    roots: frozenset[str] = frozenset()
+    matched: frozenset[tuple[str, str]] = frozenset()
+    ambiguous: Mapping[tuple[str, str], list[str]] = field(default_factory=dict)
+
+
+def quasi_static_nets(
+    patterns: Iterable[str],
+    nets_named: Callable[[str, bool], Iterable[str]],
+    hierarchy: Callable[[], Hierarchy],
+    name_of: Callable[[str], str],
+    tops: Iterable[str],
+    view: AliasView,
+    objects: SdcObjects,
+    black_box: BlackBoxLookup | None = None,
+    blocks: Callable[[], BlockNets] | None = None,
+) -> QuasiStatic:
+    """The ``[cdc] quasi_static`` nets of *view* (#827). Each pattern names nets by
+    the ``[cdc] static`` rules (:func:`config_case_refs`, narrowed to the copies a
+    path names, :meth:`SdcObjects.tied`), but ties nothing: an unsynchronized
+    crossing on one of them is listed with ``quasi_static``, and every other
+    crossing reads as without it. Shared by the NetworkX and SQL paths."""
+    patterns = tuple(patterns)
+    if not patterns:
+        return QuasiStatic()
+    refs = config_case_refs(patterns, nets_named, CONFIG_QUASI_ID, black_box, blocks)
+    matched: set[tuple[str, str]] = set()
+    ambiguous: dict[tuple[str, str], list[str]] = {}
+    nets = case_analysis_ties(
+        refs, hierarchy, name_of, tops, matched, ambiguous, narrow=objects.tied
+    )
+    roots = frozenset(root for net in nets for root in view.roots_of(net))
+    return QuasiStatic(patterns, roots, frozenset(matched), ambiguous)
+
+
+def quasi_marked(
+    quasi: QuasiStatic, view: AliasView, sig: str, unsynchronized: bool, declared_safe: bool
+) -> bool:
+    """Whether a crossing on *sig* is listed as ``quasi_static`` (#827): it counts as
+    unsynchronized, is not declared safe, and *sig* is a ``[cdc] quasi_static``
+    net. Shared by the NetworkX and SQL paths."""
+    return unsynchronized and not declared_safe and view.find(sig) in quasi.roots
 
 
 def static_pattern(text: str) -> str:
@@ -15202,6 +15266,7 @@ def cdc_report(
     taken: Compile | None = None,
     apart: Iterable[str] = (),
     reset_mode: str = DEFAULT_RESET_READS,
+    quasi_static: Iterable[str] = (),
     clock_cells: Sequence[ClockCell] = (),
 ) -> tuple[list[CdcSuspect], CdcIndex]:
     """Signals driven in one domain and read by a process in another, plus the
@@ -15407,6 +15472,17 @@ def cdc_report(
     )
     view, found = settled.view, settled.analysis
     crossings, index, safe, objects = found.crossings, found.index, found.safe, found.objects
+    quasi = quasi_static_nets(  # #827
+        quasi_static,
+        graph_nets_named(g),
+        lambda: GraphHierarchy(g),
+        name_of,
+        tops,
+        view,
+        objects,
+        black_box,
+        in_blocks,
+    )
     index.view, index.cells, index.apart = view, settled.cells, settled.apart
     index.count_hidden()
     labels = path_labels(view)
@@ -15602,6 +15678,7 @@ def cdc_report(
                 cell=cell,
                 roots=(root, reader_root, sig),
                 paths=(ctx_path(driver), ctx_path(proc)),
+                quasi_static=quasi_marked(quasi, view, sig, unsynchronized, declared_safe),
             )
         )
     path_misses += idle_through_misses(index, constraints, safe.paths.idle_through())
@@ -15651,6 +15728,7 @@ def cdc_report(
         ),
         other_clock_objects(graph_clock_rows(sdc)),
         unheld=found.unheld,
+        quasi=quasi,
         cell_misses=[(clock_cells[i], n) for i, n in cell_misses],
     )
     note_array_steps(index.unmatched, lambda: graph_instance_arrays(g))  # #427

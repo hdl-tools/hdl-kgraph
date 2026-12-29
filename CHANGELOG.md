@@ -11,6 +11,15 @@ the major version, and schema changes ship with a migration.
 
 ### Added
 
+- **`[cdc] quasi_static` for registers that are stable but not constant (#827).** `[cdc] static`
+  ties a net to 0, so for a configuration register that is written rarely the logic it selects
+  was read as if it were 0 and a real crossing behind it was not listed. `quasi_static = [...]`
+  takes the same patterns but ties nothing: an unsynchronized crossing on the register itself is
+  listed with `quasi_static: true`, counted in `quasi_static_count` and not in
+  `unsynchronized_count`, and `query cdc` marks it `[quasi-static]`; every other crossing reads
+  as without it. A pattern that names no net is a build warning. Stored in the `cdc_quasi_static`
+  meta key; `update` recomputes the summaries when it changes and `merge` unions it. No schema or
+  IR version change.
 - **`[cdc] reset_reads = "rdc"` leaves a reset-only read to the RDC view (#820).** A reset launched
   in `clka` that resets `clkb` flops (`always @(posedge clkb or negedge rst_a_n) if (!rst_a_n) ...`)
   is listed as an unsynchronized `clka -> clkb` CDC crossing once per process it resets, as well as
@@ -791,6 +800,17 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **`tree` keeps generate scopes, and `--enrich` lists each instance once (#826).** `tree`
+  printed an instance in a generate block by its bare name, so the `u` of an `if (SEL)` branch,
+  the `u` of its `else` and a third `u` beside them read alike, and the branch not taken was
+  listed as a plain child. Now an instance reads with its blocks (`B.u`, `g[*].m`), one in an
+  `if`/`case` generate branch is marked `[conditional]`, and the `get_hierarchy` payload carries
+  `scope` / `conditional`, present only then. With `--enrich`, the slang overlay matched
+  elaborated instances by bare name, so each same-named instance took every copy: `tree` listed
+  three `m` with five `u` each and `discrepancies` reported `mid.u ... elaborates to 2 instances`
+  twice. It now matches by generate scope: an unrolled instance is listed as its copies
+  (`g[0].m`, `g[1].m`), one in a branch not taken is left out (`elaborated_count: 0`), and a
+  discrepancy names its scoped path (`top.g[*].m`).
 - **A clock mux whose select `set_case_analysis` ties passes the clock it picks (#819).** With
   `scan_mode` tied to 0, `assign gclk = scan_mode ? scan_clk : clk_n;` was a clock domain of its
   own, so a flop of `clk` read by a `gclk` flop was listed as an unsynchronized `clk -> gclk`
@@ -799,6 +819,13 @@ the major version, and schema changes ship with a migration.
   a clock, or whose select is untied, tied to both values or tied in only some instances of a module
   analysed as one, stays its own domain. Pass 1 records the mux (`mux_terms`); rebuild once for an
   older IR. No schema or IR version change.
+- **A hold mux or gate on a synchronized select qualifies the data it passes (#821).** Data
+  captured as `dout <= s2 ? data_a : dout` or `pq <= s2 & pulse_a`, with `s2` the synchronized
+  request, was listed as an unsynchronized `logic_in_chain` / `logic_before_sync` crossing although
+  `if (s2) dout <= data_a` was a `handshake`. Now the mux or gate is read like that enable: the
+  crossing is a `handshake` whose `via` names the request's synchronizer. A mux on the raw control,
+  data of another domain on both arms, data of a third clock, or a gated net used in logic stays
+  listed. No schema or IR version change.
 - **A comment-only edit keeps the summaries where the whole design is linked again (#817).** With a
   VHDL file, a `bind`, a configuration or `--enrich`, `update` computed the clock, CDC, RDC and other
   design-wide summaries again although no row had changed. Now it compares the rows first, as the

@@ -88,6 +88,7 @@ def merge(
             same_clock=same_clock_groups(config.cdc_same_clock),
             async_groups=config.cdc_async_groups,
             reset_reads=config.cdc_reset_reads,
+            quasi_static=list(config.cdc_quasi_static),
         )
     renderer = _ProgressRenderer()
     try:

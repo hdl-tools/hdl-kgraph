@@ -617,6 +617,28 @@ def test_a_clock_mux_select_retie_matches_full(tmp_path: Path, fixtures_dir: Pat
 
 
 @pytest.mark.parametrize("bounded", [False, True], ids=["inmem", "bounded"])
+def test_a_read_moved_onto_a_quasi_static_register_matches_full(
+    tmp_path: Path, fixtures_dir: Path, bounded: bool
+) -> None:
+    """#827: with `[cdc] quasi_static = ["mode_a"]`, moving a clkb read from sel_d
+    onto mode_a turns its crossing quasi-static; update gives what build gives."""
+    (tmp_path / "top.sv").write_text((fixtures_dir / "cdc_quasi_static" / "top.sv").read_text())
+    options = BuildOptions(quasi_static=["mode_a"], bounded_link=bounded)
+    run_build(tmp_path, options=options)
+    before = json.loads(SqliteStore(default_db_path(tmp_path)).load_summary("clock_domains") or "")
+    assert before["quasi_static_count"] == 1
+    _replace(tmp_path, "top.sv", "qb <= sel_d;", "qb <= mode_a;")
+    run_update(tmp_path, options=options)
+    updated = _summaries(tmp_path)
+    inc_nodes, inc_edges = _signature(_graph(tmp_path))
+    run_build(tmp_path, options=options)
+    assert _signature(_graph(tmp_path)) == (inc_nodes, inc_edges)
+    assert _summaries(tmp_path) == updated
+    after = json.loads(SqliteStore(default_db_path(tmp_path)).load_summary("clock_domains") or "")
+    assert after["quasi_static_count"] == 2
+
+
+@pytest.mark.parametrize("bounded", [False, True], ids=["inmem", "bounded"])
 def test_a_reset_turned_data_read_matches_full(
     tmp_path: Path, fixtures_dir: Path, bounded: bool
 ) -> None:
@@ -16391,3 +16413,30 @@ def test_incremental_matches_full_member_lists(
     assert updated != before
     run_build(tmp_path)
     assert updated == _tables(tmp_path)
+
+
+# -- #821: a mux select moved onto or off the synchronized control -------------
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["off_sync", "onto_sync"])
+def test_incremental_matches_full_gate_qualifier(
+    tmp_path: Path, fixtures_dir: Path, back: bool
+) -> None:
+    """#821: the hold mux of ``next`` selects on ``s2`` (a ``handshake``) or on
+    the raw ``v_a`` (unsynchronized); ``update`` must flip it like ``build``."""
+    text = (fixtures_dir / "cdc_gate_qualifier" / "top.sv").read_text()
+    old = "wire [7:0] next = s2 ? data_a : dout;"
+    assert old in text
+    texts = [text, text.replace(old, "wire [7:0] next = v_a ? data_a : dout;", 1)]
+    if back:
+        texts.reverse()
+    (tmp_path / "top.sv").write_text(texts[0])
+    run_build(tmp_path)
+    (tmp_path / "top.sv").write_text(texts[1])
+    _update(tmp_path)
+    incremental = _clock_summary(tmp_path)
+    run_build(tmp_path)
+    assert incremental == _clock_summary(tmp_path)
+    entries = json.loads(incremental or "{}")["cdc_suspects"]
+    sync = {e["signal_name"]: e["synchronizer"] for e in entries}["next"]
+    assert (sync is not None and sync["kind"] == "handshake") is back

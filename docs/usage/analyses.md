@@ -1538,7 +1538,7 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   |---|---|---|
   | `n_flop` | the reader copies the crossing net into a register (no operator, no non-constant select) that is copied into another register in the same domain, and so on; every register before the second stage feeds **only** the next stage. From the second stage on, a register that also feeds logic, a condition or another process ends the chain there, complete: logic after a synchronizer belongs to the capture domain (#253: `m1 <= req; m2 <= m1; m3 <= m2;` in one process with `en = m2 & ~m3` is a 2-flop, as with `m3` in a process of its own). In an edge-sensitive process a read after a blocking assignment sees its value, not a register (#261): `m1 = a; m2 <= m1;` and `m1 = a; m2 = m1;` are one flop, `m2 = m1; m1 = a;` two; where the order is not certain (only some `if`/`case` branches assign, a part select, a loop) the stage is not counted on that path. A register a blocking assignment sets and nothing reads (no process, no port) is no branch of the chain. Stages chain within a process, across processes and through plain `assign` buffers (`stages` is the count, a lower bound for an array/vector that shifts into itself; a register that [only holds](#cdc-holds) is one stage) | synchronized |
   | `gray` | a multi-bit crossing into an n-flop synchronizer whose launching register is loaded from `b ^ (b >> 1)`, `b ^ {1'b0, b[7:1]}` with all of `b`, or `{b[7], b[7:1] ^ b[6:0]}` (directly or through its combinational next-state), e.g. async-FIFO pointers | synchronized |
-  | `handshake` | a crossing the reader only *copies*, in a process whose condition — the capture enable — is derived from a control that another crossing from the same domain synchronized: the req/ack (mux-recirculation) scheme. The enable is the synchronized net itself, or reaches it through one combinational net (`d_start = armed_q && req_m`, an edge detect `req_m & ~req_d`) and at most one register of the capture domain loaded straight from a single-bit (`n_flop`) one (#235: a registered edge detect, `start_q <= req_m & ~req_d`, or a register loading constants under it); a register loaded from logic of it (a decode) or from a gray pointer (a registered FIFO `empty`) does not count. `via` names the request's synchronizer: the process of its first stage, by declaration (`cdc_sync.always@114`). That the data is held stable meanwhile is not checked | synchronized |
+  | `handshake` | a crossing the reader only *copies*, in a process whose condition — the capture enable — is derived from a control that another crossing from the same domain synchronized: the req/ack (mux-recirculation) scheme. The enable is the synchronized net itself, or reaches it through one combinational net (`d_start = armed_q && req_m`, an edge detect `req_m & ~req_d`) and at most one register of the capture domain loaded straight from a single-bit (`n_flop`) one (#235: a registered edge detect, `start_q <= req_m & ~req_d`, or a register loading constants under it); a register loaded from logic of it (a decode) or from a gray pointer (a registered FIFO `empty`) does not count. The same qualification written as logic in front of the flop counts too (#821): the crossing is the only combinational driver of the reader's input, it selects on such an enable, and every other net it reads from another domain is one that the select's value drops: a hold mux `s2 ? data_a : dout`, a gate `s2 & pulse_a` or `!s2 || pulse_a`. A mux with data of another domain on both arms, a gate on the raw control, data of a third clock, or a gated net used in logic stays unsynchronized. A bitwise `~s2 | pulse_a` is not read as an inverted select (#236). `via` names the request's synchronizer: the process of its first stage, by declaration (`cdc_sync.always@114`). That the data is held stable meanwhile is not checked | synchronized |
   | `async_fifo` | data read out of a gray-pointer async FIFO's memory (#218), recognized from the memory, not from the reader: the launching process is the only writer of a net it writes only at an index computed from write-domain registers (`mem[wr_ptr] <= d`); the crossing is that net, or combinational logic of it at any depth with no other write-domain register in the cone, and every read of it is at an index computed from read-domain registers (`mem[rd_ptr]`); the write-index register is the pointer (binary, next to the gray one, or the gray one) that a `gray` crossing carries into the read domain, and the read-index register one carried back. Logic after the read belongs to the read domain, so a registered `empty` or a reader that uses the data in logic does not change it. That the reader only reads while the FIFO is not empty is **not** checked, as with `handshake`. `stages: null`; confidence is the weakest of the crossing and the two pointer synchronizers | synchronized |
   | `multi_bit_n_flop` | a multi-bit crossing (packed range, unpacked dimensions of more than one element (`reg q [7:0]`, `logic q [8]`; #509), parametric width, non-scalar type, any named type (`byte_t q;`; #514: the typedef is not looked up, so a one-bit type counts too, a false alarm on the safe side); the second port of `output reg [7:0] y, q` has the range of the first, #482) into an n-flop with no gray evidence: each bit resolves on its own cycle. The width is that of the declared net, unless a single constant bit of it crosses (`assign w = q[1];`, then `w` through two flops, #548): that is an `n_flop` if every read of the net that can reach the capture clock takes that same bit, see below. A bus through one synchronizer module per bit is a bus, too ([#570](#cdc-bit-synchronizers)) | **unsynchronized** |
 
@@ -2013,6 +2013,36 @@ or SDC edit ([incremental](incremental.md#what-an-update-re-evaluates-for-sdcxdc
   change to it is applied by `update` like an SDC edit: nothing is
   re-parsed, the whole-design summaries are recomputed. `merge` unions the
   lists of its sources (#263, see [merge-design.md](merge-design.md)).
+
+  <a id="cdc-quasi-static"></a>**`static` or `quasi_static` (#827).** A `static` net is tied to 0, so
+  use it for a mode pin that holds one value in the mode you analyse (scan mode
+  off). A configuration register that is written rarely and stable while another
+  clock reads it has *some* value, not 0: tied, the logic it selects is read as if
+  it were 0, and a real crossing behind it disappears (`mode_a ? da_q : 1'b0`
+  hides `da_q`). List such a register as quasi-static instead:
+
+  ```toml
+  [cdc]
+  quasi_static = ["u_regs/cfg_mode_q"]
+  ```
+
+  The patterns name nets by the `static` rules, but nothing is tied: no mux or
+  gate is resolved, and every crossing through the logic the register controls
+  reads as without the setting. Only an unsynchronized crossing *on the register
+  itself* (a flop of the other clock reads it, directly or through port
+  connections, by either name) is set apart; a net that an `assign` copies it to
+  is a net of its own, so list that one too. It stays listed, ends with
+  `quasi_static: true`, is not counted in
+  `unsynchronized_count` / `unsynchronized_group_count`, and is counted in
+  `quasi_static_count` (appended last, present only when above 0); `query cdc`
+  marks it `[quasi-static]` and prints a note with the count. A synchronized read
+  of the register reads as before, and one that an SDC constraint declares safe
+  stays in `cdc_suppressed`. A pattern that names no net is a build warning
+  (`[cdc] quasi_static pattern 'mode_x' matches no net; it marks nothing`) and an
+  `unmatched_names` entry with `source: "quasi_static"`. The RDC view does not
+  read the list. It is stored with the build (the `cdc_quasi_static` meta key),
+  so the SQL fallback, `update` (a change recomputes the summaries without a
+  re-parse) and `merge` (the union of its sources' lists) agree.
 
   <a id="sdc-tie-selects"></a>A mux whose select is tied passes only the operand the tied value picks
   (#236). The parser records, per process, what a select tied to 0 or to 1

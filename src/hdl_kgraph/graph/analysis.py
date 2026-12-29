@@ -18,7 +18,7 @@ from typing import Any
 import networkx as nx
 
 from hdl_kgraph.discovery import SUFFIXES
-from hdl_kgraph.names import vhdl_name, vhdl_name_matches
+from hdl_kgraph.names import generate_scope, vhdl_name, vhdl_name_matches
 from hdl_kgraph.schema import EdgeKind, Language, NodeKind
 from hdl_kgraph.storage.sqlite_store import FileMeta
 
@@ -50,6 +50,12 @@ def find_top_modules(g: nx.MultiDiGraph) -> list[str]:
     return sorted(tops, key=lambda n: g.nodes[n]["qualified_name"])
 
 
+#: Field metadata: :func:`~hdl_kgraph.graph.summary.jsonable` leaves the field
+#: out when it holds its default, so a payload gains it only where it says
+#: something.
+OMIT_DEFAULT = {"omit_default": True}
+
+
 @dataclass
 class HierarchyNode:
     """One level of the design hierarchy under a module/entity."""
@@ -62,6 +68,20 @@ class HierarchyNode:
     architecture: str | None = None  # the VHDL architecture expanded, if one
     children: list[HierarchyNode] = field(default_factory=list)
     truncated: bool = False  # depth limit or instantiation cycle reached
+    #: The generate blocks the instance sits in (#826): ``B``, ``g[*]`` for every
+    #: iteration of a loop, ``g[0]`` for one elaborated copy. Left out of the
+    #: payload when ``None``.
+    scope: str | None = field(default=None, metadata=OMIT_DEFAULT)
+    #: In an ``if``/``case`` generate branch that elaboration did not confirm
+    #: taken (#826): it may not exist. Left out of the payload when false.
+    conditional: bool = field(default=False, metadata=OMIT_DEFAULT)
+
+    @property
+    def scoped_name(self) -> str | None:
+        """The instance name with its generate scope (``B.u``, ``g[0].m``)."""
+        if self.instance_name is None or not self.scope:
+            return self.instance_name
+        return f"{self.scope}.{self.instance_name}"
 
 
 def _instance_holders(g: nx.MultiDiGraph, unit_id: str, via_arch: str | None) -> list[str]:
@@ -80,10 +100,52 @@ def _instance_holders(g: nx.MultiDiGraph, unit_id: str, via_arch: str | None) ->
     return holders
 
 
+def _instance_scope(g: nx.MultiDiGraph, holder: str, inst_id: str) -> str | None:
+    """The generate scope of instance *inst_id* of *holder* (#826): from its
+    generate blocks, or, for an elaborated copy, from its path below *holder*."""
+    data = g.nodes[inst_id]
+    attrs = data["attrs"]
+    if attrs.get("source") == "elaborated":
+        prefix = f"{g.nodes[holder]['qualified_name']}."
+        path = str(data["qualified_name"])
+        rel = path[len(prefix) :] if path.startswith(prefix) else ""
+        head, dot, _name = rel.rpartition(".")
+        return head if dot else None
+    return ".".join(generate_scope(attrs, "[*]")) or None
+
+
+def _replaced(g: nx.MultiDiGraph, holder: str) -> set[str]:
+    """The tree-sitter instances of *holder* that elaboration replaced (#826): one
+    unrolled into copies (``elaborated_count`` above 1, the copies declared by
+    *holder* and ``elaborated_from`` it), and one in a generate branch not taken
+    (``elaborated_count`` 0)."""
+    unrolled: set[str] = set()
+    copied: set[str] = set()
+    for _, inst_id, _d in _edges_of_kind(g, holder, EdgeKind.DECLARES):
+        attrs = g.nodes[inst_id]["attrs"]
+        if g.nodes[inst_id]["kind"] is not NodeKind.INSTANCE:
+            continue
+        if attrs.get("source") == "elaborated":
+            copied.add(str(attrs.get("elaborated_from") or ""))
+        elif attrs.get("elaborated_count") == 0:
+            unrolled.add(inst_id)
+    for _, inst_id, _d in _edges_of_kind(g, holder, EdgeKind.DECLARES):
+        data = g.nodes[inst_id]
+        count = data["attrs"].get("elaborated_count")
+        if isinstance(count, int) and count > 1 and data["qualified_name"] in copied:
+            unrolled.add(inst_id)
+    return unrolled
+
+
 def hierarchy_tree(g: nx.MultiDiGraph, top_id: str, max_depth: int = 64) -> HierarchyNode:
     """Design hierarchy from *top_id* via DECLARES(module->instance) +
     INSTANTIATES(instance->module), with a cycle/repeat guard. VHDL entities
-    expand through their architectures (reverse IMPLEMENTS)."""
+    expand through their architectures (reverse IMPLEMENTS).
+
+    An instance in a generate block carries its ``scope`` (#826). After
+    ``--enrich`` an instance elaboration unrolled is listed as its elaborated
+    copies, and one in a generate branch not taken is left out; without it, one
+    in an ``if``/``case`` generate branch is ``conditional``."""
 
     def has_instances(unit_id: str, via_arch: str | None) -> bool:
         return any(
@@ -118,21 +180,27 @@ def hierarchy_tree(g: nx.MultiDiGraph, top_id: str, max_depth: int = 64) -> Hier
             node.truncated = module_id in seen or has_instances(module_id, via_arch)
             return node
         for holder in holders:
+            replaced = _replaced(g, holder)
             for _, inst_id, _decl in _edges_of_kind(g, holder, EdgeKind.DECLARES):
-                if g.nodes[inst_id]["kind"] is not NodeKind.INSTANCE:
+                if g.nodes[inst_id]["kind"] is not NodeKind.INSTANCE or inst_id in replaced:
                     continue
+                attrs = g.nodes[inst_id]["attrs"]
                 for _, child_id, inst_edge in _edges_of_kind(g, inst_id, EdgeKind.INSTANTIATES):
-                    node.children.append(
-                        expand(
-                            child_id,
-                            g.nodes[inst_id]["name"],
-                            inst_edge["confidence"],
-                            seen | {module_id},
-                            depth + 1,
-                            via_arch=inst_edge["attrs"].get("architecture"),
-                        )
+                    child = expand(
+                        child_id,
+                        g.nodes[inst_id]["name"],
+                        inst_edge["confidence"],
+                        seen | {module_id},
+                        depth + 1,
+                        via_arch=inst_edge["attrs"].get("architecture"),
                     )
-        node.children.sort(key=lambda c: (c.instance_name or "", c.module_name))
+                    child.scope = _instance_scope(g, holder, inst_id)
+                    child.conditional = bool(
+                        attrs.get("cond_generate")
+                        and inst_edge["attrs"].get("source") != "elaborated"
+                    )
+                    node.children.append(child)
+        node.children.sort(key=lambda c: (c.scoped_name or "", c.module_name))
         return node
 
     return expand(top_id, None, 1.0, frozenset(), 0)

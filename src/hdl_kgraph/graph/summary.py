@@ -39,6 +39,14 @@ def jsonable(value: Any) -> Any:
     if isinstance(value, enum.Enum):
         return value.value
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        fields = dataclasses.fields(value)
+        if any(f.metadata.get("omit_default") for f in fields):
+            # A field marked so is left out while it holds its default (#826).
+            return {
+                f.name: jsonable(getattr(value, f.name))
+                for f in fields
+                if not (f.metadata.get("omit_default") and getattr(value, f.name) == f.default)
+            }
         return jsonable(dataclasses.asdict(value))
     if isinstance(value, dict):
         return {k: jsonable(v) for k, v in value.items()}
@@ -463,6 +471,8 @@ def _grouped(suspects: Iterable[dict[str, Any]]) -> list[tuple[dict[str, Any], b
                 *([s["only_with"]] if s.get("only_with") else []),
                 # A testbench reads the first stage of this one (#571).
                 *([sync["read_by"]] if sync is not None and sync.get("read_by") else []),
+                # On a `[cdc] quasi_static` net (#827).
+                *(["quasi_static"] if s.get("quasi_static") else []),
             ]
         )
         groups.setdefault(key, []).append(s)
@@ -539,6 +549,9 @@ def _grouped(suspects: Iterable[dict[str, Any]]) -> list[tuple[dict[str, Any], b
             entry["read_by_name"] = list(lookers[:MAX_LOOKERS])
             if len(lookers) > MAX_LOOKERS:
                 entry["read_by_name_count"] = len(lookers)
+        # On a `[cdc] quasi_static` net (#827): listed, not counted as unsynchronized.
+        if first.get("quasi_static"):
+            entry["quasi_static"] = True
         configured = any((m.get("placement") or {}).get("configured") for m in members)
         out.append((entry, configured))
     return sorted(
@@ -561,12 +574,21 @@ def _listing_tier(entry: dict[str, Any]) -> int:
     useful entries first (#207): ``0`` for an entry that counts as
     unsynchronized (the ones to review), ``2`` for an `` `ifdef``-alternative
     crossing that is unsynchronized but NOT counted because the selected
-    branch synchronizes it (:func:`hdl_kgraph.graph.synchronizers.counts_unsynchronized`),
-    ``1`` for everything else (synchronized crossings)."""
-    sync, branch = entry["synchronizer"], entry["conditional"]
-    if synchronizers.counts_unsynchronized(sync, branch):
+    branch synchronizes it (:func:`hdl_kgraph.graph.synchronizers.counts_unsynchronized`)
+    or that is on a ``[cdc] quasi_static`` net (#827), ``1`` for everything else
+    (synchronized crossings)."""
+    if counts_unsynchronized(entry):
         return 0
-    return 2 if synchronizers.is_unsynchronized(sync) else 1
+    return 2 if synchronizers.is_unsynchronized(entry["synchronizer"]) else 1
+
+
+def counts_unsynchronized(entry: Mapping[str, Any]) -> bool:
+    """Whether a CDC occurrence or entry counts in ``unsynchronized_count``
+    (:func:`hdl_kgraph.graph.synchronizers.counts_unsynchronized`), which one on a
+    ``[cdc] quasi_static`` net does not (#827)."""
+    return not entry.get("quasi_static") and synchronizers.counts_unsynchronized(
+        entry["synchronizer"], entry.get("conditional")
+    )
 
 
 #: Cap on the testbenches listed per CDC entry that read its synchronizer (#571).
@@ -781,11 +803,7 @@ def shape_cdc(
         "cdc_suspect_count": len(active),
         # Crossings with no recognized synchronizer, or an unsafe one (#190),
         # minus `ifdef alternatives synchronized in the selected branch (#193).
-        "unsynchronized_count": sum(
-            1
-            for s in active
-            if synchronizers.counts_unsynchronized(s["synchronizer"], s.get("conditional"))
-        ),
+        "unsynchronized_count": sum(1 for s in active if counts_unsynchronized(s)),
         "cdc_suspects": listed,
         "cdc_suppressed_count": len(suppressed),
         "cdc_suppressed": listed_suppressed,
@@ -794,11 +812,7 @@ def shape_cdc(
         # Entries of `cdc_suspects` before the cap, and how many of them count
         # as unsynchronized (#193).
         "cdc_group_count": len(groups),
-        "unsynchronized_group_count": sum(
-            1
-            for g in groups
-            if synchronizers.counts_unsynchronized(g["synchronizer"], g["conditional"])
-        ),
+        "unsynchronized_group_count": sum(1 for g in groups if counts_unsynchronized(g)),
         # Unsynchronized occurrences NOT counted because they are `ifdef
         # alternatives of a crossing synchronized in the selected branch.
         "conditional_excluded_count": sum(
@@ -813,6 +827,8 @@ def shape_cdc(
         # What a cut list left out, per (clock pair, reason) group (#217).
         "cdc_suspects_omitted": omitted,
         "cdc_suppressed_omitted": omitted_suppressed,
+        # Unsynchronized crossings on `[cdc] quasi_static` nets (#827).
+        "quasi_static_count": sum(1 for s in active if s.get("quasi_static")),
     }
 
 
@@ -913,13 +929,14 @@ def clock_summary(
     compiles: Compiles | None = None,
     capped: bool = True,
     reset_reads: str = clocks.DEFAULT_RESET_READS,
+    quasi_static: Iterable[str] = (),
     clock_cells: Iterable[clocks.ClockCell] = (),
 ) -> dict[str, Any]:
     """The ``clock_domains`` tool payload: domains plus CDC suspects.
 
     *capped* false lists every CDC entry, not the top
-    :data:`MAX_CDC_ENTRIES` (#825). *clock_cells* is the ``[cdc] clock_cells``
-    list (#819).
+    :data:`MAX_CDC_ENTRIES` (#825). *quasi_static* is the ``[cdc] quasi_static``
+    list (#827). *clock_cells* is the ``[cdc] clock_cells`` list (#819).
 
     A module instantiated on several clocks is analysed per instance path
     (#180); ``instance_contexts`` lists those modules and paths, and a crossing
@@ -937,6 +954,7 @@ def clock_summary(
     view = clocks.clock_view(graph, inactive, compiles.default)
     others = compiles.beside(view)
     groups = clocks.same_clock_groups(same_clock)
+    quasi = list(quasi_static)
     cells = list(clock_cells)
     suspect_objs, index = clocks.cdc_report(
         graph,
@@ -947,6 +965,7 @@ def clock_summary(
         async_groups,
         compiles.default,
         reset_mode=reset_reads,
+        quasi_static=quasi,
         clock_cells=cells,
     )
     view = index.view or view  # with the shared cells apart (#656)
@@ -1014,6 +1033,7 @@ def clock_summary(
             taken,
             index.apart,
             reset_mode=reset_reads,
+            quasi_static=quasi,
             clock_cells=cells,
         )
         other_view = other.view or other_view
@@ -1250,6 +1270,10 @@ def assemble_clock_payload(
     # :func:`~hdl_kgraph.graph.bits.shape_undecided`). And only when a net has the
     # value of a tied one (#428, :func:`~hdl_kgraph.graph.tie_copies.shape_derived`).
     payload.update(compiles or {})
+    # Present only when a crossing is on a `[cdc] quasi_static` net (#827): listed
+    # with `quasi_static: true`, not counted in `unsynchronized_count`.
+    if cdc["quasi_static_count"]:
+        payload["quasi_static_count"] = cdc["quasi_static_count"]
     return payload
 
 
@@ -1318,6 +1342,7 @@ def build_summaries(
     same_clock: Iterable[Iterable[str]] = (),
     async_groups: str = clocks.DEFAULT_ASYNC_GROUPS,
     reset_reads: str = clocks.DEFAULT_RESET_READS,
+    quasi_static: Iterable[str] = (),
 ) -> dict[str, dict[str, Any]]:
     """Compute every persisted whole-design summary from *graph*.
 
@@ -1327,6 +1352,8 @@ def build_summaries(
     *same_clock* the ``[cdc] same_clock`` groups (#248), each one clock;
     *async_groups* the ``[cdc] async_groups`` mode (#276), *reset_reads*
     the ``[cdc] reset_reads`` mode (#820).
+    *async_groups* the ``[cdc] async_groups`` mode (#276), *quasi_static* the
+    ``[cdc] quasi_static`` list (#827).
 
     The result is passed straight to ``json.dumps`` by the pipeline, so run it
     through :func:`jsonable` here — one place — rather than trusting every
@@ -1336,7 +1363,9 @@ def build_summaries(
     static = tuple(static)
     groups = clocks.same_clock_groups(same_clock)
     with unchanged(graph):
-        return _summaries(graph, tops, static, groups, async_groups, reset_reads)
+        return _summaries(
+            graph, tops, static, groups, async_groups, reset_reads, tuple(quasi_static)
+        )
 
 
 def _summaries(
@@ -1346,11 +1375,19 @@ def _summaries(
     groups: clocks.SameClock,
     async_groups: str,
     reset_reads: str = clocks.DEFAULT_RESET_READS,
+    quasi_static: tuple[str, ...] = (),
 ) -> dict[str, dict[str, Any]]:
     compiles = clocks.graph_compiles(graph)
     shared: dict[str, Callable[[], dict[str, Any]]] = {
         "clock_domains": lambda: clock_summary(
-            graph, tops, static, groups, async_groups, compiles, reset_reads=reset_reads
+            graph,
+            tops,
+            static,
+            groups,
+            async_groups,
+            compiles,
+            reset_reads=reset_reads,
+            quasi_static=quasi_static,
         ),
         "subsystems": lambda: subsystems.subsystem_summary(graph, compiles),
     }

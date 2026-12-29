@@ -307,6 +307,17 @@ clock-domains` prints it only when present). `SCHEMA_VERSION` and
 `IR_CODEC_VERSION` stay put; `update` re-parses what changed, and one full
 `build` picks up the gates in the files it does not touch.
 
+### The `[cdc] quasi_static` list needs no bump (#827)
+
+#827 records the `[cdc] quasi_static` patterns in a new `cdc_quasi_static`
+meta key (absent: none) and appends optional keys, present only when the list
+marks a crossing: `quasi_static: true` on a `cdc_suspects` entry and
+`quasi_static_count` last in the `clock_domains` summary, plus `unmatched_names`
+entries of a new `source: "quasi_static"`. No table, column or IR encoding
+changed, and a build without the list stores the same summaries as before: the
+list joins the summary inputs only when it is not empty, so `update` keeps an
+older database's summaries. `SCHEMA_VERSION` stays put.
+
 ### Tied clock-mux facts need no bump (#819)
 
 #819 adds `mux_terms` (``[[lhs, select, value, picked, other], ...]``) to SV
@@ -318,6 +329,17 @@ An older IR blob has no facts: the mux output stays its own domain, the
 pre-#819 behaviour, which can only over-report a crossing, never hide one.
 `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put; `update` re-parses what
 changed, and one full `build` picks up the muxes in the files it does not touch.
+
+### Generate scopes in the hierarchy tree need no bump (#826)
+
+#826 appends `scope` and `conditional` to `get_hierarchy` / `tree --json` nodes,
+present only when not `null` / `false`, so a tree without generate blocks is
+byte-identical. With `--enrich`, the slang overlay may now stamp
+`elaborated_count: 0` on an instance in a generate branch not taken, and it
+matches instances by generate scope, so a design whose same-named instances
+used to share copies gets fewer `elab:` nodes and discrepancies. No table,
+column or IR encoding changed; `SCHEMA_VERSION` and `IR_CODEC_VERSION` stay put,
+and a new `build --enrich` re-runs the overlay.
 
 ### Bus-protocol reset names need no bump (#226)
 
