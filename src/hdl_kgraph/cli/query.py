@@ -760,7 +760,13 @@ def reset_tree_cmd(db_path: Path | None, as_json: bool) -> None:
 @query.command("cdc")
 @_db_option
 @_json_option
-def cdc_cmd(db_path: Path | None, as_json: bool) -> None:
+@click.option(
+    "--all",
+    "list_all",
+    is_flag=True,
+    help="List every crossing, not the top 50 of the stored summary (#825).",
+)
+def cdc_cmd(db_path: Path | None, as_json: bool, list_all: bool) -> None:
     """Report clock-domain-crossing suspects.
 
     A suspect is a signal driven in one domain and read by a process in
@@ -780,11 +786,13 @@ def cdc_cmd(db_path: Path | None, as_json: bool) -> None:
     the same crossing it is not counted as unsynchronized.
 
     Answered from the bounded out-of-core summary (the top 50 entries), never a
-    full graph load.
+    full graph load. ``--all`` lists every entry: it recomputes the summary
+    from the database (still no full graph load), so it takes as long as the
+    clock part of a build.
     """
     query = _query(db_path)
     try:
-        payload = query.clock_domains()
+        payload = query.clock_domains(capped=False) if list_all else query.clock_domains()
     except SchemaVersionError as exc:
         raise CliError(str(exc)) from exc
     suspects = payload["cdc_suspects"]
@@ -847,7 +855,7 @@ def cdc_cmd(db_path: Path | None, as_json: bool) -> None:
         omitted = payload.get("cdc_suspects_omitted", {})
         click.echo(
             f"listing {len(suspects)} crossing(s), spread over clock pairs"
-            + ("; not listed:" if omitted else "")
+            " (`query cdc --all` lists every one)" + ("; not listed:" if omitted else "")
         )
         for group, n in omitted.items():
             click.echo(f"    {n:4} x {group}")

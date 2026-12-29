@@ -315,6 +315,9 @@ def test_query_cdc_names_what_was_left_out(
     payload = GraphQuery(db).clock_domains()
     result = CliRunner().invoke(main, ["query", "cdc", "--db", str(db)])
     assert result.exit_code == 0, result.output
-    assert "listing 1 crossing(s), spread over clock pairs; not listed:" in result.output
+    assert (
+        "listing 1 crossing(s), spread over clock pairs (`query cdc --all` lists every one);"
+        " not listed:" in result.output
+    )
     for group, n in payload["cdc_suspects_omitted"].items():
         assert f"{n:4} x {group}" in result.output
