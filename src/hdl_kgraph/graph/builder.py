@@ -5981,6 +5981,7 @@ def link_incremental(
             NodeKind.CLOCK,  # a create_clock object's flat_ambiguous (#392)
         ):
             prior_graph.nodes[src]["attrs"].pop("flat_ambiguous", None)
+    _drop_unbound_stub_children(linker)  # #836
     linker.note_positional(file_irs)
     linker.note_packages(file_irs)
     superseded = superseded_refs(file_irs)
@@ -6154,6 +6155,48 @@ def _settle_implicit_nets(linker: _Linker) -> None:
             _add_edge(graph, Edge(src=scope, dst=net, kind=EdgeKind.DECLARES))
 
 
+def _stub_anchored(graph: nx.MultiDiGraph, node_id: str) -> bool:
+    """Whether a ref still points at the stub *node_id*: an edge other than
+    ``DECLARES`` / ``REFERS_TO``."""
+    return any(
+        d["kind"] not in (EdgeKind.DECLARES, EdgeKind.REFERS_TO)
+        for _, _, d in (
+            *graph.in_edges(node_id, data=True),
+            *graph.out_edges(node_id, data=True),
+        )
+    )
+
+
+def _drop_unbound_stub_children(linker: _Linker) -> None:
+    """Remove, before the re-resolution, the stub children (ports, parameters) of
+    stub modules that no surviving ref binds any more (#836).
+
+    A full build makes a stub module's children in the order its refs first name
+    them, and a positional connection to it binds by that order. The prior graph
+    still holds the children the dirty refs made, in the old order, so a renamed
+    pin (``.Q`` to ``.Z``) was appended after a stale ``Q`` and a positional
+    connection kept binding ``Q``. Dropped here, they are made again in ref order
+    by the refs that still name them."""
+    graph = linker.graph
+    stale = {
+        child
+        for parent, child, d in graph.edges(data=True)
+        if d["kind"] is EdgeKind.DECLARES
+        and (graph.nodes[parent].get("attrs") or {}).get("unresolved")
+        and (graph.nodes[child].get("attrs") or {}).get("unresolved")
+        and not _stub_anchored(graph, child)
+    }
+    if not stale:
+        return
+    for parent in {u for child in stale for u, _v in graph.in_edges(child)}:
+        if parent in linker.children:
+            linker.children[parent] = [k for k in linker.children[parent] if k.id not in stale]
+    for child in stale:
+        linker.node_obj.pop(child, None)
+        linker.parent.pop(child, None)
+    graph.remove_nodes_from(stale)
+
+
 def _gc_orphan_stubs(graph: nx.MultiDiGraph) -> None:
     """Remove unresolved stubs no surviving/re-emitted ref points at any more.
 
@@ -6165,18 +6208,8 @@ def _gc_orphan_stubs(graph: nx.MultiDiGraph) -> None:
     stands for ``pk::v`` in a unit (#573) with its last reference.
     """
     stubs = {n for n, d in graph.nodes(data=True) if is_placeholder(d["attrs"])}
-
-    def _anchored(node_id: str) -> bool:
-        return any(
-            d["kind"] not in (EdgeKind.DECLARES, EdgeKind.REFERS_TO)
-            for _, _, d in (
-                *graph.in_edges(node_id, data=True),
-                *graph.out_edges(node_id, data=True),
-            )
-        )
-
     keep: set[str] = set()
-    pending = [n for n in stubs if _anchored(n)]
+    pending = [n for n in stubs if _stub_anchored(graph, n)]
     # A kept stub keeps its DECLARES *parent* (the hosting chain up to a stub
     # module), never its children: a full build only materializes a stub child
     # (``_stub_child``) for a ref that resolves to it, so a stub port whose last

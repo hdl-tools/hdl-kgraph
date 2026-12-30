@@ -198,6 +198,10 @@ def link_incremental_bounded(
         linker.note_packages(file_irs)
 
         _splice_plan(linker, plan, file_irs, dirty_files)
+        # Made again in ref order by the refs that still name them (#836).
+        linker.children.dropped = _unbound_stub_children(  # type: ignore[attr-defined]
+            conn, dirty_files, removed, affected_srcs
+        )
 
         # Record every ref for the ref_index; re-resolve only the live ones
         # (dirty unit or affected src) — identical to link_incremental step 3.
@@ -591,6 +595,41 @@ def _row_to_node(row: tuple[Any, ...]) -> Node:
 # Dirty-file nodes are excluded at the SQL level, mirroring link_incremental
 # step 1 (which removes dirty/removed-file nodes and their edges before seeding).
 # --------------------------------------------------------------------------- #
+def _unbound_stub_children(
+    conn: sqlite3.Connection, dirty_files: set[str], removed: set[str], affected_srcs: set[str]
+) -> set[str]:
+    """The stored stub children (ports, parameters) of stub modules that no
+    surviving ref binds (#836), as :func:`builder._drop_unbound_stub_children`
+    reads the prior graph: none of their edges but ``DECLARES`` / ``REFERS_TO``
+    survives, as :func:`_merge_stub_neighbourhood` keeps them."""
+    out: set[str] = set()
+    for (child,) in conn.execute(
+        "SELECT DISTINCT e.dst FROM edges e "
+        "JOIN nodes p ON p.id = e.src JOIN nodes c ON c.id = e.dst "
+        "WHERE e.kind = ? AND json_extract(p.attrs, '$.unresolved') = 1 "
+        "AND json_extract(c.attrs, '$.unresolved') = 1",
+        (EdgeKind.DECLARES.value,),
+    ):
+        if child in removed:
+            continue
+        bound = False
+        for src, dst, kind, unit in conn.execute(
+            "SELECT src, dst, kind, unit FROM edges WHERE src = ? OR dst = ?", (child, child)
+        ):
+            ek = EdgeKind(kind)
+            if ek in (EdgeKind.DECLARES, EdgeKind.REFERS_TO) or unit in dirty_files:
+                continue
+            if not unit and (src in removed or dst in removed):
+                continue
+            if ek in _PASS2_EDGE_KINDS and src in affected_srcs:
+                continue
+            bound = True
+            break
+        if not bound:
+            out.add(child)
+    return out
+
+
 def _surviving_edge_clause(dirty: set[str]) -> tuple[str, tuple[str, ...]]:
     """``AND <survives>`` for a DECLARES edge ``e`` from node ``ns`` to ``nd``.
 
@@ -743,6 +782,8 @@ class _LazyChildren:
         self._conn, self._dirty, self._nodes = conn, dirty, node_obj
         self._overlay: dict[str, list[Node]] = defaultdict(list)
         self._cache: dict[str, list[Node]] = {}
+        #: Stored stub children no surviving ref binds (#836, :func:`_unbound_stub_children`).
+        self.dropped: set[str] = set()
 
     def _sql(self, parent: str) -> list[Node]:
         if parent in self._cache:
@@ -755,6 +796,8 @@ class _LazyChildren:
             f"WHERE e.src = ? AND e.kind = ?{clause}",
             (parent, EdgeKind.DECLARES.value, *params),
         ):
+            if dst in self.dropped:
+                continue
             child = self._nodes.get(dst)
             if child is not None:
                 kids.append(child)
