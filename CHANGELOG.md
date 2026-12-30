@@ -835,6 +835,14 @@ the major version, and schema changes ship with a migration.
 
 ### Fixed
 
+- **`update` binds a positional connection to a module with no body as `build` does (#836).**
+  The ports of a module with no body are the names its instances connect, in the order they are
+  first named, and a positional connection binds by that order. After a changed file renamed such a
+  pin (`.Q(gclk)` to `.Z(gclk)`), `update` kept the old port first in line, so a positional
+  instance still bound `CELL.Q` where a full `build` binds `CELL.Z`; and an instance of the module
+  in a file that did not change was not re-linked at all. Both linkers now drop the stub ports no
+  surviving reference binds before re-linking, and re-link every instance of a module with no body
+  that a changed file instantiates.
 - **`tree` keeps generate scopes, and `--enrich` lists each instance once (#826).** `tree`
   printed an instance in a generate block by its bare name, so the `u` of an `if (SEL)` branch,
   the `u` of its `else` and a third `u` beside them read alike, and the branch not taken was

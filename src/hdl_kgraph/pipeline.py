@@ -119,6 +119,7 @@ from hdl_kgraph.incremental import (
     package_constants_edited,
     package_nets_edited,
     shared_ref_srcs,
+    stub_modules_instantiated,
 )
 from hdl_kgraph.parser import clock_macros, cut_statements, fallback, reparse
 from hdl_kgraph.parser.base import FileIR
@@ -1445,6 +1446,7 @@ def _link_changed(
             # loading the whole prior graph. changed_target_names is computed
             # from the DB (not a materialised graph) to keep the path bounded.
             changed = changed_target_names_bounded(db_path, irs, dirty_files)
+            changed |= _stub_modules(store, prior_ref_index, irs, dirty_files)  # #836
             # A re-parsed unit's srcs are re-spliced whole: as an affected src
             # its pass-1 edges would be hydrated from the DB a second time.
             affected = {
@@ -1487,6 +1489,9 @@ def _link_changed(
             if check_only:
                 raise _CheckedOnly(report)
             changed = changed_target_names(prior_graph, irs, dirty_files)
+            changed |= stub_modules_instantiated(  # #836
+                prior_ref_index, irs, dirty_files, prior_graph.has_node
+            )
             affected = {src for _, src, _ in affected_clean_refs(prior_ref_index, changed)}
             affected |= _script_live(store, prior_ref_index, irs, dirty_files, discovered, root)[0]
             affected |= shared_ref_srcs(prior_ref_index, irs, dirty_files)
@@ -1526,6 +1531,22 @@ def _link_changed(
         tops=options.top,
         hierarchy_separator=options.hierarchy_separator,
     )
+
+
+def _stub_modules(
+    store: SqliteStore,
+    ref_index: Iterable[RefRecord],
+    irs: list[FileIR],
+    dirty_files: set[str],
+) -> set[tuple[NodeKind, str]]:
+    """:func:`stub_modules_instantiated` over the stored nodes (#836)."""
+    with store._connect() as conn:
+
+        def has_node(node_id: str) -> bool:
+            row = conn.execute("SELECT 1 FROM nodes WHERE id = ?", (node_id,)).fetchone()
+            return row is not None
+
+        return stub_modules_instantiated(ref_index, irs, dirty_files, has_node)
 
 
 def _script_live(
@@ -1673,6 +1694,7 @@ def _selective_link(
         return None if ir is None else copies.rename(ir)
 
     changed = changed_target_names_bounded(db_path, irs, dirty_files)
+    changed |= _stub_modules(store, prior_ref_index, irs, dirty_files)  # #836
     affected_keys = affected_clean_refs(prior_ref_index, changed)
     live_srcs, live_files = _script_live(store, prior_ref_index, irs, dirty_files, discovered, root)
     # A re-parsed unit's srcs are re-spliced whole, never hydrated as affected.

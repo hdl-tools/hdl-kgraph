@@ -702,11 +702,53 @@ def test_a_read_moved_onto_a_quasi_static_register_matches_full(
     assert after["quasi_static_count"] == 2
 
 
+@pytest.mark.parametrize("clean", [None, "z_sub.sv"], ids=["one_file", "clean_file_after"])
+def test_a_renamed_pin_of_a_stub_module_matches_full(
+    tmp_path: Path, fixtures_dir: Path, clean: str | None
+) -> None:
+    """#836: CELL has no body, so its stub ports are made in the order the refs
+    name them and u_pos binds its four connections by that order. Renaming
+    u_named's pin .Q to .Z left the stale stub port CELL.Q first in line, and
+    after update u_pos's fourth connection still bound CELL.Q where a full build
+    binds CELL.Z. With u_pos in a clean file linked after it, u_pos was not
+    re-resolved at all."""
+    text = (fixtures_dir / "incremental_stub_positional" / "top.sv").read_text()
+    if clean is None:
+        (tmp_path / "top.sv").write_text(text)
+    else:
+        head, tail = text.split("module sub")
+        (tmp_path / "top.sv").write_text(head)
+        (tmp_path / clean).write_text("module sub" + tail)
+    options = BuildOptions(bounded_link=_BOUNDED_LINK)
+    run_build(tmp_path, options=options)
+
+    def fourth() -> list[str]:
+        return sorted(
+            v
+            for u, v, d in _graph(tmp_path).edges(data=True)
+            if u.endswith("instance:sub.u_pos")
+            and v.startswith("unresolved:port:")
+            and d["attrs"].get("position") == 3
+        )
+
+    assert fourth() == ["unresolved:port:CELL.Q"]
+    _replace(tmp_path, "top.sv", ".Q(gclk)", ".Z(gclk)")
+    _update(tmp_path)
+    updated = _summaries(tmp_path)
+    inc_nodes, inc_edges = _signature(_graph(tmp_path))
+    assert fourth() == ["unresolved:port:CELL.Z"]
+    run_build(tmp_path, options=options)
+    assert _signature(_graph(tmp_path)) == (inc_nodes, inc_edges)
+    assert _summaries(tmp_path) == updated
+    assert "unresolved:port:CELL.Q" not in _graph(tmp_path)
+
+
 @pytest.mark.parametrize("bounded", [False, True], ids=["inmem", "bounded"])
 def test_a_clock_cell_swap_matches_full(tmp_path: Path, fixtures_dir: Path, bounded: bool) -> None:
     """#819: with `[cdc] clock_cells` declaring ICG_* CK -> Q, changing u_icg to
     a cell the entry does not match makes gclk its own domain again; update
-    gives what build gives. (A pin rename on it is #836.)"""
+    gives what build gives. (A pin rename is
+    test_a_renamed_pin_of_a_stub_module_matches_full, #836.)"""
     (tmp_path / "top.sv").write_text((fixtures_dir / "cdc_clock_cells" / "top.sv").read_text())
     options = BuildOptions(clock_cells=[("ICG_*", "CK", "Q")], bounded_link=bounded)
     run_build(tmp_path, options=options)

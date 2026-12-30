@@ -4198,6 +4198,11 @@ Per task, median of 4 repetitions:
   fixture `tests/fixtures/rdc_reset_data_qualifier` covers the qualified forms. The repository of
   the design above was not re-measured for this change.
 
+  **Positional connections to a module with no body after `update` (#836).** Base 33f3b0ae (#840):
+  the change touches only the incremental re-link (`update`), never a full `build`, so no analysis
+  result of a built design changes and nothing was re-measured. An `update` now also re-links the
+  instances, in unchanged files, of each module with no body that a changed file instantiates.
+
   **`[rdc] implies` (#823).** Base abca59ee (the qualifier of #823), on the three public FPGA designs of
   #822 below, each built again with the base and with the change and no `[rdc]` table: every clock
   summary is byte-identical (cdbus 5 reset-domain data paths, xfcp 1, ossc 0). On cdbus, whose 5 paths

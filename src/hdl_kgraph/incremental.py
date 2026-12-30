@@ -23,7 +23,7 @@ import json
 import sqlite3
 import subprocess
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -33,7 +33,7 @@ import networkx as nx
 from hdl_kgraph.config import CONFIG_FILENAME
 from hdl_kgraph.graph.builder import DEFINITION_KINDS, RefRecord, ref_target_kinds
 from hdl_kgraph.graph.header_copies import MODULE_KINDS
-from hdl_kgraph.ids import file_node_id
+from hdl_kgraph.ids import file_node_id, stub_node_id
 from hdl_kgraph.parser.base import FileIR
 from hdl_kgraph.schema import EdgeKind, Language, NodeKind
 
@@ -105,6 +105,36 @@ def changed_target_names(
             if node.kind in DEFINITION_KINDS and (dirty_unit or node.file in dirty_files):
                 changed.add((node.kind, node.name))
     return changed
+
+
+def stub_modules_instantiated(
+    ref_records: Iterable[RefRecord],
+    file_irs: Iterable[FileIR],
+    dirty_files: set[str],
+    has_node: Callable[[str], bool],
+) -> set[DefKey]:
+    """``(MODULE, name)`` of each module with no body a dirty unit instantiates,
+    before or now (#836): a stub whose node *has_node* in the prior build.
+
+    A stub module's ports are made in the order the refs name them, and a
+    positional connection binds by that order, so when a dirty unit's named
+    connections change it, an instance of it in a clean unit can bind another
+    port: every clean ref to it re-resolves, as one to a changed definition."""
+    names = {
+        r.target_name
+        for r in ref_records
+        if r.file in dirty_files and r.edge_kind is EdgeKind.INSTANTIATES
+    }
+    for ir in file_irs:
+        if ir.path in dirty_files:
+            names.update(
+                ref.target_name
+                for ref in ir.unresolved_refs
+                if ref.edge_kind is EdgeKind.INSTANTIATES
+            )
+    return {
+        (NodeKind.MODULE, name) for name in names if has_node(stub_node_id(NodeKind.MODULE, name))
+    }
 
 
 def shared_ref_srcs(
